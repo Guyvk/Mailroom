@@ -568,6 +568,26 @@ footer code,code.path{background:var(--surface-highest);padding:2px 6px;
 .count{color:var(--muted);font:400 12px/1 var(--font-mono)}
 .clist{border:1px solid var(--border);border-radius:var(--r);overflow:hidden;
   background:var(--surface)}
+/* Bulk bar. Only rendered when something is selected, so the CRM tab is
+   unchanged until the reader opts into selecting. */
+.bulk{display:none;align-items:center;gap:10px;margin:0 0 12px;padding:11px 15px;
+  background:var(--mint-fill);border:1px solid rgba(0,229,153,.3);
+  border-radius:var(--r)}
+.bulk.on{display:flex}
+.bulk .n{font-family:var(--font-mono);font-size:12px;letter-spacing:.06em;
+  text-transform:uppercase;color:var(--mint)}
+.bulk .sp{margin-left:auto}
+.selbox{flex:none;width:15px;height:15px;accent-color:var(--mint);cursor:pointer}
+/* A padded hit target: a bare 15px box is a miss waiting to happen. */
+.pickcell{flex:none;display:grid;place-items:center;width:30px;height:30px;
+  margin:-6px 0 -6px -4px;cursor:pointer;border-radius:var(--r-sm)}
+.pickcell:hover{background:var(--surface-highest)}
+.selall{display:flex;align-items:center;gap:8px;color:var(--muted);
+  font-family:var(--font-mono);font-size:11px;letter-spacing:.08em;
+  text-transform:uppercase;cursor:pointer;user-select:none}
+.tick{color:var(--mint);flex:none;font-size:13px}
+.tick.off{color:#3a3a3a}
+
 .crow{display:flex;gap:14px;align-items:center;padding:12px 16px;
   cursor:pointer;border-bottom:1px solid var(--border);transition:background .1s}
 .crow:last-child{border-bottom:none}
@@ -706,8 +726,13 @@ footer code,code.path{background:var(--surface-highest);padding:2px 6px;
         <option value="confirmed">Confirmed</option>
         <option value="edited">Edited locally</option>
       </select>
+      <label class="selall" title="Select everything the filter is showing">
+        <input type="checkbox" class="selbox" id="selAll"
+               onchange="pickAll(this.checked)"> select all
+      </label>
       <span class="count" id="crmCount"></span>
     </div>
+    <div class="bulk" id="bulk"></div>
     <div class="clist" id="clist"></div>
   </section>
 
@@ -984,14 +1009,24 @@ function renderCrm(){
   const shown=DATA.contacts.map(merged)
     .filter(c=>matchesQuery(c,q) && passesFilter(c,f));
 
+  const confirmed=DATA.contacts.map(merged).filter(c=>c.confirmed).length;
   document.getElementById('crmCount').textContent =
-    shown.length===DATA.contacts.length
+    (shown.length===DATA.contacts.length
       ? `${shown.length} shown`
-      : `${shown.length} of ${DATA.contacts.length} shown`;
+      : `${shown.length} of ${DATA.contacts.length} shown`)
+    + ` · ${confirmed} confirmed`;
+
+  visible = shown.map(c=>c.id);
 
   document.getElementById('clist').innerHTML = shown.length
     ? shown.map(c=>`<div class="crow${current===c.id?' sel':''}"
-         onclick="openContact('${esc(c.id)}')">
+         onclick="rowClick(event,'${esc(c.id)}')">
+        <label class="pickcell" aria-label="Select ${esc(contactLabel(c))}">
+          <input type="checkbox" class="selbox" ${SELECTED.has(c.id)?'checked':''}
+            onchange="pick('${esc(c.id)}',this.checked)">
+        </label>
+        <span class="tick${c.confirmed?'':' off'}" title="${
+          c.confirmed?'Confirmed':'Not confirmed'}">&#10003;</span>
         <span class="nm">${esc(contactLabel(c))}</span>
         <span class="co">${esc(c.company||'')}</span>
         <span class="ad${c.email?'':' none'}">${esc(c.email||'no address')}</span>
@@ -999,6 +1034,84 @@ function renderCrm(){
         ${isEdited(c)?'<span class="edited">edited</span>':''}
       </div>`).join('')
     : '<div style="padding:18px" class="empty">Nothing matches.</div>';
+
+  const box=document.getElementById('selAll');
+  if(box) box.checked = visible.length>0 && visible.every(v=>SELECTED.has(v));
+  renderBulk();
+}
+
+/* ---- selection and bulk confirm ----------------------------------------
+   Selection is transient: it lives for as long as the tab is open and is
+   never persisted. The *result* of a bulk action is not — it goes into
+   the same localStorage store as a single-field edit, so "Export edits"
+   and apply_edits.py handle it with no special case. confirmed is
+   already in EDITABLE_FIELDS.
+   ---------------------------------------------------------------------- */
+const SELECTED=new Set();
+let visible=[];
+
+/* The row opens the drawer, the checkbox selects. Deciding that from the
+   event target is the robust way round: an inline stopPropagation on the
+   input was silently losing the race, so ticking a box opened the contact
+   instead of selecting it. */
+function rowClick(event,id){
+  if(event.target.closest('.pickcell')) return;
+  openContact(id);
+}
+
+function pick(id,on){
+  on ? SELECTED.add(id) : SELECTED.delete(id);
+  renderBulk();
+  const box=document.getElementById('selAll');
+  if(box) box.checked = visible.length>0 && visible.every(v=>SELECTED.has(v));
+}
+
+function pickAll(on){
+  visible.forEach(id=>on?SELECTED.add(id):SELECTED.delete(id));
+  renderCrm();
+}
+
+function clearPick(){ SELECTED.clear(); renderCrm(); }
+
+function renderBulk(){
+  const bar=document.getElementById('bulk');
+  const n=SELECTED.size;
+  bar.classList.toggle('on', n>0);
+  if(!n) return;
+  /* Count what would actually change, so the button never promises work
+     it will not do — confirming 30 rows of which 28 are already confirmed
+     is a 2-contact edit. */
+  const picked=[...SELECTED].map(id=>merged(byId[id])).filter(Boolean);
+  const toConfirm=picked.filter(c=>!c.confirmed).length;
+  const toUnconfirm=picked.filter(c=>c.confirmed).length;
+  bar.innerHTML=`<span class="n">${n} selected</span>
+    <button class="btn primary" onclick="bulkConfirm(true)"
+      ${toConfirm?'':'disabled'}>Confirm ${toConfirm||''}</button>
+    <button class="btn" onclick="bulkConfirm(false)"
+      ${toUnconfirm?'':'disabled'}>Unconfirm ${toUnconfirm||''}</button>
+    <span class="sp"></span>
+    <button class="btn" onclick="clearPick()">Clear</button>`;
+}
+
+function bulkConfirm(value){
+  let changed=0;
+  SELECTED.forEach(id=>{
+    const base=byId[id];
+    if(!base) return;
+    if(!!merged(base).confirmed === value) return;   // already there
+    const edits=Object.assign({}, EDITS[id]||{});
+    if(!!base.confirmed === value) delete edits.confirmed;
+    else edits.confirmed = value;
+    if(Object.keys(edits).length) EDITS[id]=edits; else delete EDITS[id];
+    changed++;
+  });
+  if(!changed) return;
+  const ok=saveJson(EDIT_KEY,EDITS);
+  SELECTED.clear();
+  renderCrm();
+  if(current) drawContact();
+  if(!ok) alert('Could not write to localStorage. '
+    + 'The change is in memory only and will be lost on reload.');
 }
 
 /* ---- drawer ---- */
