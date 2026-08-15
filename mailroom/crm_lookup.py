@@ -68,14 +68,56 @@ def _read(path):
         raise CrmDataUnavailable(f"cannot read {os.path.basename(path)}: {exc}")
 
 
+# Providers that ignore dots in the local part, so `j.smith` and `jsmith`
+# reach the same mailbox. This is provider behaviour, not a general rule:
+# at every other domain those are two different people, and collapsing
+# them would silently fuse two contacts into one.
+DOT_INSENSITIVE_DOMAINS = frozenset({"gmail.com", "googlemail.com"})
+
+
 def normalise(email):
-    """Lowercase bare address. Accepts 'Name <a@b.c>' and stray whitespace."""
+    """Canonical lookup key for an address.
+
+    Lowercases, unwraps 'Name <a@b.c>', strips a +tag from the local part,
+    and strips dots from the local part **only** at the providers listed in
+    DOT_INSENSITIVE_DOMAINS.
+
+    The asymmetry is the whole point. Plus-tagging is near-universal, so
+    `guy+crm@x.com` and `guy@x.com` are one mailbox anywhere. Dot-folding is
+    a Gmail quirk: applying it everywhere would merge `a.jansen@firm.nl`
+    with `ajansen@firm.nl`, which are two colleagues. A wrong merge is
+    worse than a missed one — it fuses two people and may never be noticed.
+
+    Deliberately NOT done: rewriting googlemail.com to gmail.com. Google
+    treats them as one account, so this leaves a known duplicate key
+    unmerged. Collapsing domains is a bigger claim than collapsing local
+    parts and is out of scope until asked for.
+
+    Degenerate results are refused: if stripping would empty the local
+    part (`+tag@x.com`, `...@gmail.com`), the unstripped form is kept.
+    """
     if not email:
         return ""
     text = str(email).strip()
     if "<" in text and ">" in text:
         text = text[text.rfind("<") + 1:text.rfind(">")]
-    return text.strip().strip("<>").strip().lower()
+    text = text.strip().strip("<>").strip().lower()
+
+    if text.count("@") != 1:
+        return text                      # not an address; key it verbatim
+    local, domain = text.split("@")
+
+    if "+" in local:
+        head = local.split("+", 1)[0]
+        if head:
+            local = head
+
+    if domain in DOT_INSENSITIVE_DOMAINS:
+        undotted = local.replace(".", "")
+        if undotted:
+            local = undotted
+
+    return f"{local}@{domain}" if local else text
 
 
 def _status_by_row(matches):
