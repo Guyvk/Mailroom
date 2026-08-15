@@ -2,41 +2,40 @@
 """Redact secret-shaped strings on the outbound path.
 
 This is the pass CLAUDE.md requires before any message text leaves the
-machine or is written into a derived artefact. It is deliberately blunt:
-a false positive costs a reader one unreadable token, a false negative
-leaks a live credential.
+machine or is written into a derived artefact.
 
-Two rules govern the design.
+Design rule: **match on assignment context, not on substrings.** A secret
+is recognised by the position it occupies — the value after a label, the
+value after `token=` in a URL, a long high-entropy run that cannot be
+prose — rather than by looking secret-ish. Substring matching is what
+produced `github.[REDACTED:key]` and `let'[REDACTED:key]` in the first
+version: an entropy class containing `-`, `_` and `/` swallowed
+hyphenated English compounds and unschemed URL paths whole.
+
+Two invariants.
 
 **Outbound only.** Nothing here mutates data/. `redact_record()` returns a
-new dict; the stored archive stays complete and truthful. Callers writing
-derived files (build_app.py) redact on the way out.
+new dict; the stored archive stays complete and truthful.
 
-**Typed markers.** A hit becomes `[REDACTED:password]`, not a row of
-asterisks, so a downstream reader can tell a redaction happened and what
-kind of thing was removed.
+**Typed markers.** A hit becomes `[REDACTED:password]`, not asterisks, so
+a reader can tell what kind of thing was removed.
 
-Covered, per CLAUDE.md: labelled passwords (en/nl), control-panel
-credential blocks, API keys and tokens, one-time codes, IBANs, and
-anything adjacent to a login URL.
+Types emitted: password, username, key, otp, iban, account, document,
+email, credential.
 
-Known limits, stated rather than papered over:
+Detection is best-effort and the caller must say so. Known limits:
 
-- A password containing whitespace is not fully caught. `wachtwoord: two
-  words` redacts only the first token, because a greedy rule would eat
-  whole sentences after any labelled line.
-- Free-standing secrets with no label and no distinctive shape cannot be
-  detected at all. A short lowercase dictionary word used as a password
-  is indistinguishable from prose.
-- ENTROPY_RE will not fire below 20 characters, so short API keys without
-  a known prefix pass through.
-- The entropy rule skips URL interiors, so subscriber tokens inside
-  newsletter tracking and unsubscribe links survive. This is a chosen
-  trade: scanning URLs caught 1,553 tracking tokens in one 144-message
-  inbox and made the mail unreadable, for no gain against real
-  credentials. Vendor-prefixed keys and login-URL lines are still caught
-  inside URLs. If message text is ever sent to a third party, strip URLs
-  wholesale rather than relying on this.
+- A password containing whitespace is caught only up to the first space.
+  A greedy rule would eat the rest of the sentence.
+- An unlabelled secret with no distinctive shape cannot be detected. A
+  short lowercase dictionary word used as a password is prose.
+- The entropy rule needs 24+ characters and a digit/letter mix, so short
+  keys without a known vendor prefix pass through.
+- Tracking tokens inside marketing URLs are left alone unless the
+  parameter is named like a credential. Scanning every URL caught 1,553
+  click-trackers in one 144-message inbox and made the mail unreadable.
+  If message text is ever sent to a third party, strip URLs wholesale
+  rather than relying on this.
 
 Test with fixtures. Never paste real mail into a test file.
 """
@@ -46,33 +45,82 @@ import re
 
 MARKER = "[REDACTED:{kind}]"
 
-# Fields that must be scrubbed before transmission. Named explicitly rather
-# than "every string field", so adding a field to the record schema forces a
-# deliberate decision here instead of silently shipping it unredacted.
+# Fields scrubbed before transmission. Named explicitly so that adding a
+# field to the record schema forces a decision here rather than silently
+# shipping it unredacted.
 OUTBOUND_FIELDS = ("body_text", "body_raw", "body_html", "snippet", "subject")
 
-# --- password labels -------------------------------------------------------
-# English + Dutch. The value is a single non-space run: see the whitespace
-# limitation in the module docstring.
-_PW_LABEL = (r"(?:pass\s?word|passwd|pwd|wachtwoord|ww|senha|kennwort|"
-             r"pass|login\s?code|access\s?code)")
-PASSWORD_RE = re.compile(
-    rf"(?P<label>\b{_PW_LABEL}\b\s*[:=]\s*)(?P<secret>\S+)",
-    re.IGNORECASE)
+# ---------------------------------------------------------------------------
+# Labelled values: `<label><separator><value>`
+#
+# Each entry is (compiled label pattern, kind). The pattern matches the
+# label and its separator only; the value is taken from what follows, on
+# the same line, or on the next non-empty line when the label ends a line.
+# That second case is not academic: a Google Workspace welcome mail puts
+# "Username:" at the end of one line and the address on the next, which
+# the same-line-only version redacted to nothing while leaving the
+# address in plaintext.
+# ---------------------------------------------------------------------------
 
-# "je wachtwoord is X" / "the password is X" — label and value joined by a
-# copula rather than a colon.
-PASSWORD_IS_RE = re.compile(
-    rf"(?P<label>\b{_PW_LABEL}\b\s+(?:is|luidt|=)\s+)(?P<secret>\S+)",
-    re.IGNORECASE)
+# Two separators, deliberately.
+#
+# The colon/equals form is safe anywhere. The copula form ("the password
+# is X") is restricted to password labels, because several label words are
+# also ordinary English nouns: with a shared copula rule, "Maddie's Secret
+# are sometimes jarring" parsed as an assignment and redacted the word
+# after it. `are` is dropped entirely — no credential is announced in the
+# plural.
+_SEP = r"\s*[:=]\s*"
+_SEP_COPULA = r"\s*[:=]\s*|\s+(?:is|luidt)\s+"
 
-USERNAME_RE = re.compile(
-    r"(?P<label>\b(?:user\s?name|username|gebruikersnaam|user|login|"
-    r"inlognaam|account)\b\s*[:=]\s*)(?P<secret>\S+)",
-    re.IGNORECASE)
+LABEL_RULES = [
+    (re.compile(
+        r"\b(?:pass\s?word|passwd|pwd|wachtwoord|kennwort|senha|"
+        r"login\s?code|access\s?code)\b(?:" + _SEP_COPULA + r")", re.I),
+     "password"),
+    (re.compile(
+        r"\b(?:user\s?name|gebruikersnaam|inlognaam|login\s?name|"
+        r"account\s?name)\b(?:" + _SEP + r")", re.I), "username"),
+    (re.compile(
+        r"\b(?:api[\s_-]?key|api[\s_-]?secret|secret[\s_-]?key|"
+        r"access[\s_-]?token|auth[\s_-]?token|client[\s_-]?secret|"
+        r"private[\s_-]?key|secret|token)\b(?:" + _SEP + r")", re.I), "key"),
+    (re.compile(
+        r"\b(?:iban|account\s?(?:number|no\.?|#)|rekeningnummer|"
+        r"bank\s?account|sort\s?code|routing\s?number)\b(?:"
+        + _SEP + r")", re.I), "account"),
+    (re.compile(
+        r"\b(?:invoice|factuur|bestelling|order|reference|referentie|"
+        r"document|policy|contract|customer|klant)\s?"
+        r"(?:number|nummer|no\.?|nr\.?|id|#)\b(?:" + _SEP + r")", re.I),
+     "document"),
+]
 
-# --- keys and tokens -------------------------------------------------------
-# Vendor prefixes are unambiguous: if it matches, it is a credential.
+# A captured value is only plausible if it looks like a value rather than
+# the start of a sentence.
+_VALUE_RE = re.compile(r"\S+")
+_PROSE_VALUE = re.compile(r"^(?:the|a|an|your|de|het|een|is|will|and)$", re.I)
+# A "value" with no alphanumerics is punctuation, not a secret. This is the
+# markdown case: `**Username:**` offers `**` as the value, which the first
+# version dutifully redacted while leaving the actual address on the line
+# below in plaintext.
+_PUNCT_ONLY = re.compile(r"^[^\w]+$")
+
+
+def _is_value(token):
+    return not (_PROSE_VALUE.match(token) or _PUNCT_ONLY.match(token))
+
+# ---------------------------------------------------------------------------
+# Credential-bearing URL parameters
+# ---------------------------------------------------------------------------
+URL_SECRET_RE = re.compile(
+    r"(?P<label>[?&#](?:token|code|key|secret|auth|otp|pass|pwd|"
+    r"access_token|id_token|api_key|session|sig)=)(?P<secret>[^&\s#]+)",
+    re.I)
+
+# ---------------------------------------------------------------------------
+# Vendor-prefixed keys. Unambiguous: if it matches, it is a credential.
+# ---------------------------------------------------------------------------
 PREFIXED_KEY_RE = re.compile(
     r"\b(?:sk-[A-Za-z0-9_-]{16,}"
     r"|pk-[A-Za-z0-9_-]{16,}"
@@ -87,14 +135,16 @@ PREFIXED_KEY_RE = re.compile(
     r"|Bearer\s+[A-Za-z0-9._-]{20,}"
     r"|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})")
 
-API_KEY_LABEL_RE = re.compile(
-    r"(?P<label>\b(?:api[\s_-]?key|api[\s_-]?secret|secret[\s_-]?key|"
-    r"access[\s_-]?token|auth[\s_-]?token|client[\s_-]?secret|"
-    r"private[\s_-]?key|token)\b\s*[:=]\s*)(?P<secret>\S+)",
-    re.IGNORECASE)
+# ---------------------------------------------------------------------------
+# Identifiers
+# ---------------------------------------------------------------------------
+EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z0-9.-]*"
+                      r"[A-Za-z]{2,}\b")
 
-# --- other identifiers -----------------------------------------------------
-IBAN_RE = re.compile(r"\b[A-Z]{2}\d{2}[\sA-Z0-9]{10,30}\b")
+# Length after the check digits is country-specific and not a multiple of
+# four: a Dutch IBAN has 14. Grouping in fours silently stopped matching
+# bare IBANs altogether, which the label rule masked.
+IBAN_RE = re.compile(r"\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]){10,30}\b")
 
 OTP_RE = re.compile(
     r"(?P<label>\b(?:one[\s-]?time|verification|security|confirmation|"
@@ -102,27 +152,30 @@ OTP_RE = re.compile(
     r"[^\n\d]{0,24}?)(?P<secret>\b\d{4,8}\b)",
     re.IGNORECASE)
 
-# High-entropy free-standing strings. Length floor is high to keep this off
-# base64 images, message-ids and ordinary long words.
-URL_RE = re.compile(r"https?://\S+|\bwww\.\S+", re.IGNORECASE)
-
-ENTROPY_RE = re.compile(r"\b[A-Za-z0-9+/=_-]{20,}\b")
+# ---------------------------------------------------------------------------
+# Free-standing high-entropy runs.
+#
+# `-` is deliberately absent from the class. With it, "psych-pop-indie-rock"
+# and "let's-actually-real-life" matched as single 20+ character tokens and
+# were redacted as keys. `/` is absent for the same reason: it turned
+# "github.com/anthropics/claude-code" into a match.
+# ---------------------------------------------------------------------------
+ENTROPY_RE = re.compile(r"\b[A-Za-z0-9+/=_]{24,}\b")
 ENTROPY_THRESHOLD = 3.6
 
-# Words that reach the entropy floor but are never secrets.
-_ENTROPY_ALLOW = re.compile(
-    r"^(?:[A-Za-z]+|\d+|(?:19|20)\d{2}[-_]\d\d[-_]\d\d.*)$")
+URL_RE = re.compile(
+    r"https?://\S+"
+    r"|\bwww\.\S+"
+    # Unschemed host/path, the gap that let github.com/... through.
+    r"|\b(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}/\S*",
+    re.IGNORECASE)
 
-# --- credential blocks -----------------------------------------------------
-# A control-panel line: host, then user, then password, space separated.
-# This is the shape CLAUDE.md names explicitly.
 CRED_BLOCK_RE = re.compile(
     r"(?P<host>\b(?:[\w-]+\.)+[a-z]{2,}(?:/\S*)?\s+)"
     r"(?P<user>[\w.+-]+(?:@[\w.-]+)?\s+)"
     r"(?P<secret>\S{6,})(?=\s|$)",
     re.IGNORECASE)
 
-# Anything on a line that also carries a login URL.
 LOGIN_URL_RE = re.compile(
     r"https?://\S*(?:login|signin|sign-in|admin|cpanel|controlpanel|"
     r"webmail|plesk|directadmin|wp-admin|auth)\S*",
@@ -139,77 +192,99 @@ def _shannon(text):
     return -sum((n / length) * math.log2(n / length) for n in counts.values())
 
 
-def _sub_labelled(pattern, kind, text, tally):
-    def replace(match):
-        tally[kind] = tally.get(kind, 0) + 1
-        return match.group("label") + MARKER.format(kind=kind)
-    return pattern.sub(replace, text)
+def _looks_like_secret(token):
+    """A high-entropy run that cannot plausibly be a word or a number.
+
+    Requires both a digit and a letter. Every false positive in the first
+    version was pure prose; none of them mixed the two.
+    """
+    if len(token) < 24:
+        return False
+    if not (any(c.isdigit() for c in token) and any(c.isalpha() for c in token)):
+        return False
+    return _shannon(token) >= ENTROPY_THRESHOLD
+
+
+def _mark(kind, tally):
+    tally[kind] = tally.get(kind, 0) + 1
+    return MARKER.format(kind=kind)
+
+
+def _redact_labelled(text, tally):
+    """Label-then-value, including the value-on-the-next-line case."""
+    lines = text.split("\n")
+    out = []
+    pending = None            # kind whose value we expect on a later line
+
+    for line in lines:
+        if pending and line.strip():
+            match = _VALUE_RE.search(line)
+            if match and _is_value(match.group(0)):
+                line = (line[:match.start()] + _mark(pending, tally)
+                        + line[match.end():])
+                pending = None
+                out.append(line)
+                continue
+            # Still only punctuation (a `**` on its own line): keep waiting.
+            if match and _PUNCT_ONLY.match(match.group(0)):
+                out.append(line)
+                continue
+            pending = None
+            out.append(line)
+            continue
+
+        for pattern, kind in LABEL_RULES:
+            position = 0
+            while True:
+                match = pattern.search(line, position)
+                if not match:
+                    break
+                tail = line[match.end():]
+                value = _VALUE_RE.search(tail)
+                if value and _is_value(value.group(0)):
+                    start = match.end() + value.start()
+                    end = match.end() + value.end()
+                    marker = _mark(kind, tally)
+                    line = line[:start] + marker + line[end:]
+                    position = start + len(marker)
+                elif not tail.strip() or (value
+                                          and _PUNCT_ONLY.match(value.group(0))):
+                    # Label ends the line, or is followed only by markup
+                    # (`**Username:**`). Either way the value is below.
+                    pending = kind
+                    position = match.end()
+                else:
+                    position = match.end()
+        out.append(line)
+
+    return "\n".join(out)
 
 
 def _redact_entropy(text, tally):
-    """Entropy rule, applied outside URLs only.
-
-    Marketing mail is full of long high-entropy tracking tokens inside
-    link targets. Redacting those produced 1,553 hits across a 144-message
-    inbox and made newsletters unreadable, for no security gain — a click
-    tracker is not a credential.
-
-    URLs are therefore masked out before this rule runs. Real secrets that
-    appear inside a URL are still caught, because PREFIXED_KEY_RE and the
-    login-URL rule both run earlier and both apply to URL text.
-    """
+    """Entropy rule, applied outside URLs only."""
     def replace(match):
         token = match.group(0)
-        if _ENTROPY_ALLOW.match(token):
+        if not _looks_like_secret(token):
             return token
-        if _shannon(token) < ENTROPY_THRESHOLD:
-            return token
-        tally["key"] = tally.get("key", 0) + 1
-        return MARKER.format(kind="key")
+        return _mark("key", tally)
 
     parts = []
     last = 0
     for url in URL_RE.finditer(text):
         parts.append(ENTROPY_RE.sub(replace, text[last:url.start()]))
-        parts.append(url.group(0))          # left intact
+        parts.append(url.group(0))
         last = url.end()
     parts.append(ENTROPY_RE.sub(replace, text[last:]))
     return "".join(parts)
 
 
-def _redact_login_lines(text, tally):
-    """On a line carrying a login URL, redact a trailing credential-ish token.
-
-    CLAUDE.md asks for "anything adjacent to a login URL". Adjacency is
-    read narrowly as same-line, because a whole-paragraph rule would
-    redact the surrounding prose and make the message unreadable.
-    """
-    out = []
-    for line in text.split("\n"):
-        if LOGIN_URL_RE.search(line):
-            stripped = LOGIN_URL_RE.sub(" ", line)
-            tokens = stripped.split()
-            # A short line is just a link; leave it. A link plus two or more
-            # bare tokens looks like a credential handover.
-            if len(tokens) >= 2:
-                secret = tokens[-1]
-                if len(secret) >= 6 and not secret.endswith((".", ",", ":")):
-                    tally["credential"] = tally.get("credential", 0) + 1
-                    line = line[:line.rfind(secret)] + \
-                        MARKER.format(kind="credential")
-        out.append(line)
-    return "\n".join(out)
-
-
 def _redact_cred_blocks(text, tally):
-    """`<host> <user> <password>` on one line, restricted to lines that
-    actually look like a credential handover.
+    """`<host> <user> <password>` on one line, on credential-shaped lines only.
 
-    Applied to running prose this rule was catastrophic: any sentence
-    containing a domain name followed by two words matched, giving 194
-    false hits on a 144-message inbox. A credential block is a short
-    standalone line, not a sentence, so lines carrying sentence
-    punctuation or more than five tokens are skipped.
+    Applied to running prose this rule matched any sentence containing a
+    domain followed by two words. A credential block is a short standalone
+    line, so lines with sentence punctuation or more than five tokens are
+    skipped.
     """
     out = []
     for line in text.split("\n"):
@@ -220,10 +295,25 @@ def _redact_cred_blocks(text, tally):
                  or ", " in stripped)
         if not prose:
             def _cred(match):
-                tally["credential"] = tally.get("credential", 0) + 1
                 return (match.group("host") + match.group("user")
-                        + MARKER.format(kind="credential"))
+                        + _mark("credential", tally))
             line = CRED_BLOCK_RE.sub(_cred, line)
+        out.append(line)
+    return "\n".join(out)
+
+
+def _redact_login_lines(text, tally):
+    """A credential-looking trailing token on a line carrying a login URL."""
+    out = []
+    for line in text.split("\n"):
+        if LOGIN_URL_RE.search(line):
+            stripped = LOGIN_URL_RE.sub(" ", line)
+            tokens = stripped.split()
+            if len(tokens) >= 2:
+                secret = tokens[-1]
+                if len(secret) >= 6 and not secret.endswith((".", ",", ":")):
+                    line = (line[:line.rfind(secret)]
+                            + _mark("credential", tally))
         out.append(line)
     return "\n".join(out)
 
@@ -231,38 +321,33 @@ def _redact_cred_blocks(text, tally):
 def redact_text(text):
     """Return (redacted_text, {kind: count}).
 
-    Order matters: labelled rules run before the shape-based ones so a
-    labelled secret is typed `password` rather than the vaguer `key`.
+    Order matters. Labelled and positional rules run first so a secret is
+    typed by its context (`password`, `account`) rather than falling
+    through to the vaguer `key`. The entropy rule runs last, on whatever
+    context did not claim.
     """
     if not text:
         return text, {}
     tally = {}
 
-    text = _sub_labelled(PASSWORD_RE, "password", text, tally)
-    text = _sub_labelled(PASSWORD_IS_RE, "password", text, tally)
-    text = _sub_labelled(API_KEY_LABEL_RE, "key", text, tally)
-    text = _sub_labelled(OTP_RE, "otp", text, tally)
-    text = _sub_labelled(USERNAME_RE, "username", text, tally)
-
-    def _prefixed(match):
-        tally["key"] = tally.get("key", 0) + 1
-        return MARKER.format(kind="key")
-    text = PREFIXED_KEY_RE.sub(_prefixed, text)
+    text = _redact_labelled(text, tally)
+    text = OTP_RE.sub(
+        lambda m: m.group("label") + _mark("otp", tally), text)
+    text = URL_SECRET_RE.sub(
+        lambda m: m.group("label") + _mark("key", tally), text)
+    text = PREFIXED_KEY_RE.sub(lambda m: _mark("key", tally), text)
 
     def _iban(match):
         raw = match.group(0)
-        # Needs enough digits to be an account number, not a date or a
-        # postcode that happens to start with two letters.
+        # Enough digits to be an account number, not a postcode or a date.
         if sum(c.isdigit() for c in raw) < 10:
             return raw
-        tally["iban"] = tally.get("iban", 0) + 1
-        return MARKER.format(kind="iban")
+        return _mark("iban", tally)
     text = IBAN_RE.sub(_iban, text)
 
     text = _redact_login_lines(text, tally)
-
     text = _redact_cred_blocks(text, tally)
-
+    text = EMAIL_RE.sub(lambda m: _mark("email", tally), text)
     text = _redact_entropy(text, tally)
     return text, tally
 
