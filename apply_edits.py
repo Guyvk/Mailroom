@@ -19,6 +19,9 @@ writes to a store the pipeline also generates:
 - An unknown contact id is refused. Ids are content-derived, so an
   unknown one means the export came from a different import and applying
   it would write edits onto the wrong people.
+- Deletions are listed separately from field changes and require typing
+  the word "delete" (or --yes). An edit can be edited back; a removed
+  contact only exists in the backup.
 - Nothing here touches data/ or any mailbox.
 """
 
@@ -63,18 +66,23 @@ def main():
     parser.add_argument("export", help="mailroom-edits.json from the CRM tab")
     parser.add_argument("--dry-run", action="store_true",
                         help="show the diff and exit without writing")
+    parser.add_argument("--yes", action="store_true",
+                        help="skip the typed confirmation for deletions")
     args = parser.parse_args()
 
     payload = load(args.export)
     edits = payload.get("edits")
     if not isinstance(edits, dict):
         sys.exit(f"{args.export} has no 'edits' object — is it an export?")
+    deleted = payload.get("deleted") or []
+    if not isinstance(deleted, list):
+        sys.exit(f"{args.export} has a 'deleted' key that is not a list")
 
     store = load(CONTACTS_FILE)
     contacts = store.get("contacts") or []
     by_id = {c.get("id"): c for c in contacts}
 
-    unknown = [cid for cid in edits if cid not in by_id]
+    unknown = [cid for cid in list(edits) + list(deleted) if cid not in by_id]
     if unknown:
         sys.exit(f"refusing to apply: {len(unknown)} contact id(s) are not in "
                  f"{os.path.basename(CONTACTS_FILE)}.\n"
@@ -97,24 +105,49 @@ def main():
             if old != new:
                 changes.append((cid, contact, target, old, new))
 
-    if not changes:
+    label_of = lambda c: (c.get("display_name") or c.get("company")
+                          or c.get("id"))
+
+    # Deletions are separate from edits and far more destructive: an edit
+    # can be edited back, a removed contact is gone from the store. They
+    # are listed apart, and a removal that would also carry field edits
+    # applies the removal only.
+    removals = [by_id[cid] for cid in deleted if cid in by_id]
+    changes = [c for c in changes if c[0] not in set(deleted)]
+
+    if not changes and not removals:
         print("nothing to apply — the store already matches the export")
         return
 
-    label_of = lambda c: (c.get("display_name") or c.get("company")
-                          or c.get("id"))
-    print(f"{len(changes)} change(s) across "
-          f"{len({c[0] for c in changes})} contact(s):\n")
-    last = None
-    for cid, contact, field, old, new in changes:
-        if cid != last:
-            print(f"  {label_of(contact)}  [{cid}]")
-            last = cid
-        print(f"      {field}: {describe(old)}  ->  {describe(new)}")
+    if changes:
+        print(f"{len(changes)} change(s) across "
+              f"{len({c[0] for c in changes})} contact(s):\n")
+        last = None
+        for cid, contact, field, old, new in changes:
+            if cid != last:
+                print(f"  {label_of(contact)}  [{cid}]")
+                last = cid
+            print(f"      {field}: {describe(old)}  ->  {describe(new)}")
+
+    if removals:
+        print(f"\n{len(removals)} contact(s) to DELETE:\n")
+        for contact in removals:
+            meetings = (contact.get("meetings") or {}).get("count")
+            extra = f", {meetings} meetings" if meetings else ""
+            print(f"  - {label_of(contact)}  [{contact.get('id')}]"
+                  f"  {contact.get('email') or 'no address'}{extra}")
+        print("\n  These rows are removed from contacts.json. The backup "
+              "below is the only way back.")
 
     if args.dry_run:
         print("\ndry run — nothing written")
         return
+
+    if removals and not args.yes:
+        answer = input(f"\ndelete {len(removals)} contact(s)? type 'delete' "
+                       f"to confirm: ").strip().lower()
+        if answer != "delete":
+            sys.exit("aborted — nothing written")
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     backup = f"{CONTACTS_FILE}.{stamp}.bak"
@@ -129,12 +162,17 @@ def main():
         if field == "confirmed" and new and not contact.get("confirmed_at"):
             contact["confirmed_at"] = datetime.now().astimezone().isoformat()
 
+    if removals:
+        gone = {c.get("id") for c in removals}
+        contacts = [c for c in contacts if c.get("id") not in gone]
+
     store["contacts"] = contacts
     with open(CONTACTS_FILE, "w", encoding="utf-8") as handle:
         json.dump(store, handle, indent=2, ensure_ascii=False)
     os.chmod(CONTACTS_FILE, 0o600)
 
-    print(f"\napplied. backup at {os.path.basename(backup)}")
+    print(f"\napplied. {len(changes)} field change(s), "
+          f"{len(removals)} deletion(s). backup at {os.path.basename(backup)}")
     print("re-run build_app.py to regenerate the page, then use "
           "'Discard all' in Settings to clear the local copies.")
 

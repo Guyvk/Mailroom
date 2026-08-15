@@ -435,7 +435,7 @@ body{margin:0;background:var(--bg);color:var(--ink);
   -webkit-font-smoothing:antialiased}
 
 /* label-caps: the mono micro-label used throughout the system */
-.caps,.f label,.chip,.tag,.edited,.met{font-family:var(--font-mono);
+.caps,.f label,.chip,.tag,.edited,.met,.gone-tag{font-family:var(--font-mono);
   font-size:11px;font-weight:600;line-height:1;letter-spacing:.1em;
   text-transform:uppercase}
 
@@ -725,6 +725,28 @@ input[type=checkbox]:focus-visible{outline:none;
 .cand button{margin-top:8px;font-size:12px;padding:5px 11px;
   font-family:var(--font-mono);letter-spacing:.04em}
 
+/* ---- modal ----
+   An in-page dialog rather than window.confirm(): the native one cannot be
+   themed, and it is the one thing on the page that would still be light. */
+.mscrim{position:fixed;inset:0;background:rgba(0,0,0,.7);display:none;z-index:40}
+.mscrim.on{display:block}
+.modal{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%) scale(.97);
+  width:min(440px,92vw);background:var(--surface);border:1px solid var(--border);
+  border-radius:var(--r-md);z-index:41;padding:22px 24px 18px;display:none;
+  opacity:0;transition:opacity .12s,transform .12s}
+.modal.on{display:block;opacity:1;transform:translate(-50%,-50%) scale(1)}
+.modal h3{margin:0 0 8px;font:600 18px/1.3 var(--font-display);
+  letter-spacing:-0.02em;color:var(--primary)}
+.modal p{margin:0 0 18px;color:var(--muted);font-size:14px;line-height:1.55}
+.modal p b{color:var(--ink);font-weight:600}
+.mfoot{display:flex;gap:9px;justify-content:flex-end;flex-wrap:wrap}
+.btn.danger{border-color:rgba(255,180,171,.4);color:var(--error)}
+.btn.danger:hover:not(:disabled){background:var(--error-fill);
+  border-color:var(--error)}
+.crow.gone{opacity:.5}
+.gone-tag{background:var(--error-fill);color:var(--error);border-radius:9999px;
+  padding:4px 9px;flex:none}
+
 /* ---- settings ---- */
 .card{background:var(--surface);border:1px solid var(--border);
   border-radius:var(--r);padding:20px 22px;margin-bottom:14px;
@@ -783,6 +805,7 @@ input[type=checkbox]:focus-visible{outline:none;
         <option value="met">Met in person</option>
         <option value="confirmed">Confirmed</option>
         <option value="edited">Edited locally</option>
+        <option value="deleted">Deleted (restorable)</option>
       </select>
       <label class="selall" title="Select everything the filter is showing">
         <input type="checkbox" class="selbox" id="selAll"
@@ -804,11 +827,19 @@ input[type=checkbox]:focus-visible{outline:none;
 
 <footer id="foot"></footer>
 
-<div class="scrim" id="scrim" onclick="closeContact()"></div>
+<div class="scrim" id="scrim" onclick="guardedClose()"></div>
+
+<div class="mscrim" id="mscrim"></div>
+<div class="modal" id="modal" role="dialog" aria-modal="true"
+     aria-labelledby="mTitle">
+  <h3 id="mTitle"></h3>
+  <p id="mBody"></p>
+  <div class="mfoot" id="mFoot"></div>
+</div>
 <aside class="drawer" id="drawer" aria-label="Contact detail">
   <div class="dhead">
     <h3 id="dTitle"></h3>
-    <button class="x" onclick="closeContact()" title="Close">&times;</button>
+    <button class="x" onclick="guardedClose()" title="Close">&times;</button>
   </div>
   <div class="dbody" id="dBody"></div>
   <div class="dfoot">
@@ -993,6 +1024,11 @@ function toggle(i){ document.getElementById('m'+i).classList.toggle('open'); }
    ================================================================== */
 const EDIT_KEY='mailroom.edits.v1';
 const PREF_KEY='mailroom.prefs.v1';
+/* Deletions are tombstones, not removals. contacts.json is written by the
+   pipeline and this page cannot edit it, so a "deleted" contact is one
+   this browser hides — reversible from the Deleted filter right up until
+   apply_edits.py makes it real against a backed-up store. */
+const DEL_KEY='mailroom.deleted.v1';
 
 function loadJson(key,fallback){
   try{ return JSON.parse(localStorage.getItem(key)) || fallback; }
@@ -1004,6 +1040,7 @@ function saveJson(key,value){
 }
 
 let EDITS = loadJson(EDIT_KEY,{});
+let DELETED = new Set(loadJson(DEL_KEY,[]));
 let PREFS = Object.assign({density:'comfortable',showEvidence:true},
                           loadJson(PREF_KEY,{}));
 
@@ -1048,6 +1085,10 @@ function matchesQuery(c,q){
 function passesFilter(c,f){
   if(f==='addressed')   return !!c.email;
   if(f==='unaddressed') return !c.email;
+  /* Deleted rows are hidden from every other view, so a tombstone behaves
+     like a deletion without being one. */
+  if(f==='deleted')     return DELETED.has(c.id);
+  if(DELETED.has(c.id)) return false;
   if(f==='candidates')  return (c.candidates||[]).length>0;
   if(f==='met')         return !!c.meetings;
   if(f==='confirmed')   return !!c.confirmed;
@@ -1079,7 +1120,8 @@ function renderCrm(){
 
   document.getElementById('clist').innerHTML = (shown.length ? colHead() : '')
     + (shown.length
-    ? shown.map(c=>`<div class="crow${current===c.id?' sel':''}"
+    ? shown.map(c=>`<div class="crow${current===c.id?' sel':''}${
+         DELETED.has(c.id)?' gone':''}"
          onclick="rowClick(event,'${esc(c.id)}')">
         <label class="pickcell" aria-label="Select ${esc(contactLabel(c))}">
           <input type="checkbox" class="selbox" ${SELECTED.has(c.id)?'checked':''}
@@ -1091,6 +1133,7 @@ function renderCrm(){
         <span class="co">${esc(c.company||'')}</span>
         <span class="ad${c.email?'':' none'}">${esc(c.email||'no address')}</span>
         <span class="st">
+          ${DELETED.has(c.id)?'<span class="gone-tag">deleted</span>':''}
           ${c.meetings?`<span class="met">${c.meetings.count}&times; met</span>`:''}
           ${isEdited(c)?'<span class="edited">edited</span>':''}
         </span>
@@ -1183,7 +1226,7 @@ if(document.fonts && document.fonts.ready)
    instead of selecting it. */
 function rowClick(event,id){
   if(event.target.closest('.pickcell')) return;
-  openContact(id);
+  guardedOpen(id);
 }
 
 function pick(id,on){
@@ -1211,13 +1254,47 @@ function renderBulk(){
   const picked=[...SELECTED].map(id=>merged(byId[id])).filter(Boolean);
   const toConfirm=picked.filter(c=>!c.confirmed).length;
   const toUnconfirm=picked.filter(c=>c.confirmed).length;
+  const toDelete=picked.filter(c=>!DELETED.has(c.id)).length;
+  const toRestore=picked.filter(c=>DELETED.has(c.id)).length;
   bar.innerHTML=`<span class="n">${n} selected</span>
     <button class="btn primary" onclick="bulkConfirm(true)"
       ${toConfirm?'':'disabled'}>Confirm ${toConfirm||''}</button>
     <button class="btn" onclick="bulkConfirm(false)"
       ${toUnconfirm?'':'disabled'}>Unconfirm ${toUnconfirm||''}</button>
+    ${toRestore?`<button class="btn" onclick="bulkRestore()">Restore ${toRestore}</button>`:''}
+    ${toDelete?`<button class="btn danger" onclick="askDelete()">Delete ${toDelete}</button>`:''}
     <span class="sp"></span>
     <button class="btn" onclick="clearPick()">Clear</button>`;
+}
+
+function askDelete(){
+  const ids=[...SELECTED].filter(id=>!DELETED.has(id));
+  if(!ids.length) return;
+  const n=ids.length;
+  const named=ids.slice(0,3)
+    .map(id=>contactLabel(merged(byId[id]))).join(', ');
+  const more=n>3?`, and ${n-3} more`:'';
+  askModal(`Delete ${n} ${n===1?'contact':'contacts'}?`,
+    `<b>${esc(named)}${esc(more)}</b>.<br><br>`
+    + `This hides them in this browser and can be undone from the `
+    + `<b>Deleted</b> filter. <b>contacts.json is not changed</b> until you `
+    + `export and run apply_edits.py, which backs the file up first.`,
+    [{label:`Delete ${n}`, cls:'danger', fn:()=>bulkDelete(ids)},
+     {label:'Cancel', safe:true}]);
+}
+
+function bulkDelete(ids){
+  ids.forEach(id=>DELETED.add(id));
+  saveJson(DEL_KEY,[...DELETED]);
+  SELECTED.clear();
+  if(current && DELETED.has(current)) closeContact(); else renderCrm();
+}
+
+function bulkRestore(){
+  [...SELECTED].forEach(id=>DELETED.delete(id));
+  saveJson(DEL_KEY,[...DELETED]);
+  SELECTED.clear();
+  renderCrm();
 }
 
 function bulkConfirm(value){
@@ -1237,8 +1314,9 @@ function bulkConfirm(value){
   SELECTED.clear();
   renderCrm();
   if(current) drawContact();
-  if(!ok) alert('Could not write to localStorage. '
-    + 'The change is in memory only and will be lost on reload.');
+  if(!ok) askModal('Could not save',
+    'This browser refused to write to localStorage, so the change is in '
+    + 'memory only and will be lost on reload.',[{label:'OK', safe:true}]);
 }
 
 /* ---- drawer ---- */
@@ -1362,7 +1440,7 @@ function drawContact(){
   if((c.same_company_others||[]).length)
     html+=`<div style="margin-top:9px">Also at this company:
       ${c.same_company_others.map(o=>byId[o]
-        ? `<a href="#" onclick="openContact('${esc(o)}');return false;">${
+        ? `<a href="#" onclick="guardedOpen('${esc(o)}');return false;">${
             esc(contactLabel(merged(byId[o])))}</a>` : esc(o)).join(', ')}</div>`;
   html+='</div>';
 
@@ -1405,8 +1483,10 @@ function saveContact(){
   draft={};
   drawContact();
   renderCrm();
-  if(!ok) alert('Could not write to localStorage. '
-    + 'Edits are held in memory and will be lost on reload.');
+  if(!ok) askModal('Could not save',
+    'This browser refused to write to localStorage, so the change is in '
+    + 'memory only and will be lost on reload. Private browsing or a full '
+    + 'storage quota are the usual causes.',[{label:'OK', safe:true}]);
 }
 
 function revertContact(){
@@ -1423,14 +1503,93 @@ function closeContact(){
   document.getElementById('scrim').classList.remove('on');
   renderCrm();
 }
-document.addEventListener('keydown',e=>{ if(e.key==='Escape') closeContact(); });
+
+/* ---- modal ------------------------------------------------------------
+   Generic: a title, a line of body text, and a list of buttons. Used for
+   the unsaved-changes guard and for delete confirmation, both of which
+   destroy work if answered carelessly, so neither is a bare yes/no.
+   ---------------------------------------------------------------------- */
+let modalActions=[];
+
+function askModal(title, body, actions){
+  modalActions=actions;
+  document.getElementById('mTitle').textContent=title;
+  document.getElementById('mBody').innerHTML=body;
+  document.getElementById('mFoot').innerHTML=actions.map((a,i)=>
+    `<button class="btn ${a.cls||''}" onclick="modalPick(${i})">${esc(a.label)}</button>`
+  ).join('');
+  document.getElementById('mscrim').classList.add('on');
+  document.getElementById('modal').classList.add('on');
+  /* Focus the safest option, so a stray Enter cannot destroy anything. */
+  const safe=actions.findIndex(a=>a.safe);
+  const buttons=document.getElementById('mFoot').children;
+  if(buttons[safe>-1?safe:actions.length-1])
+    buttons[safe>-1?safe:actions.length-1].focus();
+}
+
+function closeModal(){
+  document.getElementById('mscrim').classList.remove('on');
+  document.getElementById('modal').classList.remove('on');
+  modalActions=[];
+}
+
+function modalPick(i){
+  const action=modalActions[i];
+  closeModal();
+  if(action && action.fn) action.fn();
+}
+
+/* ---- unsaved-changes guard --------------------------------------------
+   Every path that would throw away a draft goes through here: the close
+   button, the scrim, Escape, and opening a different contact. Losing typed
+   work silently is the one failure a reader cannot undo, because the draft
+   was never written anywhere.
+   ---------------------------------------------------------------------- */
+function guard(proceed){
+  const n=Object.keys(draft).length;
+  if(!n){ proceed(); return; }
+  const who=contactLabel(merged(byId[current]));
+  askModal('Unsaved changes',
+    `You have <b>${n} unsaved ${n===1?'change':'changes'}</b> to `
+    + `<b>${esc(who)}</b>. Saving stores them in this browser; discarding `
+    + `throws them away.`,
+    [{label:'Save and close', cls:'primary', fn:()=>{ saveContact(); proceed(); }},
+     {label:'Discard', cls:'danger', fn:()=>{ draft={}; proceed(); }},
+     {label:'Keep editing', safe:true}]);
+}
+
+function guardedClose(){ guard(closeContact); }
+function guardedOpen(id){
+  if(id===current){ return; }
+  guard(()=>openContact(id));
+}
+
+/* A reload discards the draft too — it only ever lived in memory. */
+window.addEventListener('beforeunload', e=>{
+  if(Object.keys(draft).length){ e.preventDefault(); e.returnValue=''; }
+});
+
+document.addEventListener('keydown',e=>{
+  if(e.key!=='Escape') return;
+  if(document.getElementById('modal').classList.contains('on')){
+    /* Escape out of the dialog picks the safe option, never a destructive
+       one. */
+    const safe=modalActions.findIndex(a=>a.safe);
+    modalPick(safe>-1?safe:modalActions.length-1);
+    return;
+  }
+  if(current) guardedClose();
+});
 
 /* ---- export ---- */
 function exportEdits(){
-  const n=Object.keys(EDITS).length;
-  if(!n){ alert('No local edits to export.'); return; }
+  const n=Object.keys(EDITS).length + DELETED.size;
+  if(!n){ askModal('Nothing to export',
+    'No local edits or deletions are stored in this browser.',
+    [{label:'OK', safe:true}]); return; }
   const blob=new Blob([JSON.stringify(
-    {version:1,exported_at:new Date().toISOString(),edits:EDITS},null,2)],
+    {version:1,exported_at:new Date().toISOString(),
+     edits:EDITS,deleted:[...DELETED]},null,2)],
     {type:'application/json'});
   const a=document.createElement('a');
   a.href=URL.createObjectURL(blob);
@@ -1438,8 +1597,19 @@ function exportEdits(){
   document.body.appendChild(a); a.click(); a.remove();
 }
 function clearEdits(){
-  if(!confirm('Discard all local edits? This cannot be undone.')) return;
-  EDITS={}; saveJson(EDIT_KEY,EDITS); renderCrm(); renderSettings();
+  const n=Object.keys(EDITS).length, d=DELETED.size;
+  if(!n && !d){ askModal('Nothing to discard',
+    'This browser holds no local edits.',[{label:'OK', safe:true}]); return; }
+  askModal('Discard all local changes?',
+    `<b>${n} edited ${n===1?'contact':'contacts'}</b> and `
+    + `<b>${d} deletion${d===1?'':'s'}</b> will be thrown away. `
+    + `contacts.json is untouched either way.`,
+    [{label:'Discard all', cls:'danger', fn:()=>{
+        EDITS={}; DELETED=new Set();
+        saveJson(EDIT_KEY,EDITS); saveJson(DEL_KEY,[]);
+        renderCrm(); renderSettings();
+      }},
+     {label:'Cancel', safe:true}]);
 }
 function setPref(key,value){
   PREFS[key]=value; saveJson(PREF_KEY,PREFS);
@@ -1490,7 +1660,8 @@ function renderSettings(){
          They do <b>not</b> modify <code class="path">${esc(f.contacts||'')}</code>.
          Export them and run <code class="path">apply_edits.py</code> to fold them
          back into the store.</p>
-      <dl class="kv"><dt>Contacts edited</dt><dd>${edits}</dd></dl>
+      <dl class="kv"><dt>Contacts edited</dt><dd>${edits}</dd>
+        <dt>Marked deleted</dt><dd>${DELETED.size}</dd></dl>
       <div style="margin-top:12px;display:flex;gap:9px">
         <button class="btn primary" onclick="exportEdits()">Export edits</button>
         <button class="btn" onclick="clearEdits()">Discard all</button>
