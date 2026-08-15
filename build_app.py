@@ -566,7 +566,9 @@ footer code,code.path{background:var(--surface-highest);padding:2px 6px;
 .toolbar input[type=search]:focus,.toolbar select:focus{outline:none;
   border-color:var(--primary);box-shadow:0 0 0 3px rgba(255,255,255,.06)}
 .count{color:var(--muted);font:400 12px/1 var(--font-mono)}
-.clist{border:1px solid var(--border);border-radius:var(--r);overflow:hidden;
+/* No overflow:hidden — it would make the sticky header inside inert.
+   Corners are rounded on the header and the last row instead. */
+.clist{border:1px solid var(--border);border-radius:var(--r);
   background:var(--surface)}
 /* Bulk bar. Only rendered when something is selected, so the CRM tab is
    unchanged until the reader opts into selecting. */
@@ -577,29 +579,85 @@ footer code,code.path{background:var(--surface-highest);padding:2px 6px;
 .bulk .n{font-family:var(--font-mono);font-size:12px;letter-spacing:.06em;
   text-transform:uppercase;color:var(--mint)}
 .bulk .sp{margin-left:auto}
-.selbox{flex:none;width:15px;height:15px;accent-color:var(--mint);cursor:pointer}
-/* A padded hit target: a bare 15px box is a miss waiting to happen. */
-.pickcell{flex:none;display:grid;place-items:center;width:30px;height:30px;
-  margin:-6px 0 -6px -4px;cursor:pointer;border-radius:var(--r-sm)}
-.pickcell:hover{background:var(--surface-highest)}
+/* Checkboxes are drawn rather than native: the platform control paints a
+   filled white block, which on a near-black canvas reads as the brightest
+   thing on the page. An outlined rectangle whose interior is the page
+   background sits back where it belongs, and the checked state is carried
+   by a mint rule and tick instead of a fill. Applies to every checkbox on
+   the page, not just the CRM rows, so the settings toggles match. */
+input[type=checkbox]{
+  appearance:none;-webkit-appearance:none;margin:0;flex:none;
+  width:16px;height:16px;border:1px solid var(--border-strong);
+  border-radius:var(--r-sm);background:var(--bg);cursor:pointer;
+  display:grid;place-content:center;
+  transition:border-color .12s,box-shadow .12s}
+input[type=checkbox]:hover{border-color:var(--muted)}
+input[type=checkbox]::after{
+  content:"";width:9px;height:5px;margin-top:-2px;
+  border-left:2px solid var(--mint);border-bottom:2px solid var(--mint);
+  transform:rotate(-45deg) scale(0);transition:transform .12s}
+input[type=checkbox]:checked{border-color:var(--mint)}
+input[type=checkbox]:checked::after{transform:rotate(-45deg) scale(1)}
+input[type=checkbox]:focus-visible{outline:none;
+  box-shadow:0 0 0 3px rgba(0,229,153,.18)}
+.selbox{cursor:pointer}
+/* The hit target is grown with an absolutely positioned pseudo-element
+   rather than with padding, so it stays generous without widening the
+   grid column. A bare 16px box is a miss waiting to happen. */
+.pickcell{position:relative;display:grid;place-items:center;cursor:pointer}
+.pickcell::before{content:"";position:absolute;inset:-9px -10px;
+  border-radius:var(--r-sm)}
 .selall{display:flex;align-items:center;gap:8px;color:var(--muted);
   font-family:var(--font-mono);font-size:11px;letter-spacing:.08em;
   text-transform:uppercase;cursor:pointer;user-select:none}
 .tick{color:var(--mint);flex:none;font-size:13px}
 .tick.off{color:#3a3a3a}
 
-.crow{display:flex;gap:14px;align-items:center;padding:12px 16px;
-  cursor:pointer;border-bottom:1px solid var(--border);transition:background .1s}
-.crow:last-child{border-bottom:none}
+/* One grid definition shared by the header and every row, so the columns
+   line up by construction rather than by keeping two sets of widths in
+   agreement by hand. */
+.crow,.chead{display:grid;align-items:center;gap:14px;padding:12px 16px;
+  grid-template-columns:16px 14px minmax(0,1.5fr) minmax(0,1fr)
+                        minmax(0,1.4fr) 150px}
+
+/* Sticky beneath the page header. --hdr is measured at runtime: the header
+   wraps to two lines on a narrow window, and a hard-coded offset would
+   either leave a gap or hide the first row behind it. */
+.chead{position:sticky;top:var(--hdr,54px);z-index:5;
+  background:var(--surface-highest);
+  border-bottom:1px solid var(--border);
+  border-radius:var(--r) var(--r) 0 0;
+  color:var(--muted);font-family:var(--font-mono);font-size:11px;
+  font-weight:600;letter-spacing:.1em;text-transform:uppercase;
+  padding-top:10px;padding-bottom:10px;user-select:none}
+.chead .so{display:flex;align-items:center;gap:5px;cursor:pointer;
+  min-width:0;color:var(--muted);background:none;border:none;padding:0;
+  font:inherit;letter-spacing:inherit;text-transform:inherit;text-align:left}
+.chead .so:hover{color:var(--ink)}
+.chead .so.on{color:var(--mint)}
+.chead .ar{font-size:8px}
+.chead .st{justify-content:flex-end}
+
+.crow{cursor:pointer;border-bottom:1px solid var(--border);
+  transition:background .1s}
+.crow:last-child{border-bottom:none;border-radius:0 0 var(--r) var(--r)}
 .crow:hover{background:var(--surface-high)}
 .crow.sel{background:var(--mint-fill)}
-.crow .nm{font-weight:600;color:var(--primary);min-width:0;flex:1;
+.crow .nm{font-weight:600;color:var(--primary);min-width:0;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.crow .co{color:var(--muted);font-size:13px;min-width:0;flex:1;
+.crow .co{color:var(--muted);font-size:13px;min-width:0;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .crow .ad{color:var(--muted-bright);font:400 12px/1.4 var(--font-mono);
-  flex:1.2;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .crow .ad.none{color:#6b6b6b;font-style:italic;font-family:var(--font-body)}
+.crow .st{display:flex;gap:6px;justify-content:flex-end;min-width:0;
+  overflow:hidden}
+
+@media (max-width:820px){
+  .crow,.chead{grid-template-columns:16px 14px minmax(0,1.4fr)
+                                     minmax(0,1.4fr) 96px}
+  .crow .co,.chead .co{display:none}
+}
 .edited{background:var(--indigo-fill);color:#a5a7f8;border-radius:9999px;
   padding:4px 9px;flex:none}
 .met{background:var(--mint-fill);color:var(--mint);border-radius:9999px;
@@ -970,7 +1028,7 @@ function show(id){
   VIEWS.forEach(([v])=>document.getElementById('view-'+v)
     .classList.toggle('on', v===id));
   renderTabs();
-  if(id==='crm') renderCrm();
+  if(id==='crm'){ syncHeaderOffset(); renderCrm(); }
   if(id==='settings') renderSettings();
   window.scrollTo(0,0);
 }
@@ -1016,9 +1074,11 @@ function renderCrm(){
       : `${shown.length} of ${DATA.contacts.length} shown`)
     + ` · ${confirmed} confirmed`;
 
+  shown.sort(sorter());
   visible = shown.map(c=>c.id);
 
-  document.getElementById('clist').innerHTML = shown.length
+  document.getElementById('clist').innerHTML = (shown.length ? colHead() : '')
+    + (shown.length
     ? shown.map(c=>`<div class="crow${current===c.id?' sel':''}"
          onclick="rowClick(event,'${esc(c.id)}')">
         <label class="pickcell" aria-label="Select ${esc(contactLabel(c))}">
@@ -1030,10 +1090,12 @@ function renderCrm(){
         <span class="nm">${esc(contactLabel(c))}</span>
         <span class="co">${esc(c.company||'')}</span>
         <span class="ad${c.email?'':' none'}">${esc(c.email||'no address')}</span>
-        ${c.meetings?`<span class="met">${c.meetings.count}&times; met</span>`:''}
-        ${isEdited(c)?'<span class="edited">edited</span>':''}
+        <span class="st">
+          ${c.meetings?`<span class="met">${c.meetings.count}&times; met</span>`:''}
+          ${isEdited(c)?'<span class="edited">edited</span>':''}
+        </span>
       </div>`).join('')
-    : '<div style="padding:18px" class="empty">Nothing matches.</div>';
+    : '<div style="padding:18px" class="empty">Nothing matches.</div>');
 
   const box=document.getElementById('selAll');
   if(box) box.checked = visible.length>0 && visible.every(v=>SELECTED.has(v));
@@ -1049,6 +1111,71 @@ function renderCrm(){
    ---------------------------------------------------------------------- */
 const SELECTED=new Set();
 let visible=[];
+
+/* ---- column header, sticky and sortable -------------------------------
+   The header row uses the same grid definition as the data rows, so the
+   columns cannot drift apart. Headers styled as interactive have to be
+   interactive, so they sort. */
+let SORT={key:'name',dir:1};
+
+/* U+FFFF sorts after every real character, so rows with nothing in the
+   column fall to the end instead of clustering at the top — "(unnamed
+   contact)" would otherwise lead the list, because "(" precedes letters. */
+const LAST='￿';
+const SORT_KEYS={
+  name:   c=>(c.display_name||c.company) ? contactLabel(c).toLowerCase() : LAST,
+  co:     c=>(c.company||'￿').toLowerCase(),
+  ad:     c=>(c.email||'￿').toLowerCase(),
+  st:     c=>-((c.meetings||{}).count||0),
+  tick:   c=>(c.confirmed?0:1),
+};
+
+function sorter(){
+  const key=SORT_KEYS[SORT.key]||SORT_KEYS.name;
+  return (a,b)=>{
+    const x=key(a), y=key(b);
+    if(x<y) return -SORT.dir;
+    if(x>y) return SORT.dir;
+    return SORT_KEYS.name(a).localeCompare(SORT_KEYS.name(b));
+  };
+}
+
+function sortBy(key){
+  SORT = (SORT.key===key) ? {key,dir:-SORT.dir} : {key,dir:1};
+  renderCrm();
+}
+
+function colHead(){
+  const th=(key,label,cls)=>{
+    const on=SORT.key===key;
+    return `<button class="so${on?' on':''} ${cls||''}" onclick="sortBy('${key}')"
+      title="Sort by ${label.toLowerCase()}">${label}
+      <span class="ar">${on?(SORT.dir>0?'&#9650;':'&#9660;'):''}</span></button>`;
+  };
+  return `<div class="chead">
+    <span></span>
+    ${th('tick','&#10003;')}
+    ${th('name','Name')}
+    ${th('co','Company','co')}
+    ${th('ad','Address')}
+    ${th('st','Status','st')}
+  </div>`;
+}
+
+/* The page header is sticky and wraps on narrow windows, so the offset the
+   column header must sit below is measured rather than assumed. */
+function syncHeaderOffset(){
+  const h=document.querySelector('header');
+  if(h) document.documentElement.style.setProperty(
+    '--hdr', h.getBoundingClientRect().height + 'px');
+}
+window.addEventListener('resize', syncHeaderOffset);
+/* Re-measure once webfonts have settled: a font swap changes the header's
+   height after first paint, and a stale offset shows as a sliver of row
+   above the column header. */
+window.addEventListener('load', syncHeaderOffset);
+if(document.fonts && document.fonts.ready)
+  document.fonts.ready.then(syncHeaderOffset);
 
 /* The row opens the drawer, the checkbox selects. Deciding that from the
    event target is the robust way round: an inline stopPropagation on the
@@ -1397,6 +1524,7 @@ function renderSettings(){
 }
 
 renderTabs();
+syncHeaderOffset();
 document.body.style.setProperty('--row-pad',
   PREFS.density==='compact'?'8px':'15px');
 render();
