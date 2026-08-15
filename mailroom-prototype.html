@@ -1,0 +1,1567 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mailroom — prototype for James Nestor</title>
+<style>
+  :root{
+    --paper:#faf8f4; --card:#ffffff; --ink:#1b1917; --ink-2:#57534e; --ink-3:#8b8580;
+    --line:#e7e2da; --line-2:#d6cfc4;
+    --accent:#a8452a; --accent-soft:#fdf0ec;
+    --teal:#1f6b6d; --teal-soft:#e9f3f3;
+    --green:#3f6f4f; --green-soft:#eef4ef;
+    --amber:#8a6410; --amber-soft:#fdf5e3;
+    --blue:#2f5d78; --blue-soft:#eef4f8;
+    --violet:#5b4a86; --violet-soft:#f1eefa;
+    --radius:10px; --shadow:0 1px 2px rgba(27,25,23,.05), 0 8px 24px -12px rgba(27,25,23,.18);
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--paper);color:var(--ink);
+    font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    -webkit-font-smoothing:antialiased}
+  .wrap{max-width:880px;margin:0 auto;padding:0 20px 120px}
+
+  .topbar{position:sticky;top:0;z-index:40;background:rgba(250,248,244,.92);
+    backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
+  .topbar-in{max-width:880px;margin:0 auto;padding:14px 20px;display:flex;align-items:center;gap:12px}
+  .logo{font-family:Georgia,'Times New Roman',serif;font-size:19px;font-weight:600}
+  .logo em{font-style:normal;color:var(--accent)}
+  .topdate{color:var(--ink-3);font-size:13px;margin-left:auto}
+  .demo-tag{font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3);
+    border:1px solid var(--line-2);padding:3px 7px;border-radius:100px}
+  .gear{border:1px solid var(--line-2);background:var(--card);border-radius:8px;padding:6px 11px;
+    font-size:12.5px;color:var(--ink-2);cursor:pointer;font-family:inherit}
+  .gear:hover{border-color:var(--ink-3);color:var(--ink)}
+
+  .brief{padding:34px 0 26px;border-bottom:1px solid var(--line)}
+  .brief h1{font-family:Georgia,serif;font-weight:400;font-size:27px;line-height:1.35;margin:0 0 4px}
+  .brief h1 b{font-weight:600}
+  .brief h1 .hot{color:var(--accent);font-weight:600}
+  .brief-sub{color:var(--ink-2);font-size:14px;margin:10px 0 18px}
+  .chips{display:flex;flex-wrap:wrap;gap:7px}
+  .chip{display:inline-flex;align-items:center;gap:6px;background:var(--card);
+    border:1px solid var(--line);border-radius:100px;padding:5px 11px 5px 9px;
+    font-size:12.5px;color:var(--ink-2);cursor:pointer;transition:.15s;font-family:inherit}
+  .chip:hover{border-color:var(--ink-3);color:var(--ink);transform:translateY(-1px)}
+  .chip .dot{width:7px;height:7px;border-radius:50%;flex:none}
+  .chip b{color:var(--ink);font-weight:600}
+
+  .gear .badge{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--accent);
+    margin-left:6px;vertical-align:middle}
+
+  .sec{margin-top:34px;scroll-margin-top:78px}
+  @keyframes pulse{0%{background:transparent}18%{background:#fdf6e8}100%{background:transparent}}
+  .sec.pulse{animation:pulse 1.5s ease-out;border-radius:var(--radius);
+    margin-left:-12px;margin-right:-12px;padding-left:12px;padding-right:12px}
+  .sec-head{display:flex;align-items:baseline;gap:10px;margin-bottom:6px;flex-wrap:wrap}
+  .sec-head h2{font-family:Georgia,serif;font-weight:600;font-size:16px;margin:0}
+  .sec-count{font-size:12.5px;color:var(--ink-3)}
+  .auto-pill{font-size:10.5px;font-weight:700;padding:2px 8px;border-radius:100px;letter-spacing:.02em;
+    flex:none;white-space:nowrap;font-family:inherit;border:none;line-height:1.6}
+  .auto-pill.lv-draft{background:var(--line);color:var(--ink-3)}
+  .auto-pill.lv-delay{background:var(--amber-soft);color:var(--amber)}
+  .auto-pill.lv-auto{background:var(--green-soft);color:var(--green)}
+  .auto-pill.lv-locked{background:var(--teal-soft);color:var(--teal)}
+  .sec-note{font-size:13px;color:var(--ink-3);margin:0 0 12px}
+  .sec-note .lock{color:var(--accent);font-weight:500}
+
+  .row{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);
+    margin-bottom:8px;overflow:hidden;transition:border-color .15s, box-shadow .15s}
+  .row.open{box-shadow:var(--shadow);border-color:var(--line-2)}
+  .row.sent{opacity:.5}
+  .row-head{display:flex;align-items:center;gap:12px;padding:13px 15px;cursor:pointer}
+  .row-head:hover{background:#fdfcfa}
+  .avatar{width:29px;height:29px;border-radius:50%;flex:none;display:grid;place-items:center;
+    font-size:11.5px;font-weight:600;color:#fff;background:var(--ink-3)}
+  .row-main{min-width:0;flex:1}
+  .row-from{font-weight:600;font-size:14px;display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+  .row-snip{color:var(--ink-3);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .row-right{display:flex;align-items:center;gap:9px;flex:none}
+  .time{font-size:12px;color:var(--ink-3)}
+  .tag{font-size:10.5px;padding:2.5px 7px;border-radius:100px;font-weight:600}
+  .tag.vip{background:var(--accent-soft);color:var(--accent)}
+  .tag.known{background:var(--blue-soft);color:var(--blue)}
+  .tag.repeat{background:var(--amber-soft);color:var(--amber)}
+  .tag.care{background:var(--teal-soft);color:var(--teal)}
+  .tag.task{background:var(--violet-soft);color:var(--violet)}
+  .tag.rescued{background:var(--green-soft);color:var(--green)}
+  .quick{border:1px solid var(--line-2);background:var(--card);color:var(--ink-2);
+    font-size:12px;font-weight:500;padding:5px 10px;border-radius:7px;cursor:pointer;transition:.15s}
+  .quick:hover{background:var(--green-soft);border-color:var(--green);color:var(--green)}
+
+  .body{display:none;border-top:1px solid var(--line);padding:12px 15px 15px;background:#fdfcfa}
+  .row.open .body{display:block}
+  .bodybar{display:flex;align-items:center;gap:8px;margin-bottom:9px}
+  .bodybar .sp{flex:1}
+  .minibtn{border:1px solid var(--line-2);background:var(--card);color:var(--ink-3);font-size:11.5px;
+    padding:4px 9px;border-radius:6px;cursor:pointer;font-family:inherit}
+  .minibtn:hover{border-color:var(--ink-3);color:var(--ink-2)}
+
+  /* ---- collapsible block ---- */
+  .blk{border:1px solid var(--line);border-radius:8px;background:var(--card);margin-bottom:7px;overflow:hidden}
+  .blk.op{border-color:var(--line-2)}
+  .blk-head{width:100%;display:flex;align-items:center;gap:9px;padding:10px 12px;background:none;
+    border:none;font-family:inherit;cursor:pointer;text-align:left}
+  .blk-head:hover{background:#fdfcfa}
+  .blk-head .caret{color:var(--ink-3);font-size:10px;transition:transform .18s;flex:none;width:9px}
+  .blk.op .blk-head .caret{transform:rotate(90deg)}
+  .blk-title{font-size:11px;letter-spacing:.08em;text-transform:uppercase;font-weight:700;
+    color:var(--ink-2);flex:none}
+  .blk-tag{background:var(--blue-soft);color:var(--blue);border-radius:100px;padding:2px 6px;
+    font-size:10px;font-weight:600;flex:none}
+  .blk-peek{font-size:12.5px;color:var(--ink-3);flex:1;min-width:0;overflow:hidden;
+    text-overflow:ellipsis;white-space:nowrap;text-align:right}
+  .blk.op .blk-peek{display:none}
+  .blk-body{display:none;padding:0 12px 12px}
+  .blk.op .blk-body{display:block}
+  .blk.sumblk{border-color:var(--line-2);background:#fffefb}
+
+  /* summary */
+  .sum-txt{font-size:13.5px;line-height:1.6;color:var(--ink-2)}
+  .sum-txt b{color:var(--ink)}
+  .sum-do{margin-top:10px;padding-top:10px;border-top:1px dashed var(--line-2);font-size:13px;
+    color:var(--ink-2);display:flex;gap:8px;align-items:flex-start}
+  .sum-do .k{color:var(--ink-3);flex:none;font-weight:600;font-size:12px;padding-top:1px}
+  .kv{display:grid;grid-template-columns:110px 1fr;gap:5px 12px;margin-top:10px;font-size:13px}
+  .kv dt{color:var(--ink-3)} .kv dd{margin:0;color:var(--ink)}
+
+  /* thread */
+  .th-meta{font-size:12.5px;color:var(--ink-3);margin-bottom:9px}
+  .th-item{display:flex;gap:11px;font-size:13px;padding:6px 0;border-top:1px solid var(--line);line-height:1.5}
+  .th-item .w{color:var(--ink-3);flex:none;width:96px;font-size:12px}
+  .th-item .x{color:var(--ink-2);flex:1}
+  .th-last{margin-top:10px;background:var(--amber-soft);border:1px solid #f0e2c0;border-radius:7px;
+    padding:9px 11px;font-size:12.5px;color:#6b4e0c;line-height:1.5}
+
+  .orig-txt{font-size:13.5px;color:var(--ink-2);line-height:1.6;max-height:220px;overflow:auto}
+
+  .field{margin-bottom:13px}
+  .field:last-child{margin-bottom:0}
+  .field-lbl{font-size:12.5px;font-weight:600;color:var(--ink-2);margin-bottom:6px}
+  .field-hint{font-size:11.5px;color:var(--ink-3);margin:-2px 0 6px}
+  .seg{display:flex;flex-wrap:wrap;gap:5px}
+  .seg button{border:1px solid var(--line-2);background:var(--card);border-radius:7px;padding:6px 11px;
+    font-size:12.5px;color:var(--ink-2);cursor:pointer;transition:.12s;font-family:inherit}
+  .seg button:hover{border-color:var(--ink-3)}
+  .seg button.on{background:var(--ink);border-color:var(--ink);color:#fff}
+  .checks{display:flex;flex-direction:column;gap:7px}
+  .chk{display:flex;gap:9px;align-items:flex-start;font-size:13px;color:var(--ink-2);cursor:pointer}
+  .chk input{margin:2px 0 0;accent-color:var(--accent);width:15px;height:15px;flex:none}
+  .chk.locked{color:var(--teal);cursor:default}
+  .chk .q{color:var(--ink-3);font-style:italic}
+  .chk .why{color:var(--teal);font-size:11.5px;display:block;margin-top:2px}
+
+  textarea.ta, input.ti{width:100%;border:1px solid var(--line-2);border-radius:7px;padding:9px 11px;
+    font-family:inherit;font-size:13.5px;color:var(--ink);background:var(--card);resize:vertical;line-height:1.55}
+  textarea.ta:focus, input.ti:focus{outline:2px solid var(--blue-soft);border-color:var(--blue)}
+  .ta-meta{font-size:11.5px;color:var(--ink-3);margin-top:5px}
+
+  .contacts{display:flex;flex-wrap:wrap;gap:6px}
+  .contact{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--line-2);background:var(--card);
+    border-radius:100px;padding:5px 11px 5px 8px;font-size:12.5px;color:var(--ink-2);cursor:pointer}
+  .contact:hover{border-color:var(--ink-3)}
+  .contact.on{background:var(--blue-soft);border-color:var(--blue);color:var(--blue);font-weight:600}
+  .contact .init{width:19px;height:19px;border-radius:50%;background:var(--line);color:var(--ink-2);
+    font-size:9.5px;font-weight:700;display:grid;place-items:center}
+  .contact.on .init{background:var(--blue);color:#fff}
+  .routepanel{border:1px solid var(--blue);background:var(--blue-soft);border-radius:8px;padding:11px 12px;margin-top:8px}
+  .routepanel h4{margin:0 0 8px;font-size:12.5px;font-weight:700;color:var(--blue)}
+  .routepanel .seg button.on{background:var(--blue);border-color:var(--blue)}
+  .routewhat{font-size:12px;color:#265066;margin:8px 0;line-height:1.5;background:#fff;
+    border-radius:6px;padding:8px 10px;border:1px solid #dbe7ee}
+  .routewhat b{color:#173d51}
+
+  .todo-why{font-size:12px;color:#4b3f70;margin:0 0 10px;line-height:1.5}
+  .todo-grid{display:grid;grid-template-columns:1fr 150px;gap:8px}
+  .switch{position:relative;width:36px;height:20px;flex:none}
+  .switch input{position:absolute;inset:0;width:100%;height:100%;opacity:0;margin:0;cursor:pointer;z-index:2}
+  .slider{position:absolute;inset:0;background:var(--line-2);border-radius:20px;cursor:pointer;transition:.2s;z-index:1}
+  .slider:before{content:"";position:absolute;height:16px;width:16px;left:2px;top:2px;background:#fff;
+    border-radius:50%;transition:.2s}
+  .switch input:checked + .slider{background:var(--violet)}
+  .switch input:checked + .slider:before{transform:translateX(16px)}
+  .todo-off{display:flex;align-items:center;gap:9px;margin-bottom:10px;font-size:12.5px;color:var(--ink-3)}
+
+  .positions{border:1px solid var(--line-2);border-radius:8px;background:#fdfcfa;padding:11px 12px;margin-top:8px}
+  .pos-banner{font-size:11.5px;color:var(--ink-3);background:var(--amber-soft);border:1px solid #f0e2c0;
+    border-radius:6px;padding:7px 9px;margin-bottom:9px;line-height:1.45}
+  .pos{border:1px solid var(--line);border-radius:7px;padding:9px 11px;margin-bottom:6px;cursor:pointer;background:var(--card)}
+  .pos:hover{border-color:var(--ink-3)}
+  .pos.on{border-color:var(--green);background:var(--green-soft)}
+  .pos-src{font-size:11px;color:var(--ink-3);font-weight:600;display:flex;gap:8px;align-items:center;margin-bottom:4px}
+  .pos-src .score{background:var(--line);border-radius:100px;padding:1px 6px;font-size:10px}
+  .pos-txt{font-size:13px;color:var(--ink-2);line-height:1.5}
+
+  .flagbox{background:var(--teal-soft);border:1px solid #cfe3e3;border-left:3px solid var(--teal);
+    border-radius:8px;padding:11px 13px;font-size:13px;color:#124d4f;line-height:1.55;margin-bottom:8px}
+  .flagbox b{color:#0c3a3c}
+  .nodraft{font-size:12.5px;color:var(--ink-3);padding:9px 12px;background:var(--card);
+    border:1px dashed var(--line-2);border-radius:8px;margin-bottom:7px}
+
+  .draft{background:var(--card);border:1px solid var(--line-2);border-radius:8px;padding:15px 16px;
+    font-family:Georgia,serif;font-size:14.5px;line-height:1.68;color:var(--ink);white-space:pre-wrap;
+    min-height:70px;transition:background .35s}
+  .draft.flash{background:#fffcf3}
+  .draft-meta{display:flex;align-items:center;gap:8px;margin-top:8px;font-size:12px;color:var(--ink-3);flex-wrap:wrap}
+  .divider{height:1px;background:var(--line);margin:14px -12px 13px}
+  .crm-line{margin-top:10px;padding:9px 11px;background:var(--blue-soft);border:1px solid #dbe7ee;
+    border-radius:7px;font-size:12.5px;color:#265066;line-height:1.5}
+  .crm-line b{color:#173d51}
+  .crm-flag{display:inline-block;margin-left:6px;padding:1px 6px;border-radius:9px;
+    background:#fdf0dc;border:1px solid #f0d5aa;color:#8a5a12;font-size:11px;
+    font-weight:600;vertical-align:1px}
+  .chase{border:1px solid var(--line);background:var(--card);border-radius:8px;padding:10px 12px;margin-top:7px}
+  .chase .days{width:52px;border:1px solid var(--line-2);border-radius:6px;padding:3px 6px;
+    font-family:inherit;font-size:13px;text-align:center;margin:0 3px}
+  .chase-when{font-size:11.5px;color:var(--ink-3);margin-top:6px;padding-left:24px;line-height:1.5}
+  .chase-when b{color:var(--ink-2)}
+
+  .actions{display:flex;align-items:center;gap:8px;margin-top:12px;flex-wrap:wrap;
+    padding-top:12px;border-top:1px solid var(--line)}
+  .btn{border:1px solid var(--line-2);background:var(--card);color:var(--ink-2);padding:8px 14px;
+    border-radius:8px;font-size:13px;font-weight:500;cursor:pointer;font-family:inherit;transition:.15s}
+  .btn:hover{border-color:var(--ink-3);color:var(--ink)}
+  .btn.primary{background:var(--ink);border-color:var(--ink);color:#fff}
+  .btn.primary:hover{background:#000}
+  .btn.ghost{border-color:transparent;color:var(--ink-3)}
+  .btn.ghost:hover{color:var(--ink-2);background:var(--line)}
+  .spacer{flex:1}
+  .row.needs, .row.needs.open{border-color:var(--accent);border-left-width:3px;background:#fffdfc}
+  .blk.needsum{border-color:#f3dcd3;background:#fffaf8}
+
+  .filed-toggle{display:flex;align-items:center;gap:8px;background:none;border:none;padding:0;
+    font-family:inherit;font-size:13px;color:var(--ink-3);cursor:pointer;margin-bottom:10px}
+  .filed-toggle .caret{transition:transform .2s;display:inline-block}
+  .filed-toggle.open .caret{transform:rotate(90deg)}
+  .filed-list{display:none} .filed-list.open{display:block}
+  .filed-row{display:flex;align-items:center;gap:11px;padding:9px 13px;background:var(--card);
+    border:1px solid var(--line);border-radius:8px;margin-bottom:5px;font-size:13px;color:var(--ink-3);
+    transition:opacity .3s, transform .3s}
+  .filed-row.go{opacity:0;transform:translateX(24px)}
+  .filed-row .fname{color:var(--ink-2);font-weight:500;flex:none;min-width:160px}
+  .filed-row .fsub{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .filed-row .freason{font-size:10.5px;padding:2.5px 7px;border-radius:100px;background:var(--line);
+    color:var(--ink-3);flex:none;font-weight:600}
+  .filed-row button{border:1px solid var(--line);background:none;color:var(--ink-3);font-size:11.5px;
+    padding:4px 9px;border-radius:6px;cursor:pointer;font-family:inherit;flex:none}
+  .filed-row button:hover{border-color:var(--accent);color:var(--accent)}
+  .filed-more{font-size:12.5px;color:var(--ink-3);padding:8px 2px}
+
+  .signals{margin-top:44px;background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:18px 20px}
+  .signals h3{font-family:Georgia,serif;font-size:15px;margin:0 0 3px;font-weight:600}
+  .signals p.sub{margin:0 0 14px;font-size:13px;color:var(--ink-3)}
+  .sig{display:flex;align-items:center;gap:12px;padding:8px 0;border-top:1px solid var(--line)}
+  .sig-bar{height:5px;border-radius:100px;background:var(--teal);opacity:.7;flex:none}
+  .sig-name{font-size:13.5px;flex:1;min-width:0}
+  .sig-n{font-size:12px;color:var(--ink-3);flex:none}
+
+  .done{display:none;text-align:center;padding:60px 20px;margin-top:30px;border:1px dashed var(--line-2);
+    border-radius:var(--radius);background:var(--card)}
+  .done.show{display:block}
+  .done .tick{font-size:34px;line-height:1}
+  .done h2{font-family:Georgia,serif;font-weight:400;font-size:22px;margin:12px 0 6px}
+  .done p{color:var(--ink-3);font-size:14px;margin:0}
+
+  .toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,90px);background:var(--ink);color:#fff;
+    padding:11px 15px;border-radius:9px;font-size:13px;display:flex;align-items:center;gap:14px;z-index:80;
+    box-shadow:0 10px 30px -8px rgba(0,0,0,.4);transition:transform .25s cubic-bezier(.2,.8,.2,1);max-width:92vw}
+  .toast.show{transform:translate(-50%,0)}
+  .toast button{background:none;border:none;color:#f0b8a6;font-weight:600;font-size:13px;cursor:pointer;
+    font-family:inherit;padding:0;flex:none}
+  .hint{font-size:12.5px;color:var(--ink-3);background:var(--blue-soft);border:1px solid #dbe7ee;
+    border-radius:8px;padding:9px 12px;margin-top:18px;line-height:1.5}
+
+  .overlay{position:fixed;inset:0;background:rgba(27,25,23,.42);backdrop-filter:blur(3px);z-index:90;
+    display:none;padding:40px 20px;overflow:auto}
+  .overlay.show{display:block}
+  .modal{max-width:720px;margin:0 auto;background:var(--paper);border-radius:14px;
+    box-shadow:0 30px 80px -20px rgba(0,0,0,.5);overflow:hidden}
+  .modal-head{padding:18px 22px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:12px}
+  .modal-head h2{font-family:Georgia,serif;font-size:18px;margin:0;font-weight:600;flex:1}
+  .modal-body{padding:20px 22px 26px}
+  .mgroup{margin-bottom:26px}
+  .mgroup h3{font-size:13px;margin:0 0 3px;font-weight:700}
+  .mgroup p.d{font-size:12.5px;color:var(--ink-3);margin:0 0 11px;line-height:1.5}
+  .team-row{display:grid;grid-template-columns:1.1fr 1.5fr 1fr 1.2fr 30px;gap:7px;margin-bottom:7px;align-items:center}
+  .team-row input, .team-row select{width:100%;border:1px solid var(--line-2);border-radius:7px;
+    padding:7px 9px;font-family:inherit;font-size:12.5px;background:var(--card);color:var(--ink)}
+  .team-hdr{font-size:10.5px;letter-spacing:.07em;text-transform:uppercase;color:var(--ink-3);font-weight:600}
+  .xbtn{border:1px solid var(--line);background:var(--card);border-radius:6px;color:var(--ink-3);
+    cursor:pointer;font-size:14px;padding:6px 0;font-family:inherit}
+  .xbtn:hover{border-color:var(--accent);color:var(--accent)}
+  .src{display:flex;align-items:center;gap:10px;padding:9px 0;border-top:1px solid var(--line);font-size:13px}
+  .src .nm{flex:1} .src .ct{font-size:12px;color:var(--ink-3);flex:none}
+  .src .st{font-size:11px;font-weight:700;padding:2px 8px;border-radius:100px}
+  .src .st.on{background:var(--green-soft);color:var(--green)}
+  .src .st.off{background:var(--amber-soft);color:var(--amber)}
+
+  /* report */
+  .rep-head{background:var(--card);border:1px solid var(--line);border-radius:9px;padding:14px 16px;margin-bottom:14px}
+  .rep-period{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3);font-weight:700}
+  .rep-line{font-family:Georgia,serif;font-size:16px;line-height:1.5;margin-top:6px;color:var(--ink)}
+  .rep-line b{font-weight:600}
+  .rep-sub{font-size:12.5px;color:var(--ink-3);margin-top:7px;line-height:1.5}
+  .rep-h{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3);font-weight:700;
+    margin:18px 0 8px}
+  .rep-item{display:flex;gap:11px;padding:9px 0;border-top:1px solid var(--line);font-size:13px;line-height:1.55}
+  .rep-item .m{flex:none;color:var(--green);font-weight:700;font-size:12px;width:16px}
+  .rep-item .m.x{color:var(--accent)}
+  .rep-item .t{flex:1}
+  .rep-item .t b{display:block;color:var(--ink);margin-bottom:2px}
+  .rep-item .t span{color:var(--ink-3)}
+  .sugg{border:1px solid var(--line-2);background:var(--card);border-radius:8px;padding:12px 13px;margin-bottom:8px}
+  .sugg h4{margin:0 0 4px;font-size:13px;font-weight:700}
+  .sugg p{margin:0 0 10px;font-size:12.5px;color:var(--ink-3);line-height:1.55}
+  .sugg .btns{display:flex;gap:6px;flex-wrap:wrap}
+  .sugg .btns button{border:1px solid var(--line-2);background:var(--card);border-radius:7px;padding:6px 11px;
+    font-size:12px;color:var(--ink-2);cursor:pointer;font-family:inherit}
+  .sugg .btns button.p{background:var(--ink);border-color:var(--ink);color:#fff;font-weight:600}
+  .ptab{width:100%;border-collapse:collapse;font-size:12.5px;margin-top:4px}
+  .ptab th{text-align:left;font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3);
+    font-weight:600;padding:0 8px 7px 0;border-bottom:1px solid var(--line)}
+  .ptab td{padding:9px 8px 9px 0;border-bottom:1px solid var(--line);vertical-align:middle}
+  .ptab td.nm{font-weight:600}
+  .ptab td.num{color:var(--ink-3);white-space:nowrap}
+  .conf{font-size:10.5px;font-weight:700;padding:2px 8px;border-radius:100px;white-space:nowrap}
+  .conf.high{background:var(--green-soft);color:var(--green)}
+  .conf.med{background:var(--amber-soft);color:var(--amber)}
+  .conf.low{background:var(--line);color:var(--ink-3)}
+  .conf.held{background:var(--teal-soft);color:var(--teal)}
+  .lvsel{border:1px solid var(--line-2);border-radius:7px;padding:5px 7px;font-family:inherit;
+    font-size:12px;background:var(--card);color:var(--ink)}
+  .lvsel:disabled{opacity:.45}
+  .conn{display:flex;align-items:center;gap:11px;padding:11px 0;border-top:1px solid var(--line)}
+  .conn .nm{flex:1}
+  .conn .nm b{font-size:13px}
+  .conn .nm div{font-size:12px;color:var(--ink-3);line-height:1.5;margin-top:2px}
+  .conn select{border:1px solid var(--line-2);border-radius:7px;padding:6px 9px;font-family:inherit;
+    font-size:12.5px;background:var(--card);color:var(--ink);flex:none;min-width:150px}
+  .conn .st{font-size:11px;font-weight:700;padding:2px 8px;border-radius:100px;flex:none}
+  .conn .st.on{background:var(--green-soft);color:var(--green)}
+  .conn .st.off{background:var(--amber-soft);color:var(--amber)}
+
+  @media(max-width:640px){
+    .row-snip{display:none} .brief h1{font-size:22px}
+    .kv,.todo-grid{grid-template-columns:1fr}
+    .team-row{grid-template-columns:1fr 1fr;gap:5px} .team-hdr{display:none}
+    .blk-peek{display:none}
+  }
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <div class="topbar-in">
+    <div class="logo">The <em>Mailroom</em></div>
+    <span class="demo-tag">Prototype · demo data</span>
+    <button class="gear" onclick="openSettings()">Team &amp; settings<span class="badge" id="gearBadge"></span></button>
+    <div class="topdate" id="topdate"></div>
+  </div>
+</div>
+
+<div class="wrap">
+  <section class="brief">
+    <h1 id="briefLine"></h1>
+    <p class="brief-sub" id="briefSub"></p>
+    <div class="chips" id="chips"></div>
+  </section>
+
+  <div id="queue"></div>
+
+  <div class="done" id="doneState">
+    <div class="tick">✦</div><h2>That's the post, done.</h2><p id="doneSub"></p>
+  </div>
+
+  <section class="sec" id="sec-filed">
+    <div class="sec-head"><h2>Filed quietly</h2><span class="sec-count" id="filedCount"></span></div>
+    <p class="sec-note">Sorted away without bothering you. Bringing one back moves it into the right pile
+      and teaches the sorting. Reading one does not.</p>
+    <button class="filed-toggle" id="filedToggle" onclick="toggleFiled()">
+      <span class="caret">▸</span><span id="filedToggleText">Show what was filed</span>
+    </button>
+    <div class="filed-list" id="filedList"></div>
+  </section>
+
+  <section class="signals">
+    <h3>Signals from reader mail</h3>
+    <p class="sub">Quietly collected in the background. Last 30 days, 612 letters.</p>
+    <div id="sigList"></div>
+  </section>
+
+  <div class="hint">
+    <b>New:</b> the choices and the reply they produce are now one block, so nothing changes out of sight.
+    Bring someone in sits at the bottom. Every email can set a chase if nobody replies. Learning has moved
+    out of the inbox entirely: open <b>Team &amp; settings</b> and read the monthly report, which is where
+    the tool tells you what it worked out and what it got wrong.
+  </div>
+</div>
+
+<div class="overlay" id="overlay" onclick="if(event.target===this)closeSettings()">
+  <div class="modal">
+    <div class="modal-head"><h2>Team &amp; settings</h2><button class="btn" onclick="closeSettings()">Done</button></div>
+    <div class="modal-body">
+      <div class="mgroup">
+        <h3>Your team</h3>
+        <p class="d">Anyone here appears as a one-click option on every email. "Default action" is what
+          happens when you click their chip; you can override it per message.</p>
+        <div class="team-row team-hdr"><div>Name</div><div>Email</div><div>Role</div><div>Default action</div><div></div></div>
+        <div id="teamRows"></div>
+        <button class="btn" style="margin-top:8px" onclick="addPerson()">+ Add person</button>
+      </div>
+
+      <div class="mgroup">
+        <h3>Connections</h3>
+        <p class="d">What the tool is plugged into.</p>
+        <div id="connList"></div>
+      </div>
+
+      <div class="mgroup">
+        <h3>Monthly report</h3>
+        <p class="d">Learning happens quietly in the background. Once a month it tells you what it worked
+          out, what it got wrong, and what it would like to do differently. Nothing changes without you.</p>
+        <div id="report"></div>
+      </div>
+
+      <div class="mgroup">
+        <h3>What the tool knows</h3>
+        <p class="d">This decides whether drafts sound like you or like a chatbot. Read-only source material,
+          never used to answer for you without approval.</p>
+        <div id="srcList"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"><span id="toastMsg"></span><button onclick="undoSend()">Undo</button></div>
+
+<script>
+/* ============================================================
+   TEAM / SETTINGS
+   ============================================================ */
+let TEAM = [
+  {id:'agent',  name:'Sarah Kendrick', email:'sarah@placeholder-literary.com', role:'Agent',     mode:'handoff'},
+  {id:'pub',    name:'Tom Ellery',     email:'t.ellery@placeholder-rh.com',    role:'Publicist', mode:'cc'},
+  {id:'editor', name:'Marianne Voss',  email:'m.voss@placeholder-rh.com',      role:'Editor',    mode:'fwd'}
+];
+let uid = 100;
+const DESTS = [['gcal','Google Calendar'],['gtasks','Google Tasks'],['todoist','Todoist'],['things','Things'],['reminders','Apple Reminders']];
+let DEST='gcal';
+const destName = () => (DESTS.find(d=>d[0]===DEST)||[])[1];
+
+const MODES = {
+  cc:      {label:'CC on the reply',   what:(n,s)=>`<b>${n}</b> is copied on the reply. <b>${s}</b> will see them on the thread.`},
+  fwd:     {label:'Forward privately', what:(n,s)=>`The thread and your note go to <b>${n}</b> separately. <b>${s}</b> is not copied and sees nothing.`},
+  handoff: {label:'Hand it over',      what:(n,s)=>`The thread and your note go to <b>${n}</b> privately, <i>and</i> your reply tells <b>${s}</b> that ${n.split(' ')[0]} will pick it up.`}
+};
+
+const SOURCES = [
+  {nm:'Sent mail archive', ct:'3,412 emails', on:true, d:'The voice profile. Rebuilt monthly.'},
+  {nm:'Breath, full text', ct:'1 book', on:true, d:'For citation and "which chapter answers this".'},
+  {nm:'Deep, full text', ct:'1 book', on:true, d:'Same.'},
+  {nm:'Podcast and talk transcripts', ct:'41 recordings', on:true, d:'Where most of your spoken positions live.'},
+  {nm:'Your edits to drafts', ct:'growing', on:true, d:'The correction signal. Every change is training data.'},
+  {nm:'Positions file', ct:'0 entries', on:false, d:'Statements you are happy to be quoted on. Highest-leverage thing to add.'},
+  {nm:'Speaking terms and fee bands', ct:'not set', on:false, d:'Lets the tool answer terms questions without you.'},
+  {nm:'Standing no-list', ct:'not set', on:false, d:'Anything with an automatic decline.'},
+  {nm:'Calendar', ct:'not connected', on:false, d:'So "are you free in October" can be answered.'}
+];
+
+/* ---- autonomy per bucket ---- */
+const AUT = {
+  needsyou:{level:'draft', streak:0,  sent:0,  edited:0, target:30, eligible:false,
+            why:'Permanently locked. Rights, contracts and money are never sent without you, however good the streak gets.'},
+  health:  {level:'draft', streak:41, sent:210, edited:2, target:30, eligible:false,
+            why:'Permanently locked. The wording is already fixed and reliable, but a human confirms every one. This is a judgement, not a technical limit.'},
+  reader:  {level:'draft', streak:23, sent:186, edited:31, target:30, eligible:true,
+            note:'The long personal letters are where you still change things.'},
+  science: {level:'draft', streak:31, sent:54,  edited:9,  target:30, eligible:true,
+            note:'Permissions in particular are almost entirely templated.'},
+  media:   {level:'draft', streak:4,  sent:38,  edited:22, target:30, eligible:true,
+            note:'You edit these a lot, which is the right instinct for press.'},
+  speaking:{level:'draft', streak:11, sent:47,  edited:18, target:30, eligible:true,
+            note:'Terms language is the part you most often change.'}
+};
+function autWhy(k){
+  const a=AUT[k];
+  if(!a.eligible) return a.why;
+  const left=a.target-a.streak;
+  if(left<=0) return `Ready now. ${a.note||''}`;
+  return `${left} more unedited ${left===1?'send':'sends'} and this pile can be promoted. ${a.note||''}`;
+}
+const CRMS = [['none','Not connected'],['hubspot','HubSpot'],['airtable','Airtable'],['notion','Notion'],['sheets','Google Sheets']];
+let CRM='hubspot';
+const crmName = () => (CRMS.find(c=>c[0]===CRM)||[])[1];
+
+const REPORT = {
+  period:'July 2026', sent:214, edited:38, mins:9, rescued:4,
+  changed:[
+    {t:'Dropped “I am afraid” from declines',
+     d:'You cut it 11 times out of the 14 it appeared. It is no longer in the default wording.'},
+    {t:'Teacher and coach letters now default to Personal length',
+     d:'You lengthened 9 of the 12 that came in. The default was Brief.'},
+    {t:'Stopped offering a bookplate unprompted',
+     d:'You unchecked it 23 times and never once left it on. It is now off unless you ask for it.'},
+    {t:'Permission replies always carry the credit line',
+     d:'You added it by hand 6 times. It is now the default rather than an option.'}
+  ],
+  wrong:[
+    {t:'4 emails you had to bring back from Filed',
+     d:'Two researchers and a paid plenary invitation. The sorting was weighting the sending domain over the content. Adjusted.'},
+    {t:'1 health question filed as an ordinary reader letter',
+     d:'It buried the medical detail in the third paragraph. The classifier now reads the whole message rather than the opening.'},
+    {t:'Grace Okafor drafted as a new contact',
+     d:'She had written three times before. The CRM lookup was not running on press domains. Fixed.'}
+  ],
+  suggest:[
+    {id:'science', kind:'promote', t:'Permissions could start handling themselves',
+     d:'31 permission replies in a row went out with nothing changed. It is the most templated mail you get, and the wording has not moved since March.'},
+    {id:'positions', kind:'note', t:'A positions file would save you the most time of anything',
+     d:'You were asked for a quotable comment 7 times last month and composed fresh lines each time. Six of the seven were close to something you had already said on a podcast. Half a day of writing would remove most of that work permanently.'}
+  ]
+};
+
+const LEVELS = [
+  ['draft','Draft only'],
+  ['delay','Hold 30 min, then send'],
+  ['auto','Send immediately']
+];
+const LEVEL_DESC = {
+  draft:'Nothing leaves until you press send.',
+  delay:'The reply is sent for you, but sits in a holding pen for 30 minutes. You get one line in the morning brief listing what is waiting, and you can pull any of it back.',
+  auto:'Sent as soon as it is drafted. You see it afterwards in a daily log.'
+};
+
+/* ============================================================
+   MAIL
+   ============================================================ */
+const BUCKETS = [
+  {id:'needsyou', name:'Needs you', color:'#a8452a',
+   note:'Rights, contracts, money. <span class="lock">Never drafted.</span> Summarised, routed, turned into a task.'},
+  {id:'health', name:'Health questions', color:'#1f6b6d',
+   note:'People describing their own condition. <span class="lock">Fixed reply, not a free-form one.</span>'},
+  {id:'reader', name:'Reader letters', color:'#3f6f4f',
+   note:'No medical question attached. Batch these. Most are one tap.'},
+  {id:'media', name:'Media &amp; podcasts', color:'#8a6410',
+   note:'Qualify, set conditions, and for quote requests see what you have already said on the record.'},
+  {id:'speaking', name:'Speaking &amp; events', color:'#2f5d78',
+   note:'Every reply asks the five questions you always end up asking anyway.'},
+  {id:'science', name:'Science, permissions &amp; pitches', color:'#5b4a86',
+   note:'Researchers, citation requests, and companies wanting your name on their product.'}
+];
+
+const EMAILS = [
+  {
+    id:'e1', bucket:'needsyou', from:'Sarah Kendrick', email:'sarah@placeholder-literary.com',
+    tag:'vip', tagText:'Agent', time:'07:12',
+    subject:'Documentary option on Breath — they want an answer Thursday',
+    snippet:'The production company have come back and the money is fine, but…',
+    body:`Morning James,\n\nThe production company have come back on the Breath documentary. Eighteen month option, the money is fine, purchase price on exercise is where I'd want it.\n\nThe problem is clause 7. They're asking for a first-look on your next book and, worse, exclusivity over any documentary use of the freediving and cetacean material from Deep. That's a much bigger grab than they're paying for and I'd want it struck.\n\nThey want an answer by Thursday. Can we talk? I'm free tomorrow before 11 or after 4 your time.`,
+    summary:'The Breath documentary option is back. Money and purchase price are acceptable. The disputed term is <b>clause 7</b>, which grabs a first-look on your next book <b>and</b> exclusivity over documentary use of the <i>Deep</i> material. Sarah wants it struck and needs a decision by <b>Thursday</b>.',
+    doIt:'Call Sarah. Do not reply in writing on clause 7.',
+    crm:'Your agent since 2013. Last three negotiations all settled on the second counter.',
+    kv:[['Deadline','Thursday'],['At issue','Clause 7: first-look + Deep exclusivity'],['Money','Acceptable, not the problem'],['She wants','A call tomorrow, before 11 or after 4']],
+    thread:{n:9, span:'six weeks', items:[
+      ['4 Jul','First approach from the production company, forwarded by Sarah.'],
+      ['11 Jul','You said yes in principle, subject to keeping Deep separate.'],
+      ['29 Jul','Their first offer. Sarah called the option fee low and pushed back.'],
+      ['8 Aug','Improved fee agreed verbally. Clause 7 appeared in the papers for the first time.'],
+      ['Today','They want an answer by Thursday.']
+    ], last:'The Deep carve-out is something you asked for on 11 July and they have quietly written the opposite into clause 7.'},
+    todo:{title:'Call Sarah about clause 7 on the documentary option', due:'2026-08-15',
+          why:'She offered tomorrow before 11 or after 4. Hard deadline Thursday, so this cannot slide past Wednesday.'}
+  },
+  {
+    id:'e2', bucket:'needsyou', from:'Foreign publisher', email:'rights@placeholder-verlag.de',
+    tag:'known', tagText:'Rights', time:'Yesterday',
+    subject:'Breath — licence renewal plus an offer on the next book',
+    snippet:'Our licence expires next spring and we would like to renew, and also…',
+    body:`Dear Mr Nestor,\n\nOur licence for Breath expires next spring and we would very much like to renew it. The book continues to sell strongly here and has been in our top twenty non-fiction for three years.\n\nWe would also like to make a pre-emptive offer on your next book, sight unseen, on the basis of Breath's performance in this market. We can improve considerably on the terms of the original deal.`,
+    summary:'Renewal for an expiring <b>Breath</b> licence, plus a <b>pre-emptive offer on the next book, sight unseen</b>. Three years in their top twenty non-fiction, improved terms offered.',
+    doIt:'Forward to Sarah. A sight-unseen pre-empt is a negotiation, not an email.',
+    kv:[['Two things','Renewal, and a pre-empt on the next book'],['Leverage','Three years in their top twenty'],['Deadline','None stated']],
+    thread:{n:4, span:'ten months', items:[
+      ['Oct 2025','Frankfurt meeting. They raised renewal informally.'],
+      ['Mar 2026','Sales figures sent through unprompted. Strong.'],
+      ['Today','Formal renewal request plus the pre-empt.']
+    ], last:'They have been building to this since Frankfurt. The pre-empt is the actual ask; the renewal is the warm-up.'},
+    todo:{title:'Decide on the licence renewal and the pre-empt', due:'2026-08-21',
+          why:'No deadline was given, so this is a soft date to stop it drifting.'}
+  },
+
+  {
+    id:'e3', bucket:'health', from:'Raymond Okonkwo', email:'r.okonkwo@gmail.com',
+    tag:'care', tagText:'Mentions stopping treatment', time:'05:41',
+    subject:'CPAP and mouth taping — I have stopped the machine',
+    snippet:'I am 54, diagnosed severe apnea four years ago. After reading Breath I…',
+    body:`Dear Mr Nestor,\n\nI am 54 and was diagnosed with severe sleep apnea four years ago. I have hated the CPAP since day one. After reading Breath I have stopped using it and started taping my mouth at night instead. My wife says the snoring is better already.\n\nMy question is whether I should go back to the sleep clinic or whether the taping is enough now.\n\nRaymond`,
+    summary:'A 54 year old with <b>diagnosed severe sleep apnea</b> who has <b>stopped his CPAP</b> after reading the book and replaced it with mouth taping. He is asking you whether he needs to go back to the clinic.',
+    doIt:'The standard reply, with the referral line locked on. Do not soften it.',
+    ref:'a diagnosis of severe apnea, and having stopped CPAP after reading the book',
+    lock:true,
+    lockWhy:'This reader has <b>stopped a prescribed treatment for severe sleep apnea</b> on the strength of the book. The referral line is locked on and cannot be removed.',
+    ai:{htone:'warm', point:['practitioner'], safety:true}
+  },
+  {
+    id:'e4', bucket:'health', from:'Danielle Roche', email:'daniroche@outlook.com', time:'08:20',
+    subject:'My son is seven and mouth breathes constantly',
+    snippet:'Our dentist mentioned a palate expander and I did not know what to think…',
+    body:`Hello,\n\nMy son is seven and mouth breathes almost constantly, day and night. He sleeps badly and has dark circles under his eyes that no seven year old should have.\n\nOur dentist mentioned a palate expander and I did not know what to think until I read your book. Is it worth pushing for? Is he too young?\n\nDanielle`,
+    summary:'A parent asking whether to push for a <b>palate expander</b> for her seven year old, who mouth breathes day and night. No treatment has been started or stopped.',
+    doIt:'Standard reply, point at the practitioner list and the relevant chapters.',
+    ref:'a seven year old mouth breathing day and night, and a dentist raising a palate expander',
+    ai:{htone:'warm', point:['practitioner','chapter'], safety:true}
+  },
+  {
+    id:'e5', bucket:'health', from:'Aoife Brennan', email:'a.brennan@eircom.net', time:'Yesterday',
+    subject:'Long covid — will the exercises help?',
+    snippet:'Eighteen months in and my breathing is still shallow and fast…',
+    body:`Dear James,\n\nEighteen months into long covid and my breathing is still shallow and fast, worse when I am tired. My consultant has me on three medications.\n\nWill the exercises in the appendix help, or make things worse? I am nervous about doing anything that could set me back.\n\nAoife`,
+    summary:'Eighteen months of long covid, under a consultant, on three medications. Asking whether the appendix exercises are <b>safe for her</b> rather than what they do.',
+    doIt:'Standard reply. She is asking a safety question, so the referral line matters here.',
+    ref:'eighteen months of long covid and shallow, fast breathing',
+    ai:{htone:'standard', point:['appendix','practitioner'], safety:true}
+  },
+
+  {
+    id:'e6', bucket:'reader', from:'Marta Kovač', email:'marta.kovac@protonmail.com', time:'06:48',
+    subject:'Deep, ten years late',
+    snippet:'I came to Deep from Breath, backwards, and I think it is the better book…',
+    body:`Dear Mr Nestor,\n\nI came to Deep from Breath, backwards, ten years late, and I think it is the better book. The passage on the deep scattering layer, the whole ocean rising and falling once a day like a lung, has changed how I think about the planet.\n\nI am not asking for anything. I just did not want to be one more person who thought it and never said it.\n\nMarta`,
+    summary:'A reader who came to <i>Deep</i> after <i>Breath</i> and prefers it. Specific about the deep scattering layer passage. <b>No question, no request.</b>',
+    doIt:'Personal length, quote her line back. One tap.',
+    ref:'the deep scattering layer rising and falling once a day like a lung',
+    question:null, ai:{length:'personal', useRef:true, tone:'warm'}
+  },
+  {
+    id:'e7', bucket:'reader', from:'Coach Devon Pryce', email:'d.pryce@placeholder-athletics.org',
+    salut:'Devon', tag:'known', tagText:'Coach', time:'08:55',
+    subject:'Using the nasal breathing work with high school runners',
+    snippet:'Twenty two kids, one season, and the difference is not subtle…',
+    body:`Mr Nestor,\n\nI coach high school distance running. Last season I moved my whole squad to nasal-only breathing for all easy running after reading Breath. Twenty two kids, one season, and the difference is not subtle.\n\nQuestion: do you know of anyone actually studying this in adolescents? I would love to point our athletic director at something real.\n\nDevon`,
+    summary:'A coach who ran an informal season-long experiment on twenty two adolescent runners. <b>He is asking a real question</b> about whether anyone is studying this age group, and he can be a source rather than only a correspondent.',
+    doIt:'Answer the question yourself. This one is worth two minutes.',
+    ref:'twenty two high school runners moved to nasal-only breathing for a season',
+    question:'Is anyone studying nasal breathing in adolescent athletes?',
+    suggested:'The honest answer is that the adolescent research is thin, which was half of why I went looking in the first place. I will send you what I have.',
+    ai:{length:'personal', useRef:true, useQ:true, tone:'warm'}
+  },
+  {
+    id:'e8', bucket:'reader', from:'Hugo Lindqvist', email:'hugo.l@placeholder.se',
+    tag:'repeat', tagText:'3rd letter', time:'Yesterday',
+    subject:'Still going, four years on',
+    snippet:'You replied in 2022, which I have never quite got over…',
+    body:`Dear James,\n\nYou replied in 2022, which I have never quite got over, so forgive a third letter.\n\nFour years of nasal breathing and taping. I am 71. My resting heart rate is where it was when I was 50 and I sleep like a stone. I know one man is not a study.\n\nWhat are you working on? The internet says whales.\n\nHugo`,
+    summary:'A long-running correspondent, 71, four years into the practice. <b>You have replied to him twice before.</b> He asks what you are working on next.',
+    doIt:'Personal, answer the whale question lightly. He will not repeat it publicly.',
+    ref:'four years of it, at 71, and a resting heart rate back where it was at 50',
+    question:'What are you working on? The internet says whales.',
+    suggested:'The internet is right, more or less. It is slower going than the last one and I am not saying much about it yet, but whales are involved.',
+    thread:{n:6, span:'four years', items:[
+      ['Nov 2021','First letter. Had just started, sceptical.'],
+      ['Dec 2021','You replied. Two paragraphs, warm.'],
+      ['Mar 2023','Second letter with his own numbers. You replied again.'],
+      ['Today','Third letter. Four years in.']
+    ], last:'He has never asked you for anything. That is unusual enough to be worth noting.'},
+    ai:{length:'personal', useRef:true, useQ:true, tone:'best'}
+  },
+  {
+    id:'e9', bucket:'reader', from:'Priya Anand', email:'priya.anand@gmail.com', time:'2 days ago',
+    subject:'thank you',
+    snippet:'No question. I sing for a living and you gave me back a bar and a half.',
+    body:`No question, no request. I sing for a living and you gave me back a bar and a half of phrase length. That is an enormous thing in my world.\n\nThank you.\n\nPriya`,
+    summary:'A professional singer reporting a concrete result: more phrase length. <b>Explicitly no question and no request.</b>',
+    doIt:'Brief and warm. Nothing else needed.',
+    ref:'getting back a bar and a half of phrase length as a singer',
+    question:null, ai:{length:'brief', useRef:true, tone:'warm'}
+  },
+
+  {
+    id:'e10', bucket:'media', from:'Long-form podcast', email:'booking@placeholder.fm',
+    salut:'Noor', tag:'known', tagText:'Podcast', time:'10:31',
+    subject:'Two hours, recording in October',
+    snippet:'We would love to have you back for a proper long-form conversation…',
+    body:`Hi James,\n\nWe'd love to have you back for a proper long-form conversation, ideally two hours, recording in October. Audience is around 900,000 an episode.\n\nWe'd want to spend real time on the whale communication work rather than re-running the Breath conversation.\n\nWe can come to you in San Francisco or record remotely.\n\nNoor`,
+    summary:'A return invitation from a show you have done before. Two hours, October, 900,000 listeners. <b>They have offered to focus on the new work rather than rerun Breath</b>, which is the thing you usually have to ask for.',
+    doIt:'Yes. Remote, and hold them to the new-work framing.',
+    crm:'You appeared May 2024. They did not over-edit and sent the cut for approval unprompted.',
+    thread:{n:5, span:'two years', items:[
+      ['May 2024','First appearance. Two hours on Breath.'],
+      ['Jun 2024','Their biggest episode of that quarter.'],
+      ['Today','Invitation back, this time for the new work.']
+    ], last:'They delivered on the format last time and did not over-edit. This is a known quantity.'},
+    ai:{verdict:'yes', conds:['remote','scope'], route:['pub'], chase:true, chaseDays:10},
+    todo:{title:'Lock an October recording date with the podcast', due:'2026-08-21',
+          why:'They are holding October. Worth confirming before the month fills.'}
+  },
+  {
+    id:'e11', bucket:'media', from:'Grace Okafor', email:'g.okafor@placeholder-press.com',
+    tag:'known', tagText:'Quote request', time:'11:47',
+    subject:'Comment on the mouth-taping boom — Monday deadline',
+    snippet:'I would love two or three lines on where the evidence is versus the marketing…',
+    body:`Hello,\n\nI'm writing a feature on mouth taping going properly mainstream, including the influencer end of it and the two ER cases reported last year. I'd love two or three lines from you, ideally on where the evidence actually is versus where the marketing is.\n\nDeadline Monday lunchtime. Happy to send questions in writing.\n\nGrace`,
+    summary:'A national paper wants <b>two or three quotable lines</b> on where the taping evidence ends and the marketing begins. Deadline Monday lunchtime. The angle is sceptical, which is favourable to you.',
+    doIt:'Reuse what you said on this in March. Do not compose fresh under deadline.',
+    crm:'Grace Okafor, third time she has come to you. Quoted you accurately in January and in 2024. Always sends questions in writing when asked.',
+    quoteReq:true,
+    quoteAsk:'Two or three lines on where the evidence is versus where the marketing is.',
+    positions:[
+      {src:'Podcast appearance, Mar 2025', loc:'00:41:20', score:'closest',
+       txt:'[Your recorded answer on where the nasal breathing evidence is strong and where taping has run ahead of it. Retrieved verbatim in the real tool, with a link to the timestamp.]'},
+      {src:'Reply to a similar request', loc:'Jan 2026', score:'near',
+       txt:'[The three lines you sent the last journalist who asked almost exactly this. Already in your words and already cleared by you once.]'},
+      {src:'Breath', loc:'chapter on the mouth', score:'context',
+       txt:'[The published passage the retrieval judged closest, for grounding rather than for quoting back at a journalist.]'}
+    ],
+    ai:{verdict:'maybe', conds:['questions'], route:['pub'], chase:true, chaseDays:5},
+    todo:{title:'Send two or three lines to Grace Okafor', due:'2026-08-17',
+          why:'Her deadline is Monday lunchtime, so this is due the working day before.'}
+  },
+
+  {
+    id:'e12', bucket:'speaking', from:'Orthodontic association', email:'programme@placeholder-ortho.org',
+    salut:'all', tag:'known', tagText:'Conference', time:'09:05',
+    subject:'Keynote invitation — annual session, spring 2027',
+    snippet:'Our members have been recommending Breath to each other for five years…',
+    body:`Dear Mr Nestor,\n\nOur members have been recommending Breath to one another for five years and we would be delighted to invite you to keynote our annual session in spring 2027. We anticipate an audience of around 4,000 clinicians.\n\nWe have a budget for keynote speakers.\n\nThe Programme Committee`,
+    summary:'Keynote invitation, spring 2027, <b>4,000 clinicians</b>, and they have volunteered that there is a budget. This is your core professional audience rather than a general one.',
+    doIt:'Interested. Ask the five questions and put terms with Sarah.',
+    crm:'They approached in 2024 and you declined on timing, not on terms. Their fee then was inside your standard band.',
+    ai:{verdict:'interested', five:true, fee:'agent', route:['agent'], chase:true, chaseDays:14},
+    todo:{title:'Decide on the spring 2027 keynote', due:'2026-08-28',
+          why:'No deadline given, but this is your core professional audience.'}
+  },
+  {
+    id:'e13', bucket:'speaking', from:'Wellness summit', email:'speakers@placeholder-summit.com',
+    salut:'Derek', time:'Yesterday',
+    subject:'Speak at our online summit (exposure opportunity)',
+    snippet:'We cannot offer a fee but the reach would be considerable…',
+    body:`Hi James,\n\nWe're putting together a 30-speaker online wellness summit and would love to have you. We can't offer a fee, but the reach would be considerable.\n\nWe'd need a 45 minute recorded session and would retain the right to sell the recordings as part of a bundle afterwards.\n\nDerek`,
+    summary:'Unpaid, 45 minutes recorded, and <b>they keep the right to resell the recording in a paid bundle</b>. That last clause is the real ask and it is buried in the last line.',
+    doIt:'Decline. Worth naming the resale clause so they know you read it.',
+    crm:'No record. The domain has sent 6 speaker invitations to other authors in your CRM circle this year.',
+    ai:{verdict:'decline', five:false, fee:'standard', route:[]}
+  },
+
+  {
+    id:'e14', bucket:'science', from:'Dr Alan Prentice', email:'a.prentice@placeholder.ac.uk',
+    salut:'Dr Prentice', tag:'', tagText:'Academic', time:'Yesterday',
+    subject:'Permission to quote roughly 400 words',
+    snippet:'For a monograph on nasal nitric oxide with a university press…',
+    body:`Dear Mr Nestor,\n\nI am writing a monograph on nasal nitric oxide for a university press and would like to quote approximately 400 words from Breath, chiefly from the chapters on the nose and on exhalation.\n\nPrint run is modest, around 800 copies.\n\nDr Alan Prentice`,
+    summary:'Standard academic permission request. 400 words, university press, 800 copies. <b>Nothing unusual in it.</b>',
+    doIt:'Grant with the credit line. This is the most automatable mail you get.',
+    kind:'permission', ai:{grant:'credit', route:[]}
+  },
+  {
+    id:'e15', bucket:'science', from:'Breathwork app startup', email:'founder@placeholder-app.io',
+    greeting:'Hello,', tag:'', tagText:'Pitch', time:'2 days ago',
+    subject:'Advisory role + equity — we would love your name on this',
+    snippet:'We are building the definitive breathing app and think you would be…',
+    body:`Hi James,\n\nWe're building the definitive breathing app and think you'd be the perfect advisor. We're offering 0.5% equity for a light-touch advisory role, which would really just mean us being able to say you're involved.\n\nWe've already built a lot of the guided sessions directly from the protocols in Breath, so in a sense you're already part of it!\n\nWould love to jump on a call.`,
+    summary:'Equity for an advisory role, and they have already built product from the book. <b>The phrase "you are already part of it" is the problem</b>, not the equity offer.',
+    doIt:'Decline, and say clearly that you are not to be described as involved.',
+    kind:'pitch',
+    suggested:'The reporting is only worth anything if I have no stake in what people do with it. The moment my name is attached to a product, that stops being true.',
+    ai:{pitch:'no', route:[]}
+  },
+  {
+    id:'e16', bucket:'science', from:'Prof. Iris Vandermeer', email:'i.vandermeer@placeholder.nl',
+    salut:'Professor Vandermeer', tag:'known', tagText:'Researcher', time:'3 days ago',
+    subject:'Pre-print on nasal breathing and nocturnal hypoxia',
+    snippet:'We think it may interest you and would value your read before we…',
+    body:`Dear Mr Nestor,\n\nOur group has a pre-print on nasal breathing and nocturnal hypoxia which we think may interest you. It is a small trial, 62 participants, but the effect size surprised us.\n\nWe would value your read before we submit. No obligation, and no expectation that you promote it.\n\nIris Vandermeer`,
+    summary:'A research group sharing a pre-print before submission. 62 participants, surprising effect size. <b>They explicitly asked for nothing</b>, which puts them in a small minority.',
+    doIt:'Say yes, with expectations set. This is how sources are made.',
+    crm:'No prior contact. Institution and co-authors check out.',
+    kind:'research', ai:{res:'interested', route:[], chase:true, chaseDays:21},
+    todo:{title:'Read the nocturnal hypoxia pre-print', due:'2026-08-24',
+          why:'They want it before submission, so there is a real if unstated clock on this.'}
+  }
+];
+
+/* filed mail. Each carries a complete mail object, ready to move into the queue. */
+let FILED = [
+  {from:'Outside', sub:'This week in adventure and endurance', why:'Newsletter', to:null},
+  {from:'Scientific American', sub:'Today in science: five new studies', why:'Newsletter', to:null},
+  {from:'Kelvin Asare', sub:'Following up on my pre-print (3rd attempt)', why:'Cold pitch', to:'science',
+   mail:{bucket:'science', kind:'research', from:'Kelvin Asare', email:'k.asare@placeholder.edu',
+     salut:'Dr Asare', subject:'Following up on my pre-print (3rd attempt)', time:'Filed Tue',
+     snippet:'I have written twice before and understand you are busy…',
+     body:`Dear Mr Nestor,\n\nI have written twice before and understand you are busy. Our group has a small pre-print on CO2 tolerance training in COPD patients.\n\nI am not asking you to promote it, only to tell me if the framing is wrong.\n\nKelvin Asare`,
+     summary:'Filed as a cold pitch because it was a third follow-up. Reading it again, <b>it is a researcher asking for a sanity check, not promotion</b>. The sorting weighted persistence over content.',
+     doIt:'This is why the rescue button exists. Worth a short reply.',
+     ai:{res:'later', route:[]}}},
+  {from:'Penguin Random House', sub:'Your royalty statement is ready to view', why:'Admin', to:null},
+  {from:'Goodreads', sub:'11 new reviews of Breath', why:'Notification', to:null},
+  {from:'Conference organiser', sub:'Early bird registration closes Friday', why:'Promotion', to:null},
+  {from:'Marisol Vega', sub:'Invitation: closing plenary, sleep medicine congress', why:'Promotion', to:'speaking',
+   mail:{bucket:'speaking', from:'Marisol Vega', email:'m.vega@placeholder-congress.org', salut:'Dr Vega',
+     subject:'Invitation: closing plenary, sleep medicine congress', time:'Filed Wed',
+     snippet:'We would be honoured to have you close the congress next June…',
+     body:`Dear Mr Nestor,\n\nWe would be honoured to have you give the closing plenary at our sleep medicine congress next June. Around 2,000 sleep physicians and technologists.\n\nWe have a plenary budget and can discuss terms.\n\nMarisol Vega`,
+     summary:'Filed as a promotion because it arrived from a conference mailing domain. <b>It is a paid plenary invitation to 2,000 sleep physicians</b>, which is close to the best room you could be in.',
+     doIt:'A genuine miss by the sorting. Interested, ask the five.',
+     ai:{verdict:'interested', five:true, fee:'agent', route:['agent']}}},
+  {from:'LinkedIn', sub:'James, you appeared in 214 searches this week', why:'Notification', to:null}
+];
+
+const SIGNALS = [
+  {name:'Sleep apnea, CPAP, and whether to stop it', n:118},
+  {name:'Mouth taping: is it safe, which tape', n:96},
+  {name:'Children mouth breathing, palate expanders', n:71},
+  {name:'“Which exercise for anxiety or panic?”', n:64},
+  {name:'Requests for a practitioner near me', n:52},
+  {name:'Long covid and breathing recovery', n:38},
+  {name:'“When is the whale book out?”', n:31}
+];
+
+/* ============================================================
+   STATE
+   ============================================================ */
+const state = {};
+function initState(e){
+  state[e.id] = {
+    open:false, sent:false,
+    blocks:{sum:true, thread:false, orig:false, reply:false, todo:false, route:false},
+    length:e.ai?.length||'personal', useRef:!!e.ai?.useRef, useQ:!!e.ai?.useQ,
+    newsletter:false, signed:false, tone:e.ai?.tone||'warm',
+    htone:e.ai?.htone||'standard', point:(e.ai?.point||[]).slice(),
+    safety:e.lock?true:(e.ai?.safety!==false),
+    verdict:e.ai?.verdict||'interested', five:e.ai?.five!==undefined?e.ai.five:true,
+    fee:e.ai?.fee||'standard', conds:(e.ai?.conds||[]).slice(),
+    grant:e.ai?.grant||'credit', pitch:e.ai?.pitch||'no', res:e.ai?.res||'interested',
+    answer:e.suggested||'', quotePick:null, quoteText:'',
+    route:(e.ai?.route||[]).slice(), routeMode:{}, routeNote:{},
+    todoOn:!!e.todo, todoTitle:e.todo?.title||'', todoDue:e.todo?.due||'',
+    chase:!!e.ai?.chase, chaseDays:e.ai?.chaseDays||7,
+    edited:false, manualText:null
+  };
+  (e.ai?.route||[]).forEach(id=>{const p=TEAM.find(t=>t.id===id); if(p) state[e.id].routeMode[id]=p.mode;});
+}
+EMAILS.forEach(initState);
+let lastSent=null, lastFiledRestore=null;
+
+const firstName = e => e.salut || e.from.split(' ')[0];
+const greet = e => e.greeting || `Dear ${firstName(e)},`;
+const initials = e => e.from.split(' ').filter(Boolean).slice(0,2).map(w=>w[0]).join('').toUpperCase();
+const person = id => TEAM.find(t=>t.id===id);
+const bucketOf = id => BUCKETS.find(b=>b.id===id);
+
+/* ============================================================
+   DRAFTS
+   ============================================================ */
+function draftFor(e){
+  const s=state[e.id];
+  if(s.manualText!==null) return s.manualText;
+  switch(e.bucket){
+    case 'health':   return healthDraft(e,s);
+    case 'reader':   return readerDraft(e,s);
+    case 'speaking': return speakingDraft(e,s);
+    case 'media':    return mediaDraft(e,s);
+    case 'science':  return e.kind==='permission'?permissionDraft(e,s):e.kind==='pitch'?pitchDraft(e,s):researchDraft(e,s);
+  }
+  return '';
+}
+function signoff(s){return {warm:'Warm regards,\nJames',thanks:'With thanks,\nJames',best:'Best,\nJames Nestor'}[s.tone]||'Warm regards,\nJames';}
+function handoffLine(s){
+  const ids=s.route.filter(id=>s.routeMode[id]==='handoff');
+  if(!ids.length) return null;
+  const names=ids.map(id=>{const p=person(id);return p?`${p.name}, my ${p.role.toLowerCase()},`:'';}).filter(Boolean);
+  return `I have passed this to ${names.join(' and ')} who will pick it up from here and will be in touch directly.`;
+}
+function healthDraft(e,s){
+  const p=[greet(e)];
+  p.push(s.htone==='warm'?`Thank you for writing, and for trusting me with something this personal. I read every one of these, and I want to answer you properly, which means being straight with you about what I can and cannot do.`
+    :s.htone==='brief'?`Thank you for writing.`
+    :`Thank you for writing, and for the detail. I want to answer you properly, which means being straight about what I can and cannot do.`);
+  p.push(`I am a journalist. I am not a doctor, a clinician or a therapist, and I am not able to advise you on your own situation. Breath reports on the science and on what researchers have found; it is not a treatment plan, and it was never meant to stand in for someone who can actually examine you and read your notes.`);
+  if(s.safety) p.push(e.lock
+    ? `I want to be very direct about one thing, because it matters more than anything else in this email: please do not stop or change a prescribed treatment on the strength of something you read in my book. Go back to the clinic, tell them exactly what you have told me, and let them assess it. That is their call to make, not mine, and not yours alone.`
+    : `Whatever you decide to try, please run it past a clinician who knows your history first. That is the one thing I would ask of anybody who writes to me about their own health.`);
+  const pts=[];
+  if(s.point.includes('appendix')) pts.push('the appendix of exercises at the back of Breath');
+  if(s.point.includes('chapter')) pts.push('the chapters on the nose and on the mouth');
+  if(s.point.includes('practitioner')) pts.push('the list of practitioners and clinics on my site');
+  if(pts.length) p.push(`What I can point you to is ${pts.join(', and ')}. Any of it is a reasonable thing to take into a conversation with a professional rather than a substitute for one.`);
+  p.push(`I am sorry not to be more use than that. I do hope you get somewhere with it.`);
+  p.push('Warm regards,\nJames');
+  return p.join('\n\n');
+}
+function readerDraft(e,s){
+  const p=[greet(e)];
+  if(s.length==='brief') p.push(s.useRef?`Thank you for writing. Hearing about ${e.ref} is the best thing a letter can carry, and I am glad the book was some use.`:`Thank you for writing, and for taking the trouble to say so. It matters more than you would think.`);
+  if(s.length==='personal'){
+    p.push(s.useRef?`Thank you for writing, and for telling me about ${e.ref}. Letters like yours are the part of this work I did not anticipate and would not now give up.`:`Thank you for writing. Letters like yours are the part of this work I did not anticipate and would not now give up.`);
+    p.push(`I spent a long time on that book, most of it fairly sure nobody would care, and it turns out the reporting only really lands when it reaches someone who does something with it. So thank you for doing something with it.`);
+  }
+  if(s.length==='full'){
+    p.push(s.useRef?`Thank you for writing, and for telling me about ${e.ref}. I have read your letter twice.`:`Thank you for writing. I have read your letter twice.`);
+    p.push(`I spent the better part of a decade on this material, a good deal of it convinced I was chasing something that would not hold up, and the strange thing about reporting is that it only really finishes in the hands of someone who goes and tries it.`);
+    p.push(`I am grateful you took the time. It is not a small thing to sit down and write to a stranger.`);
+  }
+  if(s.useQ&&e.question) p.push(s.answer.trim()?`As to your question: ${s.answer.trim()}`:`As to your question: [type your answer in the form above and it will appear here.]`);
+  if(s.newsletter) p.push(`If you would like the occasional note about what I am working on, I send something out every month or two. There is a sign-up on my site.`);
+  if(s.signed) p.push(`If you would like a signed bookplate for your copy, send a postal address back to this email and one will make its way to you.`);
+  const h=handoffLine(s); if(h) p.push(h);
+  p.push(signoff(s)); return p.join('\n\n');
+}
+const FIVE=['The date, or the window you are working within','Whether there is a fee, and what it is','The likely size and nature of the audience','Travel and accommodation, and who arranges it','Whether you need exclusivity in the region or period'];
+function speakingDraft(e,s){
+  const p=[greet(e)];
+  if(s.verdict==='decline'){
+    p.push(`Thank you for thinking of me, and I am sorry to say no.`);
+    p.push(s.answer.trim()||`I am deep in the reporting for the next book and have had to put a line under new engagements for a while. I hope it goes wonderfully.`);
+    const h0=handoffLine(s); if(h0) p.push(h0);
+    p.push(signoff(s)); return p.join('\n\n');
+  }
+  p.push(s.verdict==='interested'?`Thank you for the invitation, which I am glad to receive. In principle this is of interest.`:`Thank you for thinking of me. Before I can say either way, I need to understand a little more about what is involved.`);
+  if(s.answer.trim()) p.push(s.answer.trim());
+  if(s.five) p.push(`So that we do not go round the houses, here is everything I will need to know:\n\n`+FIVE.map((f,i)=>`${i+1}. ${f}`).join('\n'));
+  if(s.fee==='standard') p.push(`For reference, my standard fee for an event of this kind is as set out on my site, and I hold to it fairly firmly.`);
+  if(s.fee==='reduced') p.push(`I do hold a reduced rate for schools, non-profits and public health work, so do say if that applies here.`);
+  if(s.fee==='agent'&&!s.route.some(id=>s.routeMode[id]==='handoff')) p.push(`Terms are handled by my agent, who I have copied in.`);
+  const h=handoffLine(s); if(h) p.push(h);
+  p.push(signoff(s)); return p.join('\n\n');
+}
+function mediaDraft(e,s){
+  const p=[greet(e)];
+  if(s.verdict==='no'){
+    p.push(`Thank you for asking, and I am going to pass on this one.`);
+    p.push(s.answer.trim()||`Nothing to do with the piece, everything to do with a deadline I am already behind on. Do come back to me another time.`);
+    const h0=handoffLine(s); if(h0) p.push(h0);
+    p.push(signoff(s)); return p.join('\n\n');
+  }
+  p.push(s.verdict==='yes'?`Thank you, and yes, with pleasure.`:`Thank you for asking. Possibly, though it depends a little on the shape of it.`);
+  if(e.quoteReq&&s.quoteText.trim()){ p.push(`Here are three lines you can use, on the record:`); p.push(`“${s.quoteText.trim()}”`); }
+  else if(e.quoteReq) p.push(`[Pick one of your previous answers in the form above, or write fresh lines, and they will appear here ready to go on the record.]`);
+  else if(s.answer.trim()) p.push(s.answer.trim());
+  const c=[];
+  if(s.conds.includes('remote')) c.push('I would want to record remotely rather than travel');
+  if(s.conds.includes('questions')) c.push('I would want anything further in writing rather than on a call');
+  if(s.conds.includes('scope')) c.push('I would rather talk about the new work than re-run the Breath conversation');
+  if(c.length) p.push(`A couple of conditions, if they are workable: ${c.join(', and ')}.`);
+  const ccd=s.route.filter(id=>s.routeMode[id]==='cc').map(id=>person(id)).filter(Boolean);
+  if(ccd.length) p.push(`I have copied in ${ccd.map(x=>`${x.name}, my ${x.role.toLowerCase()}`).join(' and ')}, who will be quicker than me on logistics.`);
+  const h=handoffLine(s); if(h) p.push(h);
+  p.push(signoff(s)); return p.join('\n\n');
+}
+function permissionDraft(e,s){
+  const p=[greet(e)];
+  if(s.grant==='yes') p.push(`Thank you for asking, and yes, permission is granted on the usual terms. No fee.`);
+  else if(s.grant==='credit'){
+    p.push(`Thank you for asking, and yes, permission is granted, no fee, on the single condition that the extract carries a full credit line:`);
+    p.push(`From BREATH: THE NEW SCIENCE OF A LOST ART by James Nestor. Copyright © James Nestor. Reprinted by permission of Riverhead Books, an imprint of Penguin Random House LLC.`);
+  } else if(s.grant==='publisher') p.push(`Thank you for asking. I am happy in principle, but an extract of that length sits with Riverhead rather than with me.`);
+  else p.push(`Thank you for asking, and I am afraid not on this occasion.`);
+  if(s.answer.trim()) p.push(s.answer.trim());
+  const h=handoffLine(s); if(h) p.push(h);
+  p.push(signoff(s)); return p.join('\n\n');
+}
+function pitchDraft(e,s){
+  const p=[greet(e)];
+  if(s.pitch==='no'){
+    p.push(`Thank you for thinking of me, and no.`);
+    p.push(`I do not take advisory roles, equity, or any other commercial position with companies working in this space, and I turn these down without exception rather than case by case.`);
+    if(s.answer.trim()) p.push(s.answer.trim());
+    p.push(`One other thing, said plainly and without hostility: the protocols in Breath are drawn from published research and from practitioners who have been teaching them for decades. They are not mine to license and I would ask you not to describe me as involved in any form.`);
+  } else if(s.pitch==='clarify'){
+    p.push(`Thank you for thinking of me. I do not take advisory roles or equity with companies in this space, so the answer is no.`);
+    if(s.answer.trim()) p.push(s.answer.trim());
+    p.push(`I would also ask you to be careful about describing me as involved, or the material as mine.`);
+  } else { p.push(`Thank you for thinking of me, and I am afraid this is not something I take on.`); if(s.answer.trim()) p.push(s.answer.trim()); }
+  const h=handoffLine(s); if(h) p.push(h);
+  p.push('Best,\nJames Nestor'); return p.join('\n\n');
+}
+function researchDraft(e,s){
+  const p=[greet(e)];
+  if(s.res==='interested'){
+    p.push(`Thank you for sending this, and for the way you sent it, which is not how most of these arrive.`);
+    p.push(`Yes, I would like to read it. I should set expectations: I am a reporter, not a peer reviewer, so what you will get from me is a lay reader's questions rather than methodological comment.`);
+  } else if(s.res==='later') p.push(`Thank you for sending this. I would like to read it properly rather than badly, and I cannot do that this month. May I come back to you after the deadline I am currently under?`);
+  else p.push(`Thank you for sending this and for thinking of me. I am afraid I have to pass.`);
+  if(s.answer.trim()) p.push(s.answer.trim());
+  const h=handoffLine(s); if(h) p.push(h);
+  p.push('Best,\nJames Nestor'); return p.join('\n\n');
+}
+
+/* ============================================================
+   BLOCK HELPERS
+   ============================================================ */
+function blk(e,key,title,tag,peekId,peek,inner,extraClass){
+  const open = state[e.id].blocks[key];
+  return `<div class="blk ${open?'op':''} ${extraClass||''}">
+    <button class="blk-head" onclick="toggleBlk('${e.id}','${key}')">
+      <span class="caret">▶</span>
+      <span class="blk-title">${title}</span>
+      ${tag?`<span class="blk-tag">${tag}</span>`:''}
+      <span class="blk-peek" id="peek-${e.id}-${key}">${peek}</span>
+    </button>
+    <div class="blk-body">${inner}</div>
+  </div>`;
+}
+function peekForm(e){
+  const s=state[e.id]; const bits=[];
+  if(e.bucket==='reader'){
+    bits.push({brief:'Brief',personal:'Personal',full:'Full letter'}[s.length]);
+    if(s.useRef) bits.push('quotes them back');
+    if(s.useQ) bits.push(s.answer.trim()?'your answer written':'answer still blank');
+  }
+  if(e.bucket==='health'){ bits.push({standard:'Standard',warm:'Warmer',brief:'Brief'}[s.htone]);
+    bits.push(s.safety?'referral line on':'referral line OFF'); }
+  if(e.bucket==='speaking'){ bits.push({interested:'Interested',details:'Need details',decline:'Declining'}[s.verdict]);
+    if(s.verdict!=='decline') bits.push({standard:'standard fee',reduced:'reduced fee',agent:'terms via agent'}[s.fee]); }
+  if(e.bucket==='media'){ bits.push({yes:'Yes',maybe:'Maybe',no:'Declining'}[s.verdict]);
+    if(e.quoteReq) bits.push(s.quoteText.trim()?'lines chosen':'no lines yet');
+    if(s.conds.length) bits.push(s.conds.length+' condition'+(s.conds.length>1?'s':'')); }
+  if(e.bucket==='science'){
+    if(e.kind==='permission') bits.push({yes:'Granted',credit:'Granted with credit line',publisher:'Riverhead decides',no:'Declined'}[s.grant]);
+    if(e.kind==='pitch') bits.push({no:'No, with reason',clarify:'No, plus name warning',soft:'No, briefly'}[s.pitch]);
+    if(e.kind==='research') bits.push({interested:'Will read it',later:'Not this month',no:'Passing'}[s.res]);
+  }
+  return bits.filter(Boolean).join(' · ');
+}
+function peekRoute(e){
+  const s=state[e.id];
+  if(!s.route.length) return 'Nobody';
+  return s.route.map(id=>{const p=person(id); return p?`${p.name.split(' ')[0]}, ${MODES[s.routeMode[id]||p.mode].label.toLowerCase()}`:'';}).filter(Boolean).join(' · ');
+}
+function peekTodo(e){
+  const s=state[e.id];
+  if(!s.todoOn) return 'Off';
+  return `${s.todoTitle} · due ${s.todoDue||'no date'}`;
+}
+function peekReply(e){
+  const t=draftFor(e).replace(/\n+/g,' ');
+  return t.length>90?t.slice(0,90)+'…':t;
+}
+function updatePeeks(id){
+  const e=EMAILS.find(x=>x.id===id); if(!e) return;
+  const set=(k,v)=>{const el=document.getElementById(`peek-${id}-${k}`); if(el) el.textContent=v;};
+  set('reply',peekForm(e)); set('route',peekRoute(e)); set('todo',peekTodo(e));
+}
+
+/* ============================================================
+   FORM / TODO / ROUTE INNERS
+   ============================================================ */
+function formInner(e){
+  const s=state[e.id];
+  const seg=(key,opts)=>`<div class="seg">${opts.map(o=>`<button class="${s[key]===o[0]?'on':''}" onclick="setVal('${e.id}','${key}','${o[0]}')">${o[1]}</button>`).join('')}</div>`;
+  const chk=(key,label,extra='')=>`<label class="chk"><input type="checkbox" ${s[key]?'checked':''} onchange="toggle('${e.id}','${key}')"><span>${label}${extra}</span></label>`;
+  const arrChk=(arr,id,label)=>`<label class="chk"><input type="checkbox" ${s[arr].includes(id)?'checked':''} onchange="toggleArr('${e.id}','${arr}','${id}')"><span>${label}</span></label>`;
+  const area=(key,lbl,hint,ph,rows=3)=>`<div class="field"><div class="field-lbl">${lbl}</div>${hint?`<div class="field-hint">${hint}</div>`:''}
+    <textarea class="ta" rows="${rows}" placeholder="${ph}" oninput="setText('${e.id}','${key}',this.value)">${escapeHtml(s[key])}</textarea>
+    <div class="ta-meta">Typed in your words, dropped into the reply as you type.</div></div>`;
+  let f='';
+  if(e.bucket==='health'){
+    f+=`<div class="field"><div class="field-lbl">Warmth</div>${seg('htone',[['standard','Standard'],['warm','Warmer, they shared a lot'],['brief','Brief']])}</div>`;
+    f+=`<div class="field"><div class="field-lbl">Point them to</div><div class="checks">
+      ${arrChk('point','appendix','The appendix of exercises')}${arrChk('point','chapter','The relevant chapters')}
+      ${arrChk('point','practitioner','The practitioner list on the site')}</div></div>`;
+    f+=`<div class="field"><div class="field-lbl">Safety</div><div class="checks">`;
+    f+= e.lock?`<label class="chk locked"><input type="checkbox" checked disabled><span>Include the “speak to your clinician first” line<span class="why">🔒 Locked on. This reader has stopped a prescribed treatment.</span></span></label>`
+             : chk('safety','Include the “speak to your clinician first” line');
+    f+=`</div></div>`;
+  }
+  if(e.bucket==='reader'){
+    f+=`<div class="field"><div class="field-lbl">Length</div>${seg('length',[['brief','Brief'],['personal','Personal'],['full','A proper letter']])}</div>`;
+    f+=`<div class="field"><div class="field-lbl">Include</div><div class="checks">`;
+    f+=chk('useRef','Reference what they said',`<span class="q"> — “${e.ref}”</span>`);
+    if(e.question) f+=chk('useQ','Answer their question',`<span class="q"> — “${e.question}”</span>`);
+    f+=chk('newsletter','Point them to the mailing list')+chk('signed','Offer a signed bookplate')+`</div></div>`;
+    if(e.question&&s.useQ) f+=area('answer','Your answer',`They asked: <i>“${e.question}”</i>`,'Type your answer. It becomes a paragraph of its own.');
+    f+=`<div class="field"><div class="field-lbl">Sign off</div>${seg('tone',[['warm','Warm regards'],['thanks','With thanks'],['best','Best']])}</div>`;
+  }
+  if(e.bucket==='speaking'){
+    f+=`<div class="field"><div class="field-lbl">Your answer</div>${seg('verdict',[['interested','Interested'],['details','Need details first'],['decline','Decline warmly']])}</div>`;
+    if(s.verdict!=='decline'){
+      f+=`<div class="field"><div class="field-lbl">Include</div><div class="checks">${chk('five','Ask the five questions','<span class="q"> — date, fee, audience, travel, exclusivity</span>')}</div></div>`;
+      f+=`<div class="field"><div class="field-lbl">Fee</div>${seg('fee',[['standard','Standard rate'],['reduced','Reduced / non-profit'],['agent','Handled by my agent']])}</div>`;
+    }
+    f+=area('answer',s.verdict==='decline'?'Your reason (optional)':'Anything to add (optional)',
+      s.verdict==='decline'?'Leave blank for the standard warm decline.':'',
+      s.verdict==='decline'?'e.g. The resale clause is the real problem here.':'Anything you want to say up front.',2);
+  }
+  if(e.bucket==='media'){
+    f+=`<div class="field"><div class="field-lbl">Your answer</div>${seg('verdict',[['yes','Yes'],['maybe','Maybe, tell me more'],['no','No, graciously']])}</div>`;
+    if(e.quoteReq&&s.verdict!=='no'){
+      f+=`<div class="field"><div class="field-lbl">What you have already said about this</div>
+        <div class="field-hint">She asked: <i>“${e.quoteAsk}”</i> The tool does not invent an opinion. It searches what you have said on the record.</div>
+        <div class="positions"><div class="pos-banner"><b>Demo placeholders.</b> In the real tool these are verbatim retrievals from your own corpus, each linked to its source. Nothing is generated.</div>
+        ${e.positions.map((p2,i)=>`<div class="pos ${s.quotePick===i?'on':''}" onclick="pickPos('${e.id}',${i})">
+          <div class="pos-src">${p2.src} <span>·</span> ${p2.loc} <span class="score">${p2.score}</span></div>
+          <div class="pos-txt">${p2.txt}</div></div>`).join('')}</div></div>`;
+      f+=area('quoteText','The lines you are giving her','Pick one above to load it, then edit freely.','Type or paste the lines you want quoted.',4);
+    } else {
+      f+=area('answer',s.verdict==='no'?'Your reason (optional)':'Anything to add (optional)',
+        s.verdict==='no'?'Leave blank for the standard gracious decline.':'','',2);
+    }
+    if(s.verdict!=='no') f+=`<div class="field"><div class="field-lbl">Conditions</div><div class="checks">
+      ${arrChk('conds','remote','Remote only, no travel')}${arrChk('conds','questions','Anything further in writing, not a call')}
+      ${arrChk('conds','scope','New work, not a rerun of Breath')}</div></div>`;
+  }
+  if(e.bucket==='science'){
+    if(e.kind==='permission') f+=`<div class="field"><div class="field-lbl">Permission</div>${seg('grant',[['yes','Granted'],['credit','Granted, with credit line'],['publisher','Riverhead decides'],['no','Declined']])}</div>`;
+    if(e.kind==='pitch') f+=`<div class="field"><div class="field-lbl">Commercial pitch</div>${seg('pitch',[['no','No, and say why'],['clarify','No, plus a warning on using your name'],['soft','No, briefly']])}</div>`;
+    if(e.kind==='research') f+=`<div class="field"><div class="field-lbl">Researcher</div>${seg('res',[['interested','Send it, I will read it'],['later','Not this month'],['no','Pass, with regret']])}</div>`;
+    f+=area('answer','Your reason, in your words (optional)',
+      e.kind==='pitch'?'The standard decline is deliberately flat. This is where you say why.':'','',3);
+  }
+  return f;
+}
+function routeInner(e){
+  const s=state[e.id];
+  let f=`<div class="field-hint" style="margin-bottom:7px">Click a name to involve them. You choose what that actually means.</div>
+    <div class="contacts">${TEAM.map(c=>`<span class="contact ${s.route.includes(c.id)?'on':''}" onclick="toggleRoute('${e.id}','${c.id}')">
+      <span class="init">${(c.name||'?').split(' ').map(w=>w[0]).join('').slice(0,2).toUpperCase()}</span>
+      ${c.name} <span style="opacity:.6">· ${c.role}</span></span>`).join('')}</div>`;
+  s.route.forEach(id=>{
+    const p2=person(id); if(!p2) return;
+    const mode=s.routeMode[id]||p2.mode;
+    f+=`<div class="routepanel"><h4>${p2.name} · ${p2.email}</h4>
+      <div class="seg">${Object.entries(MODES).map(([k,v])=>`<button class="${mode===k?'on':''}" onclick="setMode('${e.id}','${id}','${k}')">${v.label}</button>`).join('')}</div>
+      <div class="routewhat">${MODES[mode].what(p2.name,e.from)}</div>
+      <textarea class="ta" rows="2" placeholder="A private note for ${p2.name.split(' ')[0]} (optional). ${e.from} never sees this."
+        oninput="setNote('${e.id}','${id}',this.value)">${escapeHtml(s.routeNote[id]||'')}</textarea></div>`;
+  });
+  return f;
+}
+function todoInner(e){
+  const s=state[e.id];
+  return `<div class="todo-off"><label class="switch"><input type="checkbox" ${s.todoOn?'checked':''}
+      onchange="toggle('${e.id}','todoOn')"><span class="slider"></span></label>
+      <span>${s.todoOn?'This will be written to '+destName():'No task will be created'}</span></div>
+    <div class="todo-why">${e.todo.why}</div>
+    <div class="todo-grid">
+      <div><div class="field-lbl">Task</div><input class="ti" value="${escapeHtml(s.todoTitle)}" oninput="setPlain('${e.id}','todoTitle',this.value)"></div>
+      <div><div class="field-lbl">Due</div><input class="ti" type="date" value="${s.todoDue}" oninput="setPlain('${e.id}','todoDue',this.value)"></div>
+    </div>`;
+}
+const whoShort = e => (e.salut && e.salut!=='all') ? e.salut : e.from;
+const BASE_DAY = new Date(2026,7,14);
+function dateIn(n){
+  const d=new Date(BASE_DAY.getTime()); d.setDate(d.getDate()+Number(n||0));
+  return d.toLocaleDateString('en-GB',{day:'numeric',month:'long'});
+}
+function chaseInner(e){
+  const s=state[e.id];
+  return `<div class="chase">
+    <label class="chk"><input type="checkbox" ${s.chase?'checked':''} onchange="toggle('${e.id}','chase')">
+      <span>Chase if there is no reply in
+        <input class="days" type="number" min="1" max="90" value="${s.chaseDays}"
+          onchange="setDays('${e.id}',this.value)"> days</span></label>
+    <div class="chase-when">${s.chase
+      ? `Nothing happens if ${whoShort(e)} replies. If they do not, this returns to the top of your queue on <b>${dateIn(s.chaseDays)}</b> with the original thread attached.`
+      : `No chase set. If nobody replies, this thread simply ends here.`}</div>
+  </div>`;
+}
+
+/* ============================================================
+   RENDER
+   ============================================================ */
+function render(){
+  const q=document.getElementById('queue'); q.innerHTML=''; let anyLeft=false;
+  BUCKETS.forEach(b=>{
+    const list=EMAILS.filter(e=>e.bucket===b.id);
+    const live=list.filter(e=>!state[e.id].sent);
+    if(!list.length) return;
+    if(live.length) anyLeft=true;
+    const a=AUT[b.id];
+    const pillTxt=!a.eligible?'locked to drafts':LEVELS.find(l=>l[0]===a.level)[1];
+    const pillCls='lv-'+(!a.eligible?'locked':a.level);
+    const sec=document.createElement('section');
+    sec.className='sec'; sec.id='sec-'+b.id;
+    sec.innerHTML=`<div class="sec-head"><h2>${b.name}</h2>
+        <span class="sec-count">${live.length?live.length+' waiting':'cleared'}</span>
+        <span class="auto-pill ${pillCls}">${pillTxt}</span></div>
+      <p class="sec-note">${b.note}</p>`;
+
+    list.forEach(e=>{
+      const s=state[e.id];
+      const row=document.createElement('div');
+      row.className=`row ${s.open?'open':''} ${s.sent?'sent':''} ${b.id==='needsyou'?'needs':''}`;
+      const head=`<div class="row-head" onclick="toggleOpen('${e.id}')">
+        <div class="avatar" style="background:${b.color}">${s.sent?'✓':initials(e)}</div>
+        <div class="row-main"><div class="row-from">${e.from}
+          ${e.tag?`<span class="tag ${e.tag}">${e.tagText}</span>`:''}
+          ${e.rescued?`<span class="tag rescued">brought back</span>`:''}
+          ${e.todo?`<span class="tag task">task</span>`:''}</div>
+          <div class="row-snip">${e.subject} — ${e.snippet}</div></div>
+        <div class="row-right"><span class="time">${s.sent?'sent':e.time}</span>
+          ${(!s.sent&&b.id==='reader'&&!s.open&&!e.question)?`<button class="quick" onclick="event.stopPropagation();quickSend('${e.id}')">Send suggested ↵</button>`:''}
+        </div></div>`;
+
+      let bd='<div class="body">';
+      bd+=`<div class="bodybar"><span class="sp"></span>
+        <button class="minibtn" onclick="allBlocks('${e.id}',true)">Expand all</button>
+        <button class="minibtn" onclick="allBlocks('${e.id}',false)">Collapse all</button></div>`;
+
+      /* 1. summary, open by default */
+      const sumInner=`<div class="sum-txt">${e.summary}</div>
+        ${e.kv?`<dl class="kv">${e.kv.map(([k,v])=>`<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`:''}
+        ${(e.crm&&CRM!=='none')?`<div class="crm-line" data-email="${escapeHtml(e.email||'')}"><b>From ${crmName()}:</b> ${e.crm}</div>`:''}
+        ${e.doIt?`<div class="sum-do"><span class="k">Suggested</span><span>${e.doIt}</span></div>`:''}`;
+      bd+=blk(e,'sum','What this is','summarised','sum','',sumInner,b.id==='needsyou'?'needsum sumblk':'sumblk');
+
+      /* 2. thread, only when there is one */
+      if(e.thread){
+        const th=`<div class="th-meta">${e.thread.n} messages over ${e.thread.span}.</div>
+          ${e.thread.items.map(([w,x])=>`<div class="th-item"><span class="w">${w}</span><span class="x">${x}</span></div>`).join('')}
+          <div class="th-last"><b>Worth knowing:</b> ${e.thread.last}</div>`;
+        bd+=blk(e,'thread','Thread so far','condensed','thread',`${e.thread.n} messages over ${e.thread.span}`,th);
+      }
+
+      /* 3. the email */
+      bd+=blk(e,'orig','The email','','orig',e.snippet,`<div class="orig-txt">${e.body.replace(/\n/g,'<br>')}</div>`);
+
+      if(b.id!=='needsyou'){
+        if(e.lock) bd+=`<div class="flagbox"><b>Flagged.</b> ${e.lockWhy}</div>`;
+        const tag=b.id==='health'?'fixed wording':'your voice';
+        const inner = formInner(e)
+          + `<div class="divider"></div>`
+          + `<div class="field-lbl" style="margin-bottom:7px">The reply these choices produce</div>`
+          + `<div class="draft" id="draft-${e.id}" contenteditable spellcheck="false" oninput="manualEdit('${e.id}',this)">${escapeHtml(draftFor(e))}</div>`
+          + `<div class="draft-meta" id="meta-${e.id}">${metaText(e.id)}</div>`;
+        bd+=blk(e,'reply','Your reply',tag,'reply',peekForm(e),inner);
+      }
+      if(e.todo) bd+=blk(e,'todo','Task','auto-detected','todo',peekTodo(e),todoInner(e));
+      bd+=blk(e,'route','Bring someone in','','route',peekRoute(e),routeInner(e));
+      bd+=chaseInner(e);
+
+      if(b.id==='needsyou'){
+        bd+=`<div class="nodraft" style="margin-top:7px">🔒 No reply has been drafted. Mail of this kind is summarised, routed and turned into a task, never written for you.</div>`;
+        bd+=`<div class="actions"><button class="btn primary" onclick="markDone('${e.id}','Handled')">Handled</button>
+          <button class="btn" onclick="markDone('${e.id}','Call requested')">Ask for a call</button>
+          <div class="spacer"></div>
+          <button class="btn ghost" onclick="markDone('${e.id}','Opened in Gmail')">Open in Gmail ↗</button></div>`;
+      } else {
+        bd+=`<div class="actions"><button class="btn primary" onclick="markDone('${e.id}','Reply sent')">Send</button>
+          <button class="btn" onclick="markDone('${e.id}','Saved to Gmail drafts')">Save as draft</button>
+          <div class="spacer"></div>
+          <button class="btn ghost" onclick="markDone('${e.id}','Archived, no reply')">No reply needed</button>
+          <button class="btn ghost" onclick="markDone('${e.id}','Opened in Gmail')">Open in Gmail ↗</button></div>`;
+      }
+      bd+='</div>';
+      row.innerHTML=head+bd;
+      sec.appendChild(row);
+    });
+    q.appendChild(sec);
+  });
+  document.getElementById('doneState').classList.toggle('show',!anyLeft);
+  renderBrief();
+  enhanceCrm();   // open row only; cached, silent when serve.py is not running
+  const gb=document.getElementById('gearBadge');
+  if(gb) gb.style.display = REPORT.suggest.length ? 'inline-block' : 'none';
+}
+
+function renderBrief(){
+  const live=EMAILS.filter(e=>!state[e.id].sent);
+  const needs=live.filter(e=>e.bucket==='needsyou').length;
+  const rest=live.length-needs;
+  const tasks=live.filter(e=>e.todo&&state[e.id].todoOn).length;
+  const mins=Math.max(1,Math.round(rest*0.7));
+  document.getElementById('briefLine').innerHTML = live.length===0
+    ? `Nothing left. <b>The post is done.</b>`
+    : `${needs?`<span class="hot">${needs} ${needs===1?'thing needs':'things need'} you today.</span> `:''}<b>${rest}</b> more ${rest===1?'is':'are'} ready to clear.`;
+  document.getElementById('briefSub').textContent = live.length===0
+    ? 'Back to the work.'
+    : `About ${mins} minutes if you go straight through. ${tasks} will also become ${tasks===1?'a task':'tasks'} in ${destName()}. Nothing sends without you pressing send.`;
+  const counts=BUCKETS.map(b=>({b,n:live.filter(e=>e.bucket===b.id).length})).filter(x=>x.n>0);
+  document.getElementById('chips').innerHTML=counts.map(({b,n})=>
+    `<button class="chip" onclick="jumpTo('sec-${b.id}')"><span class="dot" style="background:${b.color}"></span>${b.name} <b>${n}</b></button>`).join('')
+    +`<button class="chip" onclick="jumpTo('sec-filed',true)"><span class="dot" style="background:#c7c1b8"></span>Filed quietly <b>${44+FILED.length}</b></button>`;
+  const dt=EMAILS.filter(e=>e.todo&&state[e.id].sent&&state[e.id].todoOn).length;
+  document.getElementById('doneSub').textContent = dt?`${dt} ${dt===1?'task':'tasks'} written to ${destName()}. Back to the work.`:'Nothing else needs you today. Back to the work.';
+  document.getElementById('filedCount').textContent=`${44+FILED.length} today`;
+}
+
+function promote(k,level){
+  AUT[k].level=level;
+  REPORT.suggest=REPORT.suggest.filter(x=>x.id!==k);
+  showToast(`${bucketOf(k).name.replace(/&amp;/g,'and')}: ${LEVELS.find(l=>l[0]===level)[1].toLowerCase()}. ${LEVEL_DESC[level]}`);
+  render(); renderSettingsIfOpen();
+}
+function dismissSugg(id){
+  REPORT.suggest=REPORT.suggest.filter(x=>x.id!==id);
+  showToast('Set aside. It will come back next month if the pattern holds.');
+  render(); renderSettingsIfOpen();
+}
+
+function renderSignals(){
+  const max=Math.max(...SIGNALS.map(s=>s.n));
+  document.getElementById('sigList').innerHTML=SIGNALS.map(s=>
+    `<div class="sig"><div class="sig-bar" style="width:${Math.round(s.n/max*110)}px"></div>
+     <div class="sig-name">${s.name}</div><div class="sig-n">${s.n}</div></div>`).join('');
+}
+function renderFiled(){
+  document.getElementById('filedList').innerHTML=FILED.map((f,i)=>`
+    <div class="filed-row" id="filed-${i}">
+      <span class="fname">${f.from}</span><span class="fsub">${f.sub}</span>
+      <span class="freason">${f.why}</span>
+      <button onclick="unfile(${i})">${f.to?'Wrong, bring it back':'Bring it back'}</button>
+      <button onclick="showToast('Opened in Gmail. Reading does not change the sorting.')">Read ↗</button>
+    </div>`).join('') +
+    `<div class="filed-more">and 44 more, all newsletters and notifications. Bringing one back moves it
+      into the pile it belonged in and teaches the sorting. Reading one changes nothing.</div>`;
+}
+
+/* ---- settings ---- */
+function renderSettings(){
+  document.getElementById('teamRows').innerHTML=TEAM.map((t,i)=>`
+    <div class="team-row">
+      <input value="${escapeHtml(t.name)}" oninput="editPerson(${i},'name',this.value)" placeholder="Name">
+      <input value="${escapeHtml(t.email)}" oninput="editPerson(${i},'email',this.value)" placeholder="name@example.com">
+      <input value="${escapeHtml(t.role)}" oninput="editPerson(${i},'role',this.value)" placeholder="Role">
+      <select onchange="editPerson(${i},'mode',this.value)">
+        ${Object.entries(MODES).map(([k,v])=>`<option value="${k}" ${t.mode===k?'selected':''}>${v.label}</option>`).join('')}
+      </select><button class="xbtn" onclick="removePerson(${i})">×</button></div>`).join('');
+
+  document.getElementById('connList').innerHTML=`
+    <div class="conn"><div class="nm"><b>Gmail</b>
+      <div>Reads the inbox, writes replies into your normal sent folder. The source of truth stays Gmail.</div></div>
+      <span class="st on">connected</span></div>
+    <div class="conn"><div class="nm"><b>CRM</b>
+      <div>Looks up whoever wrote to you and puts their history in the summary: what they asked before, what
+        you agreed, whether they were good to deal with. Writes the outcome back after every exchange, so the
+        record stays current without you touching it.</div></div>
+      <select onchange="setCRM(this.value)">${CRMS.map(([k,v])=>`<option value="${k}" ${CRM===k?'selected':''}>${v}</option>`).join('')}</select></div>
+    <div class="conn"><div class="nm"><b>To-dos and chases</b>
+      <div>Where tasks and follow-up reminders are written, each linked back to the thread.</div></div>
+      <select onchange="setDest(this.value)">${DESTS.map(([k,v])=>`<option value="${k}" ${DEST===k?'selected':''}>${v}</option>`).join('')}</select></div>
+    <div class="conn"><div class="nm"><b>Calendar</b>
+      <div>So "are you free in October" can be answered without you checking.</div></div>
+      <span class="st off">not connected</span></div>`;
+
+  const conf=b=>{const a=AUT[b]; if(!a.eligible) return ['held','held by design'];
+    const r=a.sent?a.edited/a.sent:1;
+    return r<0.20?['high','high']:r<0.40?['med','medium']:['low','low'];};
+  document.getElementById('report').innerHTML=`
+    <div class="rep-head">
+      <div class="rep-period">${REPORT.period}</div>
+      <div class="rep-line">You sent <b>${REPORT.sent} replies</b> and changed the wording on <b>${REPORT.edited}</b> of them.</div>
+      <div class="rep-sub">That is ${Math.round(REPORT.edited/REPORT.sent*100)}%, down from 31% in June. Median ${REPORT.mins} minutes a day
+        in the tool. ${REPORT.rescued} emails had to be brought back out of Filed.</div>
+    </div>
+
+    <div class="rep-h">What it changed about itself</div>
+    ${REPORT.changed.map(c=>`<div class="rep-item"><span class="m">✓</span><span class="t"><b>${c.t}</b><span>${c.d}</span></span></div>`).join('')}
+
+    <div class="rep-h">What it got wrong</div>
+    ${REPORT.wrong.map(c=>`<div class="rep-item"><span class="m x">!</span><span class="t"><b>${c.t}</b><span>${c.d}</span></span></div>`).join('')}
+
+    <div class="rep-h">Suggestions</div>
+    ${REPORT.suggest.length ? REPORT.suggest.map(x=>`<div class="sugg"><h4>${x.t}</h4><p>${x.d}</p>
+        <div class="btns">${x.kind==='promote'
+          ? `<button class="p" onclick="promote('${x.id}','delay')">Hold 30 min, then send</button>
+             <button onclick="promote('${x.id}','auto')">Send immediately</button>
+             <button onclick="dismissSugg('${x.id}')">Leave it on drafts</button>`
+          : `<button onclick="dismissSugg('${x.id}')">Noted</button>`}</div></div>`).join('')
+      : `<div class="rep-sub">Nothing outstanding.</div>`}
+
+    <div class="rep-h">Where each pile stands</div>
+    <table class="ptab"><thead><tr><th>Pile</th><th>Replies</th><th>You edited</th><th>Confidence</th><th>Handling</th></tr></thead>
+    <tbody>${BUCKETS.map(b=>{const a=AUT[b.id]; const [cls,lab]=conf(b.id);
+      const rate=a.sent?Math.round(a.edited/a.sent*100):0;
+      return `<tr><td class="nm">${b.name}</td><td class="num">${a.sent}</td>
+        <td class="num">${a.sent?rate+'%':'—'}</td><td><span class="conf ${cls}">${lab}</span></td>
+        <td><select class="lvsel" ${a.eligible?'':'disabled'} onchange="setLevel('${b.id}',this.value)">
+          ${LEVELS.map(([k,l])=>`<option value="${k}" ${a.level===k?'selected':''}>${l}</option>`).join('')}
+        </select></td></tr>`;}).join('')}</tbody></table>
+    <div class="rep-sub" style="margin-top:9px">Needs you and Health questions are held at draft only permanently.
+      Not a technical limit, a decision: rights, money and anyone describing their own health always get a human.</div>`;
+  document.getElementById('srcList').innerHTML=SOURCES.map(s=>`
+    <div class="src"><div class="nm"><b>${s.nm}</b><div style="font-size:12px;color:var(--ink-3)">${s.d}</div></div>
+      <span class="ct">${s.ct}</span><span class="st ${s.on?'on':'off'}">${s.on?'connected':'not yet'}</span></div>`).join('');
+}
+function renderSettingsIfOpen(){ if(document.getElementById('overlay').classList.contains('show')) renderSettings(); }
+function openSettings(){ renderSettings(); document.getElementById('overlay').classList.add('show'); }
+function closeSettings(){ document.getElementById('overlay').classList.remove('show'); render(); }
+function editPerson(i,k,v){ TEAM[i][k]=v; if(k==='mode') renderSettings(); }
+function addPerson(){ TEAM.push({id:'p'+(uid++),name:'',email:'',role:'',mode:'fwd'}); renderSettings(); }
+function removePerson(i){
+  const id=TEAM[i].id; TEAM.splice(i,1);
+  Object.values(state).forEach(s=>{const j=s.route.indexOf(id); if(j>-1) s.route.splice(j,1);
+    delete s.routeMode[id]; delete s.routeNote[id];});
+  renderSettings();
+}
+function setDest(k){ DEST=k; renderSettings(); renderBrief(); }
+function setCRM(k){ CRM=k; renderSettings(); render(); }
+function setLevel(b,k){ AUT[b].level=k; renderSettings(); render(); }
+
+/* ============================================================
+   INTERACTIONS
+   ============================================================ */
+function escapeHtml(t){return String(t==null?'':t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+function jumpTo(id,openFiled){
+  const el=document.getElementById(id); if(!el) return;
+  if(openFiled) toggleFiled(true);
+  el.scrollIntoView({behavior:'smooth',block:'start'});
+  el.classList.remove('pulse'); void el.offsetWidth; el.classList.add('pulse');
+  setTimeout(()=>el.classList.remove('pulse'),1600);
+}
+function toggleBlk(id,key){ state[id].blocks[key]=!state[id].blocks[key]; render(); }
+function allBlocks(id,open){ Object.keys(state[id].blocks).forEach(k=>state[id].blocks[k]=open); render(); }
+function toggleOpen(id){
+  const was=state[id].open;
+  Object.keys(state).forEach(k=>state[k].open=false);
+  state[id].open=!was; render();
+  if(state[id].open) setTimeout(()=>{const r=document.querySelector('.row.open'); if(r) r.scrollIntoView({behavior:'smooth',block:'center'});},40);
+}
+function refreshDraft(id){
+  const e=EMAILS.find(x=>x.id===id);
+  const el=document.getElementById('draft-'+id);
+  state[id].manualText=null;
+  if(el){ el.textContent=draftFor(e); el.classList.add('flash'); setTimeout(()=>el.classList.remove('flash'),400); }
+  updatePeeks(id);
+}
+function setVal(id,k,v){ state[id][k]=v; render(); refreshDraft(id); }
+function toggle(id,k){ state[id][k]=!state[id][k]; if(k==='useQ'||k==='todoOn'||k==='chase') render(); refreshDraft(id); renderBrief(); }
+function setDays(id,v){ state[id].chaseDays=Math.max(1,Math.min(90,Number(v)||7)); render(); }
+function toggleArr(id,arr,v){ const a=state[id][arr]; const i=a.indexOf(v); i>-1?a.splice(i,1):a.push(v); refreshDraft(id); }
+function setText(id,k,v){ state[id][k]=v; refreshDraft(id); }
+function setPlain(id,k,v){ state[id][k]=v; updatePeeks(id); }
+function setNote(id,cid,v){ state[id].routeNote[cid]=v; }
+function pickPos(id,i){
+  const e=EMAILS.find(x=>x.id===id);
+  state[id].quotePick = state[id].quotePick===i?null:i;
+  state[id].quoteText = state[id].quotePick===null?'':e.positions[i].txt;
+  render(); refreshDraft(id);
+}
+function toggleRoute(id,cid){
+  const s=state[id]; const i=s.route.indexOf(cid);
+  if(i>-1){ s.route.splice(i,1); delete s.routeMode[cid]; }
+  else { s.route.push(cid); s.routeMode[cid]=(person(cid)||{}).mode||'fwd'; }
+  render(); refreshDraft(id);
+}
+function setMode(id,cid,m){ state[id].routeMode[cid]=m; render(); refreshDraft(id); }
+function metaText(id){
+  return state[id].edited
+    ? '✍️ Edited. Noted quietly; it will show up in the monthly report, not here.'
+    : '✍️ Editable. Type straight into it.';
+}
+function manualEdit(id,el){
+  state[id].manualText=el.textContent; state[id].edited=true; updatePeeks(id);
+  const m=document.getElementById('meta-'+id);
+  if(m){ m.innerHTML=metaText(id); m.style.color='var(--accent)'; }
+}
+
+function markDone(id,msg){
+  const s=state[id], e=EMAILS.find(x=>x.id===id), a=AUT[e.bucket];
+  const extras=[];
+  const fwd=s.route.filter(cid=>s.routeMode[cid]!=='cc').map(cid=>(person(cid)||{}).name).filter(Boolean);
+  if(fwd.length) extras.push(`forwarded to ${fwd.join(' and ')}`);
+  if(e.todo&&s.todoOn) extras.push(`task added to ${destName()}`);
+  if(e.bucket!=='needsyou'&&msg==='Reply sent'){
+    a.sent++; if(s.edited){ a.edited++; a.streak=0; } else { a.streak++; }
+  }
+  if(s.chase) extras.push(`chase set for ${dateIn(s.chaseDays)}`);
+  s.sent=true; s.open=false; lastSent=id; render();
+  showToast(msg+(extras.length?' · '+extras.join(' · '):''));
+}
+function quickSend(id){ markDone(id,'Reply sent'); }
+function undoSend(){
+  if(lastFiledRestore!==null){ FILED.splice(lastFiledRestore.i,0,lastFiledRestore.f);
+    const j=EMAILS.findIndex(x=>x.id===lastFiledRestore.id); if(j>-1){ EMAILS.splice(j,1); delete state[lastFiledRestore.id]; }
+    lastFiledRestore=null; renderFiled(); render(); hideToast(); return; }
+  if(lastSent){ state[lastSent].sent=false; lastSent=null; render(); hideToast(); }
+}
+
+function unfile(i){
+  const f=FILED[i];
+  const el=document.getElementById('filed-'+i);
+  if(el) el.classList.add('go');
+  setTimeout(()=>{
+    FILED.splice(i,1);
+    if(f.to && f.mail){
+      const id='r'+(uid++);
+      const mail=Object.assign({}, f.mail, {id, rescued:true, tag:f.mail.tag||'', tagText:f.mail.tagText||''});
+      EMAILS.push(mail); initState(mail);
+      lastFiledRestore={i,f,id};
+      showToast(`Moved to ${bucketOf(f.to).name.replace(/&amp;/g,'and')}. The sorting has learned from this.`);
+      renderFiled(); render();
+      setTimeout(()=>jumpTo('sec-'+f.to),200);
+    } else {
+      lastFiledRestore={i,f,id:null};
+      showToast('Brought back to your queue. The sorting has learned from this.');
+      renderFiled(); render();
+    }
+  },260);
+}
+
+let toastTimer;
+function showToast(m){
+  document.getElementById('toastMsg').textContent=m;
+  document.getElementById('toast').classList.add('show');
+  clearTimeout(toastTimer); toastTimer=setTimeout(hideToast,5200);
+}
+function hideToast(){ document.getElementById('toast').classList.remove('show'); }
+let filedOpen=false;
+function toggleFiled(force){
+  filedOpen = force!==undefined?force:!filedOpen;
+  document.getElementById('filedList').classList.toggle('open',filedOpen);
+  document.getElementById('filedToggle').classList.toggle('open',filedOpen);
+  document.getElementById('filedToggleText').textContent=filedOpen?'Hide filed mail':'Show what was filed';
+}
+
+/* ---- live CRM lookup -------------------------------------------------
+   serve.py answers GET /crm/lookup?email=... on localhost from the real
+   contact store. When it is not running, refuses, times out, or has no
+   record for the address, the hardcoded e.crm string stays exactly as it
+   was. Every failure path is silent: the prototype must work as a plain
+   file:// document with no server anywhere.
+
+   Nothing is confirmed in the contact store yet, and most hits are
+   candidate-tier guesses, so a record is only ever rendered alongside the
+   badge that says so. Do not remove it. */
+const CRM_ENDPOINT='http://127.0.0.1:8765/crm/lookup';
+const CRM_TIMEOUT_MS=1500;
+const crmCache=new Map();   // email -> record | null (null = leave fallback)
+
+function crmFetch(email){
+  if(crmCache.has(email)) return Promise.resolve(crmCache.get(email));
+  const ctl=new AbortController();
+  const timer=setTimeout(()=>ctl.abort(),CRM_TIMEOUT_MS);
+  return fetch(`${CRM_ENDPOINT}?email=${encodeURIComponent(email)}`,
+               {signal:ctl.signal,cache:'no-store'})
+    .then(r=>r.ok?r.json():null)
+    .then(d=>{const rec=(d&&d.found)?d.record:null; crmCache.set(email,rec); return rec;})
+    .catch(()=>{crmCache.set(email,null); return null;})
+    .finally(()=>clearTimeout(timer));
+}
+
+function crmText(rec){
+  const who=[rec.name,[rec.role,rec.company].filter(Boolean).join(', ')]
+    .filter(Boolean).join(' — ');
+  const day=v=>String(v||'').slice(0,10);
+  const seen=(rec.first_seen||rec.last_seen)
+    ? `known since ${day(rec.first_seen)||'?'}, last contact ${day(rec.last_seen)||'?'}`
+    : '';
+  return [who,rec.note,seen].filter(Boolean).join('. ');
+}
+
+function crmBadge(rec){
+  if(rec.confirmed) return '';
+  const parts=[rec.provenance==='candidate'?'unconfirmed candidate':'unconfirmed'];
+  if(rec.match_confidence) parts.push(`${rec.match_confidence} confidence`);
+  if(rec.competing_contacts>1) parts.push(`${rec.competing_contacts} contacts claim this address`);
+  return ` <span class="crm-flag">${escapeHtml(parts.join(' · '))}</span>`;
+}
+
+function enhanceCrm(){
+  document.querySelectorAll('.crm-line[data-email]').forEach(el=>{
+    const email=el.dataset.email;
+    if(!email||el.dataset.crmDone) return;
+    crmFetch(email).then(rec=>{
+      if(!rec) return;                      // no server, or no record: keep fallback
+      if(el.dataset.email!==email) return;  // row re-rendered underneath us
+      el.dataset.crmDone='1';
+      el.innerHTML=`<b>From CRM (local):</b> ${escapeHtml(crmText(rec))}${crmBadge(rec)}`;
+    });
+  });
+}
+
+document.getElementById('topdate').textContent=new Date(2026,7,14).toLocaleDateString('en-GB',{weekday:'long',day:'numeric',month:'long'});
+render(); renderSignals(); renderFiled();
+</script>
+</body>
+</html>
