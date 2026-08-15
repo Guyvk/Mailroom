@@ -1,0 +1,7 @@
+{
+  "_comment": "Copy (do not move) to threads.json and fill in. Maps a live-work thread name to the addresses of the people in it; anything from those addresses lands in 'Needs you'. threads.json is gitignored because these are real people's private addresses. Delete this _comment key in your copy.",
+  "Some ongoing project": [
+    "someone@example.com",
+    "colleague@example.org"
+  ]
+}
