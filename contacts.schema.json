@@ -81,6 +81,24 @@
         "last_seen_iso": {"type": ["string", "null"]},
         "message_count": {"type": "integer"},
 
+        "meetings": {
+          "type": "object",
+          "$comment": "Calendly bookings from the macOS Calendar store, via build_meetings.py. Absent when you have never met the contact.",
+          "properties": {
+            "source": {"const": "calendly"},
+            "matched_via": {
+              "enum": ["resolved", "candidate", "new"],
+              "$comment": "How the meeting was tied to this contact. 'candidate' means the address was an unconfirmed guess that the meeting corroborates — email is still null, and accepting it stays a human decision."
+            },
+            "matched_address": {"type": "string"},
+            "count": {"type": "integer"},
+            "first": {"type": "string"},
+            "last": {"type": "string"},
+            "dates": {"type": "array", "items": {"type": "string"}},
+            "cancelled": {"type": "integer"}
+          }
+        },
+
         "same_company_others": {
           "type": "array",
           "items": {"type": "string"},

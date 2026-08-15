@@ -149,6 +149,7 @@ def load_contacts():
             "message_count": contact.get("message_count") or 0,
             "same_company_others": contact.get("same_company_others") or [],
             "source_rows": (contact.get("source") or {}).get("rows") or [],
+            "meetings": contact.get("meetings"),
         })
 
     contacts.sort(key=lambda c: (
@@ -161,6 +162,9 @@ def load_contacts():
         "with_email": sum(1 for c in contacts if c["email"]),
         "confirmed": sum(1 for c in contacts if c["confirmed"]),
         "with_candidates": sum(1 for c in contacts if c["candidates"]),
+        "with_meetings": sum(1 for c in contacts if c["meetings"]),
+        "meetings_total": sum((c["meetings"] or {}).get("count", 0)
+                              for c in contacts),
         "import": store.get("import"),
         "built_at": store.get("built_at"),
     }
@@ -431,7 +435,7 @@ body{margin:0;background:var(--bg);color:var(--ink);
   -webkit-font-smoothing:antialiased}
 
 /* label-caps: the mono micro-label used throughout the system */
-.caps,.f label,.chip,.tag,.edited{font-family:var(--font-mono);
+.caps,.f label,.chip,.tag,.edited,.met{font-family:var(--font-mono);
   font-size:11px;font-weight:600;line-height:1;letter-spacing:.1em;
   text-transform:uppercase}
 
@@ -578,6 +582,8 @@ footer code,code.path{background:var(--surface-highest);padding:2px 6px;
 .crow .ad.none{color:#6b6b6b;font-style:italic;font-family:var(--font-body)}
 .edited{background:var(--indigo-fill);color:#a5a7f8;border-radius:9999px;
   padding:4px 9px;flex:none}
+.met{background:var(--mint-fill);color:var(--mint);border-radius:9999px;
+  padding:4px 9px;flex:none}
 
 /* ---- drawer: glassmorphism ---- */
 .scrim{position:fixed;inset:0;background:rgba(0,0,0,.62);display:none;z-index:20}
@@ -696,6 +702,7 @@ footer code,code.path{background:var(--surface-highest);padding:2px 6px;
         <option value="addressed">Has an address</option>
         <option value="unaddressed">No address yet</option>
         <option value="candidates">Has candidates to review</option>
+        <option value="met">Met in person</option>
         <option value="confirmed">Confirmed</option>
         <option value="edited">Edited locally</option>
       </select>
@@ -959,6 +966,7 @@ function passesFilter(c,f){
   if(f==='addressed')   return !!c.email;
   if(f==='unaddressed') return !c.email;
   if(f==='candidates')  return (c.candidates||[]).length>0;
+  if(f==='met')         return !!c.meetings;
   if(f==='confirmed')   return !!c.confirmed;
   if(f==='edited')      return isEdited(c);
   return true;
@@ -987,6 +995,7 @@ function renderCrm(){
         <span class="nm">${esc(contactLabel(c))}</span>
         <span class="co">${esc(c.company||'')}</span>
         <span class="ad${c.email?'':' none'}">${esc(c.email||'no address')}</span>
+        ${c.meetings?`<span class="met">${c.meetings.count}&times; met</span>`:''}
         ${isEdited(c)?'<span class="edited">edited</span>':''}
       </div>`).join('')
     : '<div style="padding:18px" class="empty">Nothing matches.</div>';
@@ -1072,6 +1081,28 @@ function drawContact(){
       </div>`;
     });
     html+='</div>';
+  }
+
+  /* Meetings are read-only: they are a fact from the calendar, not an
+     opinion to edit. `matched_via` is shown because a candidate-tier
+     match means the address was a guess the meeting corroborates, not a
+     certainty — the distinction survives here even though the digest
+     stopped hedging. */
+  const mt=c.meetings;
+  if(mt){
+    const via={resolved:'known address',candidate:'corroborates a candidate address',
+               new:'from the calendar'}[mt.matched_via]||mt.matched_via;
+    html+=`<div class="ro"><b>${mt.count} Calendly
+      ${mt.count===1?'meeting':'meetings'}</b>
+      <dl style="margin-top:8px">
+        <dt>first</dt><dd>${esc(mt.first)}</dd>
+        <dt>last</dt><dd>${esc(mt.last)}</dd>
+        <dt>matched</dt><dd>${esc(via)}</dd>
+        ${mt.cancelled?`<dt>cancelled</dt><dd>${mt.cancelled}</dd>`:''}
+      </dl>
+      <div style="margin-top:9px;font-family:var(--font-mono);font-size:12px;
+        line-height:1.9">${mt.dates.map(d=>esc(d)).join(' · ')}</div>
+    </div>`;
   }
 
   const seen=(c.first_seen||c.last_seen)
@@ -1206,6 +1237,8 @@ function renderSettings(){
         <dt>With an address</dt><dd>${m.with_email||0}</dd>
         <dt>Confirmed</dt><dd>${m.confirmed||0}</dd>
         <dt>With candidates</dt><dd>${m.with_candidates||0}</dd>
+        <dt>Met in person</dt><dd>${m.with_meetings||0} contacts,
+          ${m.meetings_total||0} meetings</dd>
         <dt>Senders matched</dt><dd>${s.crm_senders} of ${s.distinct_senders}
           (${s.crm_rows} of ${s.total} rows)</dd>
       </dl>
