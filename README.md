@@ -1,0 +1,92 @@
+# Mailroom
+
+Read-only archiver for four mail accounts across two protocols, merged into one
+normalised dataset.
+
+## Read-only guarantees
+
+| Route | Guarantee |
+|---|---|
+| Gmail | Token scope is `gmail.readonly`. It cannot send, draft, label or delete — enforced by Google, not by this code. Only `messages.list`, `messages.get` and `getProfile` are called. |
+| IMAP | Every mailbox is opened with `SELECT ... (readonly=True)` (EXAMINE), and every fetch uses `BODY.PEEK[]`. Neither marks messages `\Seen`. No `STORE`, `APPEND`, `COPY`, `EXPUNGE` or `DELETE` appears anywhere in the codebase. |
+
+Your 81 unread messages stay unread. `unread` is captured as data, never changed.
+
+## Setup
+
+```bash
+python3.11 -m venv venv
+./venv/bin/pip install -r requirements.txt
+cp .env.example .env       # then fill it in
+./venv/bin/python fetch_mail.py --check
+```
+
+`.env`, `credentials.json` and `token_*.json` are gitignored.
+
+## Running
+
+```bash
+./venv/bin/python fetch_mail.py                    # all four accounts
+./venv/bin/python fetch_mail.py --only music_g     # one account
+./venv/bin/python fetch_mail.py --no-auth          # never open a browser
+./venv/bin/python fetch_mail.py --clear-cache      # full refetch
+./venv/bin/python test_offline.py                  # no network, no credentials
+```
+
+Exit code is 0 only if every account succeeded.
+
+## Adding a fifth account
+
+Add an entry to `accounts.yaml`. For IMAP, add the matching
+`MAILROOM_IMAP_<KEY>_*` variables to `.env`. No code changes.
+
+## Output
+
+```
+data/
+  personal.json      per-account raw records
+  music_g.json
+  business.json
+  music_i.json
+  messages.json      merged + deduplicated
+  cache/             per account+direction, makes re-runs incremental
+```
+
+Each message:
+
+```jsonc
+{
+  "account_key": "personal",
+  "message_id": "caf=abc@mail.gmail.com",  // deduplication key
+  "thread_id": "...",
+  "direction": "inbox",                    // or "sent"
+  "from": [{"name": "Kees", "email": "kees@example.nl"}],
+  "to": [...], "cc": [...],
+  "subject": "Re: hosting",
+  "date": "2026-08-13T07:15:00+00:00",     // ISO 8601 UTC
+  "unread": true,
+  "body_text": "...",                      // quotes + signature stripped
+  "body_raw": "...",                       // untouched
+  "body_html": "...",
+  "seen_in": [...],                        // every account it was found in
+  "is_self_mail": false                    // sent from one of your addresses to another
+}
+```
+
+Deduplication is on `Message-ID`. The copy with the richest body wins; every
+sighting is kept in `seen_in`. A message is `unread` only if unread everywhere.
+
+## Notes
+
+- Sent folders are found via the RFC 6154 `\Sent` flag, then by name
+  (`Sent`, `Sent Items`, `Verzonden`, `INBOX.Sent`, …). If none matches, the
+  account **fails loudly** and lists the folders it did see, rather than
+  returning an empty sent set. Override with `sent_folder:` in `accounts.yaml`.
+- `guy@spacekadett.de` is marked `expect_recent_mail: true`. If IMAP connects
+  but the inbox is empty or the newest message is 3+ days old, the run warns
+  loudly instead of reporting a clean zero.
+- `cryptography` is pinned below 43 — newer versions have no wheel for this
+  x86_64 macOS and building from source needs Rust and OpenSSL headers.
+- `fetch_gmail.py` and the top-level `inbox_messages.json` / `sent_messages.json`
+  are from the single-account version. Superseded by `fetch_mail.py` and
+  `data/`; safe to delete once you have a good multi-account run.

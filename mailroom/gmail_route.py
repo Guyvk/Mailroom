@@ -1,0 +1,156 @@
+"""Gmail API route — strictly read-only.
+
+Scope is gmail.readonly, so the minted token is structurally incapable of
+sending, drafting, labelling or deleting. Only list/get/getProfile are called.
+"""
+
+import os
+from datetime import datetime, timedelta, timezone
+
+from google.auth.transport.requests import Request
+from google.oauth2.credentials import Credentials
+from google_auth_oauthlib.flow import InstalledAppFlow
+from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
+
+from . import cache, normalize
+from .config import ROOT, token_path
+
+SCOPES = ["https://www.googleapis.com/auth/gmail.readonly"]
+CREDENTIALS_FILE = os.path.join(ROOT, "credentials.json")
+
+
+def _service(account, interactive=True):
+    path = token_path(account["key"])
+    creds = None
+    if os.path.exists(path):
+        creds = Credentials.from_authorized_user_file(path, SCOPES)
+    if not creds or not creds.valid:
+        if creds and creds.expired and creds.refresh_token:
+            creds.refresh(Request())
+        else:
+            if not interactive:
+                raise RuntimeError(
+                    f"{account['key']}: no valid token and --no-auth was set; "
+                    f"run without it to authorise {account['address']}"
+                )
+            if not os.path.exists(CREDENTIALS_FILE):
+                raise RuntimeError(f"credentials.json not found at {CREDENTIALS_FILE}")
+            print(f"\n  Authorising {account['address']} — "
+                  "sign in as THAT account in the browser window.")
+            flow = InstalledAppFlow.from_client_secrets_file(CREDENTIALS_FILE, SCOPES)
+            creds = flow.run_local_server(port=0)
+        with open(path, "w") as f:
+            f.write(creds.to_json())
+        os.chmod(path, 0o600)
+    return build("gmail", "v1", credentials=creds, cache_discovery=False)
+
+
+def _list_ids(service, query, limit=None):
+    ids, page_token = [], None
+    while True:
+        resp = service.users().messages().list(
+            userId="me", q=query, maxResults=500, pageToken=page_token
+        ).execute()
+        for m in resp.get("messages", []):
+            ids.append(m["id"])
+            if limit and len(ids) >= limit:
+                return ids
+        page_token = resp.get("nextPageToken")
+        if not page_token:
+            return ids
+
+
+def _to_record(account, direction, msg):
+    payload = msg.get("payload", {})
+    headers = {h["name"].lower(): h["value"] for h in payload.get("headers", [])}
+
+    plain, html = _walk_gmail_payload(payload)
+    labels = msg.get("labelIds", [])
+    mid = normalize.clean_message_id(headers.get("message-id")) or f"gmail:{msg['id']}"
+    return normalize.build_record(
+        account=account,
+        direction=direction,
+        message_id=mid,
+        thread_id=msg.get("threadId") or normalize.thread_root(
+            mid, headers.get("in-reply-to"), headers.get("references")),
+        headers=headers,
+        body_text_raw=plain,
+        body_html=html,
+        unread="UNREAD" in labels,
+        source_id=msg.get("id"),
+        labels=labels,
+        snippet=msg.get("snippet", ""),
+    )
+
+
+def _walk_gmail_payload(payload):
+    """Collect (plain, html) from Gmail's JSON MIME tree."""
+    import base64
+    plain, html = [], []
+
+    def decode(data):
+        if not data:
+            return ""
+        return base64.urlsafe_b64decode(data.encode("ascii")).decode("utf-8", "replace")
+
+    def walk(part):
+        disposition = part.get("filename")
+        mime = part.get("mimeType", "")
+        if part.get("parts"):
+            for sub in part["parts"]:
+                walk(sub)
+        elif disposition:
+            return  # attachment
+        elif mime == "text/plain":
+            plain.append(decode(part.get("body", {}).get("data")))
+        elif mime == "text/html":
+            html.append(decode(part.get("body", {}).get("data")))
+
+    walk(payload)
+    return "\n".join(plain).strip(), "\n".join(html).strip()
+
+
+def fetch(account, interactive=True, progress=print):
+    """Fetch sent + recent inbox for one Gmail account. Returns (records, meta)."""
+    service = _service(account, interactive=interactive)
+    profile = service.users().getProfile(userId="me").execute()
+    address = profile.get("emailAddress", "").lower()
+
+    meta = {"resolved_address": address, "warnings": [], "sent_folder": "in:sent"}
+    if address != account["address"].lower():
+        meta["warnings"].append(
+            f"token belongs to {address}, roster says {account['address']} — "
+            f"delete token_{account['key']}.json and re-authorise"
+        )
+
+    cutoff = datetime.now(timezone.utc) - timedelta(days=account["inbox_days"])
+    queries = {
+        "sent": ("in:sent", account["sent_limit"]),
+        "inbox": (f"in:inbox after:{cutoff.strftime('%Y/%m/%d')}", None),
+    }
+
+    records, failures = [], []
+    for direction, (query, limit) in queries.items():
+        cached = cache.load(account["key"], direction)
+        ids = _list_ids(service, query, limit=limit)
+        fresh = [i for i in ids if i not in cached]
+        progress(f"  {account['key']}/{direction}: {len(ids)} ids "
+                 f"({len(ids) - len(fresh)} cached, {len(fresh)} to fetch)")
+
+        for n, mid in enumerate(fresh, 1):
+            try:
+                msg = service.users().messages().get(
+                    userId="me", id=mid, format="full").execute()
+                cached[mid] = _to_record(account, direction, msg)
+            except HttpError as e:
+                failures.append({"id": mid, "error": str(e)})
+            if n % 200 == 0:
+                progress(f"    {n}/{len(fresh)}")
+
+        cache.save(account["key"], direction, cached)
+        records.extend(cached[i] for i in ids if i in cached)
+
+    meta["failures"] = failures
+    meta["query"] = queries
+    return records, meta

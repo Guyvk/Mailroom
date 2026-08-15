@@ -1,0 +1,214 @@
+"""One message schema for every route.
+
+Downstream code reads these dicts and never needs to know whether a message
+arrived over the Gmail API or IMAP.
+"""
+
+import re
+from datetime import timezone
+from email.header import decode_header, make_header
+from email.utils import getaddresses, parsedate_to_datetime
+
+SCHEMA_VERSION = 1
+
+
+# --- headers ---------------------------------------------------------------
+
+def decode_hdr(value):
+    """Decode RFC 2047 encoded-words (=?UTF-8?B?...?=) into plain text."""
+    if not value:
+        return ""
+    try:
+        return str(make_header(decode_header(value))).strip()
+    except Exception:
+        return str(value).strip()
+
+
+def addr_list(value):
+    """Parse an address header into [{name, email}], decoding display names."""
+    if not value:
+        return []
+    out = []
+    for name, email_addr in getaddresses([value]):
+        if not name and not email_addr:
+            continue
+        out.append({"name": decode_hdr(name), "email": email_addr.lower()})
+    return out
+
+
+def to_iso_utc(value):
+    if not value:
+        return None
+    try:
+        dt = parsedate_to_datetime(value)
+    except Exception:
+        return None
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).isoformat()
+
+
+def clean_message_id(value):
+    """Normalise a Message-ID for cross-account deduplication."""
+    if not value:
+        return None
+    value = value.strip()
+    match = re.search(r"<([^>]+)>", value)
+    if match:
+        value = match.group(1)
+    return value.strip().strip("<>").lower() or None
+
+
+def thread_root(message_id, in_reply_to, references):
+    """Best-effort conversation key: the oldest id we can see in the thread."""
+    refs = [clean_message_id(r) for r in (references or "").split()]
+    refs = [r for r in refs if r]
+    if refs:
+        return refs[0]
+    return clean_message_id(in_reply_to) or message_id
+
+
+# --- bodies ----------------------------------------------------------------
+
+_TAG_RE = re.compile(r"<(script|style)[^>]*>.*?</\1>", re.S | re.I)
+_BR_RE = re.compile(r"<(br|/p|/div|/tr|/li)\s*/?>", re.I)
+_ANY_TAG_RE = re.compile(r"<[^>]+>")
+_WS_RE = re.compile(r"[ \t]+")
+_BLANKS_RE = re.compile(r"\n{3,}")
+
+_ENTITIES = {
+    "&nbsp;": " ", "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"',
+    "&#39;": "'", "&apos;": "'", "&zwnj;": "", "&#8203;": "",
+}
+
+
+def html_to_text(html):
+    if not html:
+        return ""
+    text = _TAG_RE.sub(" ", html)
+    text = _BR_RE.sub("\n", text)
+    text = _ANY_TAG_RE.sub(" ", text)
+    for entity, char in _ENTITIES.items():
+        text = text.replace(entity, char)
+    text = re.sub(r"&#x?[0-9a-fA-F]+;", " ", text)
+    text = _WS_RE.sub(" ", text)
+    text = "\n".join(line.strip() for line in text.splitlines())
+    return _BLANKS_RE.sub("\n\n", text).strip()
+
+
+def _part_text(part):
+    payload = part.get_payload(decode=True)
+    if payload is None:
+        return ""
+    charset = part.get_content_charset() or "utf-8"
+    try:
+        return payload.decode(charset, "replace")
+    except LookupError:
+        return payload.decode("utf-8", "replace")
+
+
+def extract_bodies(msg):
+    """Walk a MIME tree, returning (text_plain, text_html).
+
+    Attachments are skipped; only inline text parts count.
+    """
+    plain, html = [], []
+    for part in msg.walk():
+        if part.get_content_maintype() == "multipart":
+            continue
+        disposition = (part.get("Content-Disposition") or "").lower()
+        if "attachment" in disposition:
+            continue
+        ctype = part.get_content_type()
+        if ctype == "text/plain":
+            plain.append(_part_text(part))
+        elif ctype == "text/html":
+            html.append(_part_text(part))
+    return "\n".join(plain).strip(), "\n".join(html).strip()
+
+
+# --- quote / signature stripping -------------------------------------------
+
+# Only patterns confident enough to cut on. Anything ambiguous is left alone;
+# body_raw always keeps the untouched text.
+_QUOTE_MARKERS = [
+    re.compile(r"^\s*On .{5,120}\bwrote:\s*$", re.I),
+    re.compile(r"^\s*Op .{5,120}\bschreef\b.*:\s*$", re.I),
+    re.compile(r"^\s*-{2,}\s*Original Message\s*-{2,}\s*$", re.I),
+    re.compile(r"^\s*-{2,}\s*Forwarded message\s*-{2,}\s*$", re.I),
+    re.compile(r"^\s*Begin doorgestuurd bericht:\s*$", re.I),
+    re.compile(r"^\s*_{10,}\s*$"),
+    re.compile(r"^\s*From:\s.+@.+$", re.I),
+    re.compile(r"^\s*Van:\s.+@.+$", re.I),
+]
+
+_SIGNATURE_MARKERS = [
+    re.compile(r"^--\s*$"),
+    re.compile(r"^\s*Sent from my \w+", re.I),
+    re.compile(r"^\s*Verstuurd vanaf mijn \w+", re.I),
+    re.compile(r"^\s*Sent from Mail for Windows", re.I),
+]
+
+
+def strip_quotes(text):
+    """Return the message's own prose, dropping quoted chains and signatures."""
+    if not text:
+        return ""
+    lines = text.splitlines()
+    cut = len(lines)
+
+    for i, line in enumerate(lines):
+        if any(p.match(line) for p in _QUOTE_MARKERS):
+            cut = i
+            break
+
+    kept = lines[:cut]
+
+    # Trailing block of ">" quoting that no marker introduced.
+    while kept and (kept[-1].lstrip().startswith(">") or not kept[-1].strip()):
+        kept.pop()
+
+    for i, line in enumerate(kept):
+        if any(p.match(line) for p in _SIGNATURE_MARKERS):
+            kept = kept[:i]
+            break
+
+    result = _BLANKS_RE.sub("\n\n", "\n".join(kept)).strip()
+    # A cut that eats everything is a bad cut; keep the original instead.
+    return result if result else text.strip()
+
+
+# --- schema ----------------------------------------------------------------
+
+def build_record(*, account, direction, message_id, thread_id, headers,
+                 body_text_raw, body_html, unread, source_id=None,
+                 labels=None, snippet=""):
+    """Assemble the normalised record shared by all routes."""
+    body_raw = body_text_raw or html_to_text(body_html)
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "account_key": account["key"],
+        "account_address": account["address"],
+        "account_label": account.get("label", account["key"]),
+        "route": account["route"],
+        "direction": direction,
+        "message_id": message_id,
+        "thread_id": thread_id,
+        "source_id": source_id,
+        "from": addr_list(headers.get("from")),
+        "to": addr_list(headers.get("to")),
+        "cc": addr_list(headers.get("cc")),
+        "bcc": addr_list(headers.get("bcc")),
+        "reply_to": addr_list(headers.get("reply-to")),
+        "subject": decode_hdr(headers.get("subject")),
+        "date": to_iso_utc(headers.get("date")),
+        "unread": bool(unread),
+        "labels": labels or [],
+        "snippet": snippet,
+        "body_text": strip_quotes(body_raw),
+        "body_raw": body_raw,
+        "body_html": body_html or "",
+        "has_html_only": bool(body_html and not body_text_raw),
+    }

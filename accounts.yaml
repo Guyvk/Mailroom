@@ -1,0 +1,45 @@
+# Account roster. No credentials live here — see .env.example.
+#
+# Adding a fifth account is a change to this file only.
+#   key      short identifier; used for token_<key>.json, data/<key>_*.json,
+#            and the env var names for IMAP accounts
+#   address  the mailbox address (informational for imap, verified for gmail)
+#   route    gmail | imap
+#   label    human-readable name for summaries
+#   host     imap only — default server, overridable via MAILROOM_IMAP_<KEY>_HOST
+#   port     imap only — default 993 (implicit TLS)
+#
+# For imap accounts the username and password are ALWAYS read from the
+# environment and are never accepted from this file.
+
+defaults:
+  sent_limit: 2000
+  inbox_days: 14
+
+accounts:
+  - key: personal
+    address: guyvankool@gmail.com
+    route: gmail
+    label: Personal (Gmail)
+
+  - key: music_g
+    address: spacekadettinspace@gmail.com
+    route: gmail
+    label: Space Kadett (Gmail)
+
+  - key: business
+    address: info@guyvankoolwijk.nl
+    route: imap
+    label: Business (IMAP)
+    host: null          # set MAILROOM_IMAP_BUSINESS_HOST, or fill this in
+    port: 993
+
+  - key: music_i
+    address: guy@spacekadett.de
+    route: imap
+    label: Space Kadett (IMAP)
+    host: null          # set MAILROOM_IMAP_MUSIC_I_HOST, or fill this in
+    port: 993
+    # This domain produced permanent delivery failures in Aug 2026.
+    # Warn loudly if the inbox comes back empty or stale.
+    expect_recent_mail: true

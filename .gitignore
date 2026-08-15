@@ -1,0 +1,26 @@
+# Secrets — never commit
+.env
+credentials.json
+token.json
+token_*.json
+
+# Fetched mail
+data/
+
+# CRM import — personal data about real people
+crm_normalised.json
+raw_tabs.json
+
+# Python
+venv/
+__pycache__/
+*.pyc
+
+.DS_Store
+contacts_merged.json
+merge_review.md
+correspondents.json
+crm_matches.json
+review_queue.md
+contacts.json
+crm_review.csv

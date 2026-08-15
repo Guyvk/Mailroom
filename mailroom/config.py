@@ -1,0 +1,136 @@
+"""Account roster and credential loading.
+
+Credentials come from the environment only. accounts.yaml carries no secrets,
+and any attempt to put one there is rejected loudly.
+"""
+
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DATA_DIR = os.path.join(ROOT, "data")
+CACHE_DIR = os.path.join(DATA_DIR, "cache")
+ENV_FILE = os.path.join(ROOT, ".env")
+
+SECRET_KEYS = {"password", "pass", "secret", "user", "username", "credentials"}
+
+
+class ConfigError(Exception):
+    pass
+
+
+def load_dotenv(path=ENV_FILE):
+    """Minimal .env reader. Does not overwrite already-set env vars."""
+    if not os.path.exists(path):
+        return
+    with open(path) as f:
+        for raw in f:
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            key = key.strip()
+            value = value.strip().strip('"').strip("'")
+            os.environ.setdefault(key, value)
+
+
+def _find_roster():
+    for name in ("accounts.yaml", "accounts.yml", "accounts.json"):
+        path = os.path.join(ROOT, name)
+        if os.path.exists(path):
+            return path
+    raise ConfigError("No accounts.yaml / accounts.json found at project root")
+
+
+def load_roster():
+    path = _find_roster()
+    with open(path) as f:
+        if path.endswith(".json"):
+            import json
+            raw = json.load(f)
+        else:
+            import yaml
+            raw = yaml.safe_load(f)
+
+    defaults = raw.get("defaults") or {}
+    accounts = raw.get("accounts") or []
+    if not accounts:
+        raise ConfigError(f"{path} defines no accounts")
+
+    seen = set()
+    out = []
+    for entry in accounts:
+        for field in ("key", "address", "route"):
+            if not entry.get(field):
+                raise ConfigError(f"account entry missing '{field}': {entry}")
+        key = entry["key"]
+        if key in seen:
+            raise ConfigError(f"duplicate account key: {key}")
+        seen.add(key)
+        if entry["route"] not in ("gmail", "imap"):
+            raise ConfigError(f"{key}: route must be 'gmail' or 'imap'")
+        leaked = SECRET_KEYS & {k.lower() for k in entry}
+        if leaked:
+            raise ConfigError(
+                f"{key}: {sorted(leaked)} must not appear in the roster file. "
+                "Credentials belong in .env only."
+            )
+        acct = dict(entry)
+        acct["sent_limit"] = entry.get("sent_limit", defaults.get("sent_limit", 2000))
+        acct["inbox_days"] = entry.get("inbox_days", defaults.get("inbox_days", 14))
+        out.append(acct)
+    return out
+
+
+def env_prefix(key):
+    return "MAILROOM_IMAP_" + key.upper().replace("-", "_")
+
+
+def imap_credentials(acct):
+    """Resolve IMAP connection settings, env winning over the roster file."""
+    prefix = env_prefix(acct["key"])
+    host = os.environ.get(f"{prefix}_HOST") or acct.get("host")
+    port = os.environ.get(f"{prefix}_PORT") or acct.get("port") or 993
+    user = os.environ.get(f"{prefix}_USER")
+    password = os.environ.get(f"{prefix}_PASSWORD")
+
+    missing = []
+    if not host:
+        missing.append(f"{prefix}_HOST (or host: in accounts.yaml)")
+    if not user:
+        missing.append(f"{prefix}_USER")
+    if not password:
+        missing.append(f"{prefix}_PASSWORD")
+    if missing:
+        raise ConfigError(
+            f"{acct['key']}: missing credentials — set " + ", ".join(missing)
+        )
+    return {"host": host, "port": int(port), "user": user, "password": password}
+
+
+def token_path(key):
+    return os.path.join(ROOT, f"token_{key}.json")
+
+
+def migrate_legacy_token(accounts):
+    """Move a pre-existing single token.json onto the account that owns it.
+
+    The old script only ever authenticated the personal account, so that is
+    where it lands — but only if that slot is still empty.
+    """
+    legacy = os.path.join(ROOT, "token.json")
+    if not os.path.exists(legacy):
+        return None
+    target_key = next(
+        (a["key"] for a in accounts if a["route"] == "gmail"), None
+    )
+    if not target_key:
+        return None
+    target = token_path(target_key)
+    if os.path.exists(target):
+        return None
+    os.rename(legacy, target)
+    os.chmod(target, 0o600)
+    print(f"Migrated token.json -> {os.path.basename(target)} (no re-auth needed)",
+          file=sys.stderr)
+    return target

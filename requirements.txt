@@ -1,0 +1,7 @@
+# Python 3.11 recommended (3.9 cannot build a current `cryptography` here).
+# cryptography is pinned because 43+ has no prebuilt wheel for this
+# x86_64 macOS and building it needs Rust + OpenSSL headers.
+cryptography<43
+google-api-python-client
+google-auth-oauthlib
+PyYAML

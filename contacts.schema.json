@@ -1,0 +1,92 @@
+{
+  "$comment": "Sketch only — contacts.json is NOT populated yet. It gets written after review_queue.md has been worked through, from confirmed matches only. This file contains no personal data and is safe to commit.",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Mailroom contact store",
+  "type": "object",
+  "required": ["version", "contacts"],
+  "properties": {
+    "version": {"const": 1},
+    "built_at": {"type": "string", "format": "date-time"},
+    "contacts": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/contact"}
+    }
+  },
+  "$defs": {
+    "contact": {
+      "type": "object",
+      "required": ["id", "email", "confirmed"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "$comment": "Stable local id. Not the email — an address can change."
+        },
+        "email": {
+          "type": ["string", "null"],
+          "$comment": "Primary address. Null is allowed: a contact may be real and known but unresolved."
+        },
+        "alternate_emails": {"type": "array", "items": {"type": "string"}},
+        "display_name": {"type": ["string", "null"]},
+        "company": {
+          "type": ["string", "null"],
+          "$comment": "Flat by design — a plain string, not a linked organisation entity."
+        },
+        "kind": {
+          "enum": ["person", "organisation"],
+          "$comment": "Which matching path applied. Venues and companies are organisations."
+        },
+        "discipline": {"enum": ["music", "pr", "pr_co", "web3", null]},
+        "phone": {"type": "array", "items": {"type": "string"}},
+        "links": {"type": "array", "items": {"type": "string"}},
+
+        "confirmed": {
+          "type": "boolean",
+          "$comment": "True only after a human accepted the match. Never set by the matcher."
+        },
+        "confirmed_at": {"type": ["string", "null"], "format": "date-time"},
+        "match_confidence": {"enum": ["high", "medium", "low", "none"]},
+        "match_evidence": {
+          "type": "array",
+          "items": {"type": "string"},
+          "$comment": "Plain-language reasons the address was accepted, carried over from crm_matches.json."
+        },
+
+        "notes": {
+          "type": "string",
+          "$comment": "Verbatim CRM status_text, prefixed per source tab. Never rewritten."
+        },
+        "stage": {
+          "type": ["string", "null"],
+          "$comment": "Preserved attribute from the sheet. Nothing branches on it. No pipeline logic."
+        },
+        "source": {
+          "type": "object",
+          "$comment": "Full provenance back to the spreadsheet rows.",
+          "properties": {
+            "import": {"const": "gvk-crm-sheet-2026-08"},
+            "rows": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "source_tab": {"type": "string"},
+                  "source_row": {"type": "integer"}
+                }
+              }
+            }
+          }
+        },
+
+        "first_seen_iso": {"type": ["string", "null"]},
+        "last_seen_iso": {"type": ["string", "null"]},
+        "message_count": {"type": "integer"},
+
+        "same_company_others": {
+          "type": "array",
+          "items": {"type": "string"},
+          "$comment": "Ids of other contacts sharing this company. Present because the merge found several distinct people at one venue (Serenade, SOUND.XYZ, GUTS, Casa Reia). Keeps the flat model honest without introducing an organisation entity."
+        }
+      }
+    }
+  }
+}
