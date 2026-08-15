@@ -20,24 +20,24 @@ import os
 import re
 
 BUCKETS = [
-    {"id": "needsyou", "name": "Needs you", "color": "#a8452a",
+    {"id": "needsyou", "name": "Needs you", "color": "#00e599",
      "note": "Live threads with a person waiting on you. "
              "<span class=\"lock\">Never auto-drafted.</span>"},
-    {"id": "money", "name": "Money &amp; admin", "color": "#8a6410",
+    {"id": "money", "name": "Money &amp; admin", "color": "#f5c563",
      "note": "Payments, invoices, tax and social security. "
              "Deadlines hide in here."},
-    {"id": "security", "name": "Security &amp; account alerts", "color": "#5b4a86",
+    {"id": "security", "name": "Security &amp; account alerts", "color": "#a78bfa",
      "note": "Logins, 2FA changes, account warnings. "
              "Mostly noise, occasionally not."},
-    {"id": "events", "name": "Events &amp; invitations", "color": "#2f5d78",
+    {"id": "events", "name": "Events &amp; invitations", "color": "#6366f1",
      "note": "Things with a date attached. These expire."},
-    {"id": "music", "name": "Music industry", "color": "#1f6b6d",
+    {"id": "music", "name": "Music industry", "color": "#22d3ee",
      "note": "Labels, releases, promos, venues. Reading, not replying."},
-    {"id": "product", "name": "Product &amp; service mail", "color": "#6b5344",
+    {"id": "product", "name": "Product &amp; service mail", "color": "#94a3b8",
      "note": "Tools you use, and tools that want you to."},
-    {"id": "reading", "name": "Newsletters &amp; reading", "color": "#3f6f4f",
+    {"id": "reading", "name": "Newsletters &amp; reading", "color": "#86efac",
      "note": "Subscribed reading. Batch it or skip it."},
-    {"id": "unsorted", "name": "Not classified", "color": "#777",
+    {"id": "unsorted", "name": "Not classified", "color": "#6b7280",
      "note": "No rule matched. Listed so the gap is visible "
              "rather than hidden in a wrong pile."},
 ]
