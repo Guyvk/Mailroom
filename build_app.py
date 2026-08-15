@@ -145,6 +145,13 @@ def build():
             "crm": crm_for(address),
         })
 
+    # Two different denominators, kept apart deliberately. Coverage is a
+    # property of senders — one newsletter sending 14 times is one contact
+    # to resolve, not 14. Reach is a property of rows: how much of what you
+    # actually see carries context. Reporting one as the other overstates
+    # or understates depending on which way the volume happens to skew.
+    senders = {r["email"] for r in rows if r["email"]}
+    matched_senders = {r["email"] for r in rows if r["crm"] and r["email"]}
     stats = {
         "total": len(rows),
         "unread": sum(1 for r in rows if r["unread"]),
@@ -153,7 +160,9 @@ def build():
         "fetched_at": archive.get("fetched_at"),
         "redaction": summarise(tallies),
         "redacted_messages": sum(1 for t in tallies if t),
-        "crm_hits": sum(1 for r in rows if r["crm"]),
+        "distinct_senders": len(senders),
+        "crm_senders": len(matched_senders),
+        "crm_rows": sum(1 for r in rows if r["crm"]),
     }
 
     page = render_page(rows, stats)
@@ -181,7 +190,9 @@ def report(rows, stats):
     for bucket in BUCKETS:
         print(f"  {counts[bucket['id']]:4}  {bucket['id']}")
     print()
-    print(f"  CRM matches shown     {stats['crm_hits']}")
+    print(f"  CRM senders matched   {stats['crm_senders']} of "
+          f"{stats['distinct_senders']} distinct")
+    print(f"  rows carrying context {stats['crm_rows']} of {stats['total']}")
     print(f"  messages redacted     {stats['redacted_messages']}")
     print(f"  redactions by kind    {stats['redaction'] or 'none'}")
 
@@ -265,8 +276,11 @@ pre.txt{white-space:pre-wrap;word-wrap:break-word;font:14px/1.6 inherit;
 .crm{background:#f4f7f4;border:1px solid #d9e4da;border-radius:9px;
   padding:11px 13px;margin:14px 0;font-size:14px}
 .crm b{color:#2f5d43}
-.flag{display:inline-block;font-size:11px;padding:2px 8px;border-radius:999px;
-  background:#fdf1dc;color:#8a5a10;margin-left:6px}
+.crm-sub{color:#5d6b60}
+.crm-span{color:#6b7a6e;font-size:13px;margin-top:2px;
+  font-variant-numeric:tabular-nums}
+.crm-note{color:#3f4b43;margin-top:6px;padding-top:6px;
+  border-top:1px dotted #d9e4da}
 .redbox{background:#fbeae6;border:1px solid #f0cfc6;border-radius:9px;
   padding:10px 13px;margin:14px 0;font-size:13px;color:#7d3320}
 .caveat{display:block;margin:5px 0;color:#8d5a48}
@@ -307,21 +321,34 @@ function withMarks(t){
     (m,k)=>`<mark>[redacted: ${k}]</mark>`);
 }
 
+/* An at-a-glance overview, not a sentence. Identity on one line, the
+   contact window on the next, the CRM's own note last and verbatim.
+
+   No confidence hedging by explicit instruction: the reader knows these
+   people and does not need the tool qualifying every line. `confirmed`,
+   `provenance`, `match_confidence` and `competing_contacts` all remain in
+   the data and in the coverage counts — they are simply not expressed
+   here. A row with no match renders nothing at all, not an empty box. */
 function crmBlock(c){
   if(!c) return '';
-  const who=[c.name, [c.role,c.company].filter(Boolean).join(', ')]
-    .filter(Boolean).join(' — ');
-  const seen=(c.first_seen||c.last_seen)
-    ? `known since ${(c.first_seen||'?').slice(0,10)}, last contact ${(c.last_seen||'?').slice(0,10)}`
-    : '';
-  /* Never drop these: nothing in the store is human-confirmed, so an
-     unbadged record would read as fact. */
-  const bits=[c.confirmed?'confirmed':'unconfirmed'];
-  if(c.provenance==='candidate') bits.push('candidate guess');
-  if(c.match_confidence) bits.push(c.match_confidence+' confidence');
-  if(c.competing_contacts>1) bits.push(c.competing_contacts+' contacts claim this address');
-  return `<div class="crm"><b>From your CRM:</b> ${esc([who,c.note,seen].filter(Boolean).join('. '))}
-    <span class="flag">${esc(bits.join(' · '))}</span></div>`;
+  const day=v=>String(v||'').slice(0,10);
+  /* Organisations carry no display_name, so the bold slot falls back to
+     the company. Without this, a null name promoted the discipline into
+     it and rendered "music" as though that were who wrote to you. */
+  const head=c.name || c.company || c.role;
+  const rest=[c.role, c.company].filter(v=>v && v!==head);
+  const span=(c.first_seen||c.last_seen)
+    ? `${day(c.first_seen)||'?'} &rarr; ${day(c.last_seen)||'?'}` : '';
+  const lines=[];
+  if(head) lines.push(
+    `<div class="crm-id"><b>${esc(head)}</b>`
+    + (rest.length ? ' <span class="crm-sub">'
+        + esc(rest.join(' · ')) + '</span>' : '')
+    + '</div>');
+  if(span) lines.push(`<div class="crm-span">${span}</div>`);
+  if(c.note) lines.push(`<div class="crm-note">${esc(c.note)}</div>`);
+  if(!lines.length) return '';
+  return `<div class="crm">${lines.join('')}</div>`;
 }
 
 /* The wording here is load-bearing. An earlier version read "Redacted
@@ -417,8 +444,9 @@ function render(){
     .sort((a,b)=>b[1]-a[1]).map(([k,n])=>`${n} ${k}`).join(', ');
   document.getElementById('foot').innerHTML =
     `Generated by <code>build_app.py</code> from <code>data/messages.json</code> and
-     <code>contacts.json</code>. ${s.crm_hits} of ${s.total} senders matched a CRM
-     record. Message text passes through <code>mailroom/redact.py</code> before it
+     <code>contacts.json</code>. ${s.crm_senders} of ${s.distinct_senders} distinct
+     senders matched a CRM record, covering ${s.crm_rows} of ${s.total} rows.
+     Message text passes through <code>mailroom/redact.py</code> before it
      reaches this file; <code>body_raw</code> and <code>body_html</code> are never
      written here at all.
      <br><br>
