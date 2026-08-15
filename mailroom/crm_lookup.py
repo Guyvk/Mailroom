@@ -9,18 +9,27 @@ view over what the pipeline already produced.
 
 What is indexable
 -----------------
-Only addresses the matcher actually resolved: contact["email"] and any
-contact["alternate_emails"]. As of the 2026-08 import that is 39 of 175
-contacts.
+Every address the pipeline knows, in two tiers:
 
-contact["unconfirmed_candidates"] is deliberately NOT indexed. Those are
-competing guesses the matcher could not decide between (197 addresses across
-55 contacts), and contacts.schema.json is explicit that "confirmed" is set
-only after a human accepts a match. Surfacing a candidate in a UI would
-assert a match nobody accepted.
+  resolved   contact["email"] + contact["alternate_emails"] — what the
+             matcher settled on. 39 addresses.
+  candidate  contact["unconfirmed_candidates"] — guesses the matcher could
+             not decide between. 176 further addresses across 55 contacts.
 
-Because nothing has been confirmed yet, every record returned carries
-confirmed=False. Callers must render that, not hide it.
+That is 210 addresses covering 94 contacts. The remaining 94 contacts carry
+no address of any kind and are unreachable by email lookup at all; they need
+name-based review in review_queue.md. indexed_count() and unreachable_count()
+report both halves so the gap stays visible.
+
+Provenance, and why it must be rendered
+---------------------------------------
+contacts.schema.json is explicit that "confirmed" is set only after a human
+accepts a match, and nothing has been accepted yet — so every record returned
+carries confirmed=False. Candidate-tier records additionally carry
+provenance="candidate" at medium or low confidence, and competing_contacts>1
+where several contacts claim the same address (20 addresses do).
+
+A caller that drops these fields will present a guess as fact. Render them.
 """
 
 import json
@@ -111,19 +120,30 @@ def _note(contact, status_by_row):
     return None
 
 
-def _record(contact, status_by_row):
+def _record(contact, status_by_row, address, provenance, confidence,
+            candidate=None):
+    """One answer. `address` is the key that found it, not the contact's
+    primary — for a candidate hit those differ, and the caller needs the one
+    it asked about."""
     return {
         "name": contact.get("display_name") or None,
         "role": _role(contact),
         "company": contact.get("company") or None,
-        "first_seen": contact.get("first_seen_iso"),
-        "last_seen": contact.get("last_seen_iso"),
+        "first_seen": (candidate or {}).get("first_seen")
+        or contact.get("first_seen_iso"),
+        "last_seen": (candidate or {}).get("last_seen")
+        or contact.get("last_seen_iso"),
         "note": _note(contact, status_by_row),
         # Provenance. Never drop these — see module docstring.
-        "email": contact.get("email"),
+        "email": address,
         "confirmed": bool(contact.get("confirmed")),
-        "match_confidence": contact.get("match_confidence") or "none",
+        "match_confidence": confidence or "none",
+        "provenance": provenance,
+        "competing_contacts": 1,
     }
+
+
+_RANK = {"high": 3, "medium": 2, "low": 1, "none": 0}
 
 
 def _build():
@@ -131,17 +151,41 @@ def _build():
     matches = _read(MATCHES_FILE)
     status_by_row = _status_by_row(matches)
 
-    index = {}
+    # Pass 1: gather every claim on every address, without deciding anything.
+    # A claim is (tier, confidence, contact_id, contact, candidate).
+    claims = {}
+    unreachable = 0
     for contact in contacts.get("contacts", []):
-        record = _record(contact, status_by_row)
         addresses = [contact.get("email")] + list(contact.get("alternate_emails") or [])
+        candidates = contact.get("unconfirmed_candidates") or []
+        if not any(addresses) and not candidates:
+            unreachable += 1
         for address in addresses:
             key = normalise(address)
-            # First writer wins: contacts.json has no duplicate resolved
-            # addresses today, and silently overwriting would hide it if that
-            # ever changes.
-            if key and key not in index:
-                index[key] = record
+            if key:
+                claims.setdefault(key, []).append(
+                    (2, contact.get("match_confidence"), contact, None))
+        for candidate in candidates:
+            key = normalise(candidate.get("email"))
+            if key:
+                claims.setdefault(key, []).append(
+                    (1, candidate.get("confidence"), contact, candidate))
+
+    # Pass 2: strongest claim wins — resolved tier first, then confidence,
+    # then contact id so the result is stable across runs. Every losing claim
+    # is still counted, so an ambiguous address announces itself.
+    index = {}
+    for key, entries in claims.items():
+        tier, confidence, contact, candidate = max(
+            entries,
+            key=lambda e: (e[0], _RANK.get(e[1], 0), str(e[2].get("id") or "")))
+        record = _record(contact, status_by_row, key,
+                         "resolved" if tier == 2 else "candidate",
+                         confidence, candidate)
+        record["competing_contacts"] = len({id(e[2]) for e in entries})
+        index[key] = record
+
+    _cache["unreachable"] = unreachable
     return index
 
 
@@ -169,6 +213,12 @@ def lookup(email):
 def indexed_count():
     """How many addresses are answerable. Carries no contact data."""
     return len(_index())
+
+
+def unreachable_count():
+    """Contacts with no address of any kind — invisible to email lookup."""
+    _index()
+    return _cache.get("unreachable", 0)
 
 
 if __name__ == "__main__":
