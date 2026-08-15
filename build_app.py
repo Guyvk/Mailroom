@@ -206,6 +206,76 @@ def report(rows, stats):
             last = max(i["date"] for i in items)
             print(f"    {len(items):2} messages, last {last}  {name}")
 
+    coverage_report(rows)
+
+
+def coverage_report(rows, top=20):
+    """CRM coverage, in counts and domains only.
+
+    Deliberately carries no addresses, subjects or bodies: this output is
+    meant to be readable in a terminal, pasteable into a note, and safe in
+    both places. A domain is the coarsest thing that still says something
+    useful about who is not covered.
+
+    Coverage is reported per distinct sender, not per row. One newsletter
+    that arrives fourteen times is one contact to resolve, not fourteen.
+    Row reach is reported separately because it answers a different
+    question: how much of what you actually look at carries context.
+    """
+    by_sender = defaultdict(list)
+    for row in rows:
+        if row["email"]:
+            by_sender[row["email"]].append(row)
+
+    matched = {a: rs for a, rs in by_sender.items() if rs[0]["crm"]}
+    unmatched = {a: rs for a, rs in by_sender.items() if not rs[0]["crm"]}
+
+    confirmed = sum(1 for rs in matched.values() if rs[0]["crm"].get("confirmed"))
+    resolved_tier = sum(1 for rs in matched.values()
+                        if rs[0]["crm"].get("provenance") == "resolved")
+
+    # What the no-reply guard in crm_for() threw away: senders that DO have
+    # a CRM record but were suppressed as person-matches on a robot address.
+    suppressed = []
+    for address, rs in unmatched.items():
+        try:
+            raw = crm_lookup.lookup(address)
+        except crm_lookup.CrmDataUnavailable:
+            raw = None
+        if raw:
+            suppressed.append((address, len(rs), raw.get("kind")))
+
+    print("\n  ── CRM coverage " + "─" * 46)
+    print(f"  distinct senders resolved   {len(matched)} of {len(by_sender)}"
+          f"  ({100*len(matched)/max(1,len(by_sender)):.0f}%)")
+    print(f"    of which confirmed        {confirmed}")
+    print(f"    of which unconfirmed      {len(matched) - confirmed}")
+    print(f"    resolved tier / candidate {resolved_tier} / "
+          f"{len(matched) - resolved_tier}")
+    print(f"  rows carrying context       {sum(len(rs) for rs in matched.values())}"
+          f" of {len(rows)}")
+    print(f"  suppressed by no-reply guard {len(suppressed)}"
+          f"  (had a record, dropped as a person on a robot address)")
+    for _, count, kind in sorted(suppressed, key=lambda s: -s[1]):
+        print(f"    {count:3} msgs   kind={kind}")
+
+    print(f"\n  top {top} unmatched senders by volume (domain only):")
+    ranked = sorted(unmatched.items(), key=lambda kv: -len(kv[1]))[:top]
+    # One domain can appear twice: these are senders, and a company often
+    # sends from several addresses. Marked so the repeat reads as data
+    # rather than as a duplicated line.
+    seen = Counter(a.split("@")[-1] for a, _ in ranked)
+    shown = Counter()
+    for address, items in ranked:
+        domain = address.split("@")[-1]
+        shown[domain] += 1
+        mark = (f"   (sender {shown[domain]} of {seen[domain]})"
+                if seen[domain] > 1 else "")
+        print(f"    {len(items):3}  {domain}{mark}")
+    tail = len(unmatched) - len(ranked)
+    if tail > 0:
+        print(f"    …and {tail} further unmatched senders")
+
 
 TEMPLATE = r"""<!doctype html>
 <html lang="en">
