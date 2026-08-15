@@ -24,5 +24,6 @@ crm_matches.json
 review_queue.md
 contacts.json
 crm_review.csv
-mailroom.html
+# Generated HTML holds real mail — never commit any of it
+*.html
 threads.json
