@@ -38,6 +38,7 @@ from mailroom.redact import redact_record, summarise
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 MESSAGES_FILE = os.path.join(ROOT, "data", "messages.json")
+CONTACTS_FILE = os.path.join(ROOT, "contacts.json")
 OUT_FILE = os.path.join(ROOT, "mailroom.html")
 
 # Only these reach the page. body_raw and body_html are excluded by
@@ -105,6 +106,67 @@ def initials(name, address):
     return "".join(p[0] for p in parts[:2]).upper() or "?"
 
 
+EDITABLE_FIELDS = ("display_name", "email", "company", "discipline", "kind",
+                   "stage", "notes", "phone", "links", "confirmed")
+
+
+def load_contacts():
+    """The contact store, for the CRM tab. Returns (contacts, meta).
+
+    Everything is carried through, including unconfirmed_candidates: the
+    candidate list is what makes the panel useful, since accepting one is
+    the review action that has been outstanding since the matcher ran.
+
+    Absent store is not fatal. The digest is the primary view and must
+    still build without a CRM.
+    """
+    if not os.path.exists(CONTACTS_FILE):
+        return [], {"present": False, "total": 0}
+
+    with open(CONTACTS_FILE) as handle:
+        store = json.load(handle)
+
+    contacts = []
+    for contact in store.get("contacts", []):
+        contacts.append({
+            "id": contact.get("id"),
+            "display_name": contact.get("display_name"),
+            "email": contact.get("email"),
+            "alternate_emails": contact.get("alternate_emails") or [],
+            "company": contact.get("company"),
+            "kind": contact.get("kind"),
+            "discipline": contact.get("discipline"),
+            "stage": contact.get("stage"),
+            "notes": contact.get("notes") or "",
+            "phone": contact.get("phone") or [],
+            "links": contact.get("links") or [],
+            "confirmed": bool(contact.get("confirmed")),
+            "match_confidence": contact.get("match_confidence"),
+            "match_evidence": contact.get("match_evidence") or [],
+            "candidates": contact.get("unconfirmed_candidates") or [],
+            "first_seen": contact.get("first_seen_iso"),
+            "last_seen": contact.get("last_seen_iso"),
+            "message_count": contact.get("message_count") or 0,
+            "same_company_others": contact.get("same_company_others") or [],
+            "source_rows": (contact.get("source") or {}).get("rows") or [],
+        })
+
+    contacts.sort(key=lambda c: (
+        not c["email"],                       # addressed contacts first
+        (c["display_name"] or c["company"] or "~").lower()))
+
+    meta = {
+        "present": True,
+        "total": len(contacts),
+        "with_email": sum(1 for c in contacts if c["email"]),
+        "confirmed": sum(1 for c in contacts if c["confirmed"]),
+        "with_candidates": sum(1 for c in contacts if c["candidates"]),
+        "import": store.get("import"),
+        "built_at": store.get("built_at"),
+    }
+    return contacts, meta
+
+
 def build():
     if not os.path.exists(MESSAGES_FILE):
         sys.exit(f"missing {MESSAGES_FILE} — run fetch_mail.py first")
@@ -165,7 +227,16 @@ def build():
         "crm_rows": sum(1 for r in rows if r["crm"]),
     }
 
-    page = render_page(rows, stats)
+    contacts, contact_meta = load_contacts()
+    stats["contacts"] = contact_meta
+    stats["editable_fields"] = list(EDITABLE_FIELDS)
+    stats["files"] = {
+        "messages": os.path.relpath(MESSAGES_FILE, ROOT),
+        "contacts": os.path.relpath(CONTACTS_FILE, ROOT),
+        "output": os.path.relpath(OUT_FILE, ROOT),
+    }
+
+    page = render_page(rows, stats, contacts)
     with open(OUT_FILE, "w") as handle:
         handle.write(page)
     os.chmod(OUT_FILE, 0o600)
@@ -173,8 +244,9 @@ def build():
     report(rows, stats)
 
 
-def render_page(rows, stats):
-    payload = json.dumps({"rows": rows, "buckets": BUCKETS, "stats": stats},
+def render_page(rows, stats, contacts):
+    payload = json.dumps({"rows": rows, "buckets": BUCKETS, "stats": stats,
+                          "contacts": contacts},
                          ensure_ascii=False)
     # </script> inside message text would close the tag early.
     payload = payload.replace("</", "<\\/")
@@ -321,7 +393,8 @@ main{max-width:1000px;margin:0 auto;padding:34px 28px 90px}
 .msg{background:var(--card);border:1px solid var(--line);border-radius:11px;
   margin-bottom:9px;overflow:hidden}
 .msg.hot{border-color:var(--accent);border-width:1.5px}
-.row{display:flex;gap:14px;align-items:flex-start;padding:15px 17px;cursor:pointer}
+.row{display:flex;gap:14px;align-items:flex-start;
+  padding:var(--row-pad,15px) 17px;cursor:pointer}
 .row:hover{background:#fdfcfa}
 .av{width:38px;height:38px;border-radius:50%;flex:none;display:grid;
   place-items:center;color:#fff;font-size:13px;font-weight:600;background:#8a8178}
@@ -360,22 +433,161 @@ mark{background:#fbeae6;color:#9a3a22;padding:0 3px;border-radius:3px;
 footer{max-width:1000px;margin:0 auto;padding:0 28px 70px;color:var(--muted);
   font-size:13px;border-top:1px solid var(--line);padding-top:20px}
 footer code{background:#f0ece4;padding:1px 5px;border-radius:4px}
+
+/* ---- tabs ---- */
+.tabs{display:flex;gap:4px}
+.tab{border:1px solid transparent;background:none;border-radius:999px;
+  padding:6px 14px;font:inherit;font-size:14px;color:var(--muted);cursor:pointer}
+.tab:hover{color:var(--ink)}
+.tab.on{background:var(--card);border-color:var(--line);color:var(--ink);
+  font-weight:600}
+.view{display:none}
+.view.on{display:block}
+
+/* ---- crm list ---- */
+.toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:0 0 16px}
+.toolbar input[type=search]{flex:1;min-width:220px;padding:9px 13px;
+  border:1px solid var(--line);border-radius:9px;font:inherit;background:var(--card)}
+.toolbar select{padding:9px 11px;border:1px solid var(--line);border-radius:9px;
+  font:inherit;background:var(--card);color:var(--ink)}
+.count{color:var(--muted);font-size:13px}
+.clist{border:1px solid var(--line);border-radius:11px;overflow:hidden;
+  background:var(--card)}
+.crow{display:flex;gap:13px;align-items:center;padding:11px 15px;cursor:pointer;
+  border-bottom:1px solid var(--line)}
+.crow:last-child{border-bottom:none}
+.crow:hover{background:#fdfcfa}
+.crow.sel{background:#f2f6f2}
+.crow .nm{font-weight:600;min-width:0;flex:1;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.crow .co{color:var(--muted);font-size:13px;min-width:0;flex:1;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.crow .ad{color:var(--muted);font-size:12px;font-family:ui-monospace,Menlo,monospace;
+  flex:1.2;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.crow .ad.none{color:#b3a99c;font-style:italic;font-family:inherit}
+.edited{font-size:10px;background:#e7eff5;color:#35576e;border-radius:999px;
+  padding:2px 7px;flex:none}
+
+/* ---- drawer ---- */
+.scrim{position:fixed;inset:0;background:rgba(28,26,23,.28);display:none;z-index:20}
+.scrim.on{display:block}
+.drawer{position:fixed;top:0;right:0;bottom:0;width:min(470px,92vw);
+  background:var(--card);border-left:1px solid var(--line);z-index:21;
+  transform:translateX(100%);transition:transform .18s ease;
+  display:flex;flex-direction:column}
+.drawer.on{transform:none}
+.dhead{padding:18px 22px;border-bottom:1px solid var(--line);
+  display:flex;align-items:flex-start;gap:12px}
+.dhead h3{margin:0;font:600 18px/1.3 Georgia,serif;flex:1}
+.dbody{overflow-y:auto;padding:18px 22px 30px;flex:1}
+.x{border:none;background:none;font-size:22px;line-height:1;color:var(--muted);
+  cursor:pointer;padding:0 4px}
+.f{margin-bottom:14px}
+.f label{display:block;font-size:11px;letter-spacing:.06em;text-transform:uppercase;
+  color:var(--muted);margin-bottom:4px}
+.f input,.f textarea,.f select{width:100%;padding:8px 11px;border:1px solid var(--line);
+  border-radius:8px;font:inherit;font-size:14px;background:var(--bg);color:var(--ink)}
+.f textarea{min-height:76px;resize:vertical}
+.f .hint{font-size:12px;color:var(--muted);margin-top:3px}
+.f.changed input,.f.changed textarea,.f.changed select{border-color:#7fa2bd;
+  background:#f7fbfd}
+.ro{border-top:1px solid var(--line);margin-top:20px;padding-top:16px;
+  font-size:13px;color:var(--muted)}
+.ro dl{display:grid;grid-template-columns:auto 1fr;gap:5px 14px;margin:0}
+.ro dt{color:#8b8279}
+.ro dd{margin:0;color:var(--ink)}
+.cand{border:1px solid var(--line);border-radius:8px;padding:9px 11px;
+  margin-bottom:7px;font-size:13px;background:var(--bg)}
+.cand .ce{font-family:ui-monospace,Menlo,monospace;font-size:12px}
+.cand button{margin-top:6px;font:inherit;font-size:12px;padding:4px 10px;
+  border:1px solid var(--line);border-radius:7px;background:var(--card);
+  cursor:pointer;color:var(--ink)}
+.cand button:hover{border-color:#9db8a5}
+.dfoot{border-top:1px solid var(--line);padding:14px 22px;display:flex;gap:9px;
+  align-items:center;background:var(--card)}
+.btn{font:inherit;font-size:14px;padding:8px 15px;border-radius:9px;
+  border:1px solid var(--line);background:var(--card);cursor:pointer;color:var(--ink)}
+.btn.primary{background:#2f5d43;border-color:#2f5d43;color:#fff}
+.btn:disabled{opacity:.45;cursor:default}
+.dstate{color:var(--muted);font-size:12px;margin-left:auto}
+
+/* ---- settings ---- */
+.card{background:var(--card);border:1px solid var(--line);border-radius:11px;
+  padding:18px 20px;margin-bottom:14px}
+.card h3{margin:0 0 4px;font:600 16px/1.3 Georgia,serif}
+.card p{margin:0 0 12px;color:var(--muted);font-size:14px}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:6px 16px;font-size:14px}
+.kv dt{color:var(--muted)}
+.kv dd{margin:0;font-variant-numeric:tabular-nums}
+.opt{display:flex;gap:10px;align-items:flex-start;padding:8px 0;
+  border-top:1px solid var(--line)}
+.opt:first-of-type{border-top:none}
+.opt input{margin-top:3px}
+.opt .t{font-size:14px}
+.opt .d{font-size:13px;color:var(--muted)}
+code.path{background:#f0ece4;padding:1px 5px;border-radius:4px;
+  font-size:13px}
 </style>
 </head>
 <body>
 <header>
   <h1>The <span>Mailroom</span></h1>
+  <nav class="tabs" id="tabs"></nav>
   <span class="chip live" id="srcChip">real mail</span>
   <span class="chip" id="redChip"></span>
   <span class="spacer" id="stamp"></span>
 </header>
+
 <main>
-  <p class="lede" id="lede"></p>
-  <p class="sub" id="sub"></p>
-  <div class="pills" id="pills"></div>
-  <div id="list"></div>
+  <section class="view on" id="view-digest">
+    <p class="lede" id="lede"></p>
+    <p class="sub" id="sub"></p>
+    <div class="pills" id="pills"></div>
+    <div id="list"></div>
+  </section>
+
+  <section class="view" id="view-crm">
+    <p class="lede" id="crmLede"></p>
+    <p class="sub" id="crmSub"></p>
+    <div class="toolbar">
+      <input type="search" id="q" placeholder="Search name, company, address or note…"
+             oninput="renderCrm()">
+      <select id="filter" onchange="renderCrm()">
+        <option value="all">All contacts</option>
+        <option value="addressed">Has an address</option>
+        <option value="unaddressed">No address yet</option>
+        <option value="candidates">Has candidates to review</option>
+        <option value="confirmed">Confirmed</option>
+        <option value="edited">Edited locally</option>
+      </select>
+      <span class="count" id="crmCount"></span>
+    </div>
+    <div class="clist" id="clist"></div>
+  </section>
+
+  <section class="view" id="view-settings">
+    <p class="lede">Settings</p>
+    <p class="sub">Display preferences are stored in this browser. Everything
+       else on this page is fixed at build time by <code>build_app.py</code>.</p>
+    <div id="settings"></div>
+  </section>
 </main>
+
 <footer id="foot"></footer>
+
+<div class="scrim" id="scrim" onclick="closeContact()"></div>
+<aside class="drawer" id="drawer" aria-label="Contact detail">
+  <div class="dhead">
+    <h3 id="dTitle"></h3>
+    <button class="x" onclick="closeContact()" title="Close">&times;</button>
+  </div>
+  <div class="dbody" id="dBody"></div>
+  <div class="dfoot">
+    <button class="btn primary" id="dSave" onclick="saveContact()">Save</button>
+    <button class="btn" id="dRevert" onclick="revertContact()">Revert</button>
+    <span class="dstate" id="dState"></span>
+  </div>
+</aside>
 <script>
 const DATA = __DATA__;
 const off = new Set();
@@ -536,6 +748,372 @@ function render(){
 
 function flip(id){ off.has(id)?off.delete(id):off.add(id); render(); }
 function toggle(i){ document.getElementById('m'+i).classList.toggle('open'); }
+
+/* ==================================================================
+   LOCAL EDITS
+
+   Edits live in this browser's localStorage, keyed by contact id, and
+   never touch contacts.json. That is a deliberate limit, not an
+   oversight: the page must open from a file:// URL with no server, so it
+   has no write path, and a UI that silently diverged from its source
+   file would be worse than one that says where the edits are.
+
+   Only changed fields are stored, so a rebuild picks up new CRM data for
+   everything the reader has not overridden. Use "Export edits" and
+   apply_edits.py to fold them back into contacts.json.
+   ================================================================== */
+const EDIT_KEY='mailroom.edits.v1';
+const PREF_KEY='mailroom.prefs.v1';
+
+function loadJson(key,fallback){
+  try{ return JSON.parse(localStorage.getItem(key)) || fallback; }
+  catch(e){ return fallback; }
+}
+function saveJson(key,value){
+  try{ localStorage.setItem(key,JSON.stringify(value)); return true; }
+  catch(e){ return false; }   /* private mode, or quota */
+}
+
+let EDITS = loadJson(EDIT_KEY,{});
+let PREFS = Object.assign({density:'comfortable',showEvidence:true},
+                          loadJson(PREF_KEY,{}));
+
+/* A contact as the reader should see it: stored record, local edits on top. */
+function merged(c){ return Object.assign({}, c, EDITS[c.id]||{}); }
+function isEdited(c){ return !!(EDITS[c.id] && Object.keys(EDITS[c.id]).length); }
+
+const byId = {};
+DATA.contacts.forEach(c=>{ byId[c.id]=c; });
+
+/* ---- tabs ---- */
+const VIEWS=[['digest','Digest'],['crm','CRM'],['settings','Settings']];
+let view='digest';
+function renderTabs(){
+  document.getElementById('tabs').innerHTML = VIEWS.map(([id,label])=>{
+    const n = id==='crm' ? ` <b>${DATA.contacts.length}</b>` : '';
+    return `<button class="tab${view===id?' on':''}" onclick="show('${id}')">${label}${n}</button>`;
+  }).join('');
+}
+function show(id){
+  view=id;
+  VIEWS.forEach(([v])=>document.getElementById('view-'+v)
+    .classList.toggle('on', v===id));
+  renderTabs();
+  if(id==='crm') renderCrm();
+  if(id==='settings') renderSettings();
+  window.scrollTo(0,0);
+}
+
+/* ---- crm list ---- */
+function contactLabel(c){
+  return c.display_name || c.company || '(unnamed contact)';
+}
+function matchesQuery(c,q){
+  if(!q) return true;
+  const hay=[c.display_name,c.company,c.email,c.notes,c.discipline,c.stage]
+    .concat(c.alternate_emails||[])
+    .concat((c.candidates||[]).map(x=>x.email))
+    .filter(Boolean).join(' ').toLowerCase();
+  return hay.includes(q);
+}
+function passesFilter(c,f){
+  if(f==='addressed')   return !!c.email;
+  if(f==='unaddressed') return !c.email;
+  if(f==='candidates')  return (c.candidates||[]).length>0;
+  if(f==='confirmed')   return !!c.confirmed;
+  if(f==='edited')      return isEdited(c);
+  return true;
+}
+function renderCrm(){
+  const meta=DATA.stats.contacts||{};
+  document.getElementById('crmLede').innerHTML =
+    `<b>${meta.total||0} contacts.</b> ${meta.with_email||0} with an address.`;
+  document.getElementById('crmSub').textContent =
+    `${meta.with_candidates||0} still carry candidate addresses to accept or reject. `
+    + `Click any contact to open it. Edits are stored in this browser only.`;
+
+  const q=(document.getElementById('q').value||'').trim().toLowerCase();
+  const f=document.getElementById('filter').value;
+  const shown=DATA.contacts.map(merged)
+    .filter(c=>matchesQuery(c,q) && passesFilter(c,f));
+
+  document.getElementById('crmCount').textContent =
+    shown.length===DATA.contacts.length
+      ? `${shown.length} shown`
+      : `${shown.length} of ${DATA.contacts.length} shown`;
+
+  document.getElementById('clist').innerHTML = shown.length
+    ? shown.map(c=>`<div class="crow${current===c.id?' sel':''}"
+         onclick="openContact('${esc(c.id)}')">
+        <span class="nm">${esc(contactLabel(c))}</span>
+        <span class="co">${esc(c.company||'')}</span>
+        <span class="ad${c.email?'':' none'}">${esc(c.email||'no address')}</span>
+        ${isEdited(c)?'<span class="edited">edited</span>':''}
+      </div>`).join('')
+    : '<div style="padding:18px" class="empty">Nothing matches.</div>';
+}
+
+/* ---- drawer ---- */
+let current=null;
+let draft={};
+
+function field(key,label,value,hint,type){
+  const changed = draft[key]!==undefined;
+  const v = changed ? draft[key] : (value==null?'':value);
+  const common=`id="f_${key}" oninput="edit('${key}',this.value)"`;
+  const input = type==='textarea'
+    ? `<textarea ${common}>${esc(v)}</textarea>`
+    : `<input ${common} value="${esc(v)}">`;
+  return `<div class="f${changed?' changed':''}"><label for="f_${key}">${label}</label>
+    ${input}${hint?`<div class="hint">${hint}</div>`:''}</div>`;
+}
+
+function openContact(id){
+  current=id; draft={};
+  const base=byId[id];
+  if(!base) return;
+  Object.assign(draft, EDITS[id]||{});
+  drawContact();
+  document.getElementById('drawer').classList.add('on');
+  document.getElementById('scrim').classList.add('on');
+  renderCrm();
+}
+
+function drawContact(){
+  const base=byId[current];
+  const c=merged(base);
+  document.getElementById('dTitle').textContent=contactLabel(c);
+
+  const listField=(k,label,hint)=>field(k,label,
+    (Array.isArray(c[k])?c[k].join(', '):c[k]),hint);
+
+  let html='';
+  html+=field('display_name','Name',c.display_name);
+  html+=field('email','Primary address',c.email,
+    c.email?'':'Empty. Accept a candidate below, or type one.');
+  html+=field('company','Company',c.company);
+  html+=`<div class="f"><label for="f_discipline">Discipline</label>
+    <select id="f_discipline" onchange="edit('discipline',this.value)">
+      ${['','music','pr','pr_co','web3'].map(v=>
+        `<option value="${v}"${(c.discipline||'')===v?' selected':''}>${v||'—'}</option>`
+      ).join('')}
+    </select></div>`;
+  html+=`<div class="f"><label for="f_kind">Kind</label>
+    <select id="f_kind" onchange="edit('kind',this.value)">
+      ${['person','organisation','unknown'].map(v=>
+        `<option value="${v}"${(c.kind||'')===v?' selected':''}>${v}</option>`
+      ).join('')}
+    </select></div>`;
+  html+=field('stage','Stage',c.stage,'Free text from the sheet. Nothing branches on it.');
+  html+=listField('phone','Phone','Comma separated.');
+  html+=listField('links','Links','Comma separated.');
+  html+=field('notes','Notes',c.notes,null,'textarea');
+  html+=`<div class="f"><label>Confirmed</label>
+    <div class="opt"><input type="checkbox" id="f_confirmed"
+      ${c.confirmed?'checked':''} onchange="edit('confirmed',this.checked)">
+      <span class="t">A human has verified this contact
+      <span class="d">Set by you, never by the matcher.</span></span></div></div>`;
+
+  if((c.candidates||[]).length){
+    html+=`<div class="ro"><b>${c.candidates.length} candidate
+      ${c.candidates.length===1?'address':'addresses'}</b>
+      <p style="margin:4px 0 10px;font-size:13px">Accepting one sets the primary
+      address. Nothing is sent, and the archive is unchanged.</p>`;
+    c.candidates.forEach(k=>{
+      const span=(k.first_seen||k.last_seen)
+        ? `${(k.first_seen||'?').slice(0,10)} → ${(k.last_seen||'?').slice(0,10)}` : '';
+      html+=`<div class="cand">
+        <div class="ce">${esc(k.email)}</div>
+        <div style="color:#6b6560">${esc([k.confidence,
+          k.message_count?k.message_count+' msgs':'',span]
+          .filter(Boolean).join(' · '))}</div>
+        ${(k.evidence||[]).length?`<div style="color:#6b6560;margin-top:3px">${
+          esc(k.evidence.join(' / '))}</div>`:''}
+        <button onclick="acceptCandidate('${esc(k.email)}')">Use this address</button>
+      </div>`;
+    });
+    html+='</div>';
+  }
+
+  const seen=(c.first_seen||c.last_seen)
+    ? `${(c.first_seen||'?').slice(0,10)} → ${(c.last_seen||'?').slice(0,10)}` : '—';
+  html+=`<div class="ro"><b>From the import</b>
+    <dl style="margin-top:8px">
+      <dt>id</dt><dd>${esc(c.id)}</dd>
+      <dt>match</dt><dd>${esc(c.match_confidence||'none')}</dd>
+      <dt>seen</dt><dd>${seen}</dd>
+      <dt>messages</dt><dd>${c.message_count||0}</dd>
+      <dt>alt addresses</dt><dd>${esc((c.alternate_emails||[]).join(', ')||'—')}</dd>
+      <dt>sheet rows</dt><dd>${esc((c.source_rows||[])
+        .map(s=>`${s.source_tab}:${s.source_row}`).join(', ')||'—')}</dd>
+    </dl>`;
+  if(PREFS.showEvidence && (c.match_evidence||[]).length)
+    html+=`<div style="margin-top:9px">${esc(c.match_evidence.join(' / '))}</div>`;
+  if((c.same_company_others||[]).length)
+    html+=`<div style="margin-top:9px">Also at this company:
+      ${c.same_company_others.map(o=>byId[o]
+        ? `<a href="#" onclick="openContact('${esc(o)}');return false;">${
+            esc(contactLabel(merged(byId[o])))}</a>` : esc(o)).join(', ')}</div>`;
+  html+='</div>';
+
+  document.getElementById('dBody').innerHTML=html;
+  updateDrawerState();
+}
+
+function edit(key,value){
+  const base=byId[current];
+  let stored=value;
+  if(key==='phone'||key==='links')
+    stored=String(value).split(',').map(s=>s.trim()).filter(Boolean);
+  const original=base[key];
+  const same=Array.isArray(original)
+    ? JSON.stringify(original)===JSON.stringify(stored)
+    : (original||'')===(stored||'') || original===stored;
+  if(same) delete draft[key]; else draft[key]=stored;
+  const el=document.getElementById('f_'+key);
+  if(el&&el.closest('.f')) el.closest('.f').classList.toggle('changed',!same);
+  updateDrawerState();
+}
+
+function acceptCandidate(address){
+  draft.email=address;
+  drawContact();
+}
+
+function updateDrawerState(){
+  const n=Object.keys(draft).length;
+  document.getElementById('dSave').disabled = n===0;
+  document.getElementById('dState').textContent = n
+    ? `${n} unsaved ${n===1?'change':'changes'}`
+    : (isEdited(byId[current]) ? 'saved locally' : 'no local edits');
+}
+
+function saveContact(){
+  if(!Object.keys(draft).length) return;
+  EDITS[current]=Object.assign({}, EDITS[current]||{}, draft);
+  const ok=saveJson(EDIT_KEY,EDITS);
+  draft={};
+  drawContact();
+  renderCrm();
+  if(!ok) alert('Could not write to localStorage. '
+    + 'Edits are held in memory and will be lost on reload.');
+}
+
+function revertContact(){
+  draft={};
+  delete EDITS[current];
+  saveJson(EDIT_KEY,EDITS);
+  drawContact();
+  renderCrm();
+}
+
+function closeContact(){
+  current=null; draft={};
+  document.getElementById('drawer').classList.remove('on');
+  document.getElementById('scrim').classList.remove('on');
+  renderCrm();
+}
+document.addEventListener('keydown',e=>{ if(e.key==='Escape') closeContact(); });
+
+/* ---- export ---- */
+function exportEdits(){
+  const n=Object.keys(EDITS).length;
+  if(!n){ alert('No local edits to export.'); return; }
+  const blob=new Blob([JSON.stringify(
+    {version:1,exported_at:new Date().toISOString(),edits:EDITS},null,2)],
+    {type:'application/json'});
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download='mailroom-edits.json';
+  document.body.appendChild(a); a.click(); a.remove();
+}
+function clearEdits(){
+  if(!confirm('Discard all local edits? This cannot be undone.')) return;
+  EDITS={}; saveJson(EDIT_KEY,EDITS); renderCrm(); renderSettings();
+}
+function setPref(key,value){
+  PREFS[key]=value; saveJson(PREF_KEY,PREFS);
+  document.body.style.setProperty('--row-pad',
+    PREFS.density==='compact'?'8px':'15px');
+  renderSettings();
+}
+
+/* ---- settings ---- */
+function renderSettings(){
+  const s=DATA.stats, m=s.contacts||{}, f=s.files||{};
+  const edits=Object.keys(EDITS).length;
+  const accounts=(s.accounts||[]);
+  document.getElementById('settings').innerHTML = `
+    <div class="card">
+      <h3>Source data</h3>
+      <p>Fixed when the page was generated. Re-run
+         <code class="path">build_app.py</code> to refresh.</p>
+      <dl class="kv">
+        <dt>Fetched</dt><dd>${esc(String(s.fetched_at||'').slice(0,16).replace('T',' '))}</dd>
+        <dt>Fetch complete</dt><dd>${s.complete?'yes — all accounts succeeded':'NO — an account failed'}</dd>
+        <dt>Accounts</dt><dd>${accounts.length||'—'}</dd>
+        <dt>Messages</dt><dd>${s.total} inbox, ${s.unread} unread</dd>
+        <dt>Distinct senders</dt><dd>${s.distinct_senders}</dd>
+        <dt>Messages file</dt><dd><code class="path">${esc(f.messages||'')}</code></dd>
+        <dt>Contacts file</dt><dd><code class="path">${esc(f.contacts||'')}</code></dd>
+      </dl>
+    </div>
+
+    <div class="card">
+      <h3>Contact store</h3>
+      <p>Imported ${esc(m.import||'—')}.</p>
+      <dl class="kv">
+        <dt>Contacts</dt><dd>${m.total||0}</dd>
+        <dt>With an address</dt><dd>${m.with_email||0}</dd>
+        <dt>Confirmed</dt><dd>${m.confirmed||0}</dd>
+        <dt>With candidates</dt><dd>${m.with_candidates||0}</dd>
+        <dt>Senders matched</dt><dd>${s.crm_senders} of ${s.distinct_senders}
+          (${s.crm_rows} of ${s.total} rows)</dd>
+      </dl>
+    </div>
+
+    <div class="card">
+      <h3>Local edits</h3>
+      <p>Stored in this browser under <code class="path">${EDIT_KEY}</code>.
+         They do <b>not</b> modify <code class="path">${esc(f.contacts||'')}</code>.
+         Export them and run <code class="path">apply_edits.py</code> to fold them
+         back into the store.</p>
+      <dl class="kv"><dt>Contacts edited</dt><dd>${edits}</dd></dl>
+      <div style="margin-top:12px;display:flex;gap:9px">
+        <button class="btn primary" onclick="exportEdits()">Export edits</button>
+        <button class="btn" onclick="clearEdits()">Discard all</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Display</h3>
+      <div class="opt">
+        <input type="checkbox" id="p_ev" ${PREFS.showEvidence?'checked':''}
+          onchange="setPref('showEvidence',this.checked)">
+        <span class="t">Show match evidence in the contact panel
+          <span class="d">Why the matcher proposed an address.</span></span>
+      </div>
+      <div class="opt">
+        <input type="checkbox" id="p_dense" ${PREFS.density==='compact'?'checked':''}
+          onchange="setPref('density',this.checked?'compact':'comfortable')">
+        <span class="t">Compact rows
+          <span class="d">Tighter spacing in the message list.</span></span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>What this page cannot do</h3>
+      <p>There is no send path, no drafting and no write access to any mailbox.
+         Gmail is scoped <code class="path">gmail.readonly</code> and IMAP uses
+         EXAMINE with <code class="path">BODY.PEEK[]</code>. This file opens with
+         no server and makes no network requests of any kind. Nothing here has
+         ever been sent to an external service.</p>
+    </div>`;
+}
+
+renderTabs();
+document.body.style.setProperty('--row-pad',
+  PREFS.density==='compact'?'8px':'15px');
 render();
 </script>
 </body>

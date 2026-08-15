@@ -27,3 +27,5 @@ crm_review.csv
 # Generated HTML holds real mail — never commit any of it
 *.html
 threads.json
+contacts.json.*.bak
+mailroom-edits.json
