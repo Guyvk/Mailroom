@@ -206,56 +206,17 @@ class Handler(BaseHTTPRequestHandler):
                        origin)
             return
 
+        # One code path with the CLI, including redaction, the JSON prefill
+        # and the tolerant parse. Duplicating it here is how the two drift.
         try:
-            clean, tally, trimmed, total = summarise_chat.build_payload(chat)
-        except SystemExit as exc:
-            self._send(503, {"error": str(exc)}, origin)
+            profile = summarise_chat.summarise(chat)
+        except summarise_chat.SummariseError as exc:
+            message = str(exc)
+            code = 424 if "ANTHROPIC_API_KEY" in message or \
+                          "anthropic package" in message else 502
+            self._send(code, {"error": message}, origin)
             return
 
-        key = summarise_chat.api_key()
-        if not key:
-            self._send(424, {"error": "no ANTHROPIC_API_KEY in .env"}, origin)
-            return
-        try:
-            import anthropic
-        except ImportError:
-            self._send(424, {"error": "anthropic package not installed — "
-                                      "./venv/bin/pip install anthropic"},
-                       origin)
-            return
-
-        try:
-            client = anthropic.Anthropic(api_key=key)
-            response = client.messages.create(
-                model=summarise_chat.DEFAULT_MODEL,
-                max_tokens=1200,
-                messages=[{"role": "user",
-                           "content": summarise_chat.PROMPT + clean}])
-            reply = "".join(p.text for p in response.content
-                            if getattr(p, "type", "") == "text").strip()
-        except Exception as exc:                       # network, auth, quota
-            self._send(502, {"error": f"{type(exc).__name__}: {exc}"}, origin)
-            return
-
-        if reply.startswith("```"):
-            reply = reply.split("```")[1]
-            if reply.startswith("json"):
-                reply = reply[4:]
-        try:
-            profile = json.loads(reply)
-        except ValueError:
-            self._send(502, {"error": "model did not return JSON"}, origin)
-            return
-
-        profile["_meta"] = {
-            "source": "whatsapp",
-            "chat": chat["title"],
-            "messages_read": total,
-            "trimmed": trimmed,
-            "redacted": redact.summarise([tally]),
-            "model": summarise_chat.DEFAULT_MODEL,
-            "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        }
         self._send(200, {"ok": True, "profile": profile}, origin)
 
     def log_request(self, code="-", size="-"):

@@ -29,6 +29,7 @@ import argparse
 import json
 import os
 import sys
+from datetime import datetime, timezone
 
 from mailroom import whatsapp
 from mailroom.redact import redact_text, summarise as fold_tally
@@ -105,6 +106,104 @@ def chat_for(contact_id, chats):
     return None
 
 
+class SummariseError(RuntimeError):
+    """Something the caller should show the reader, verbatim."""
+
+
+def extract_json(text):
+    """Parse the model's reply, tolerantly.
+
+    Three attempts, cheapest first: the whole reply, the inside of a fenced
+    block, then the outermost {...}. A model asked for bare JSON usually
+    returns bare JSON, but "usually" is not a thing to build an error
+    message around — and the previous version reported only "model did not
+    return JSON", which says nothing about which of these failed.
+    """
+    text = (text or "").strip()
+    if not text:
+        raise SummariseError("the model returned an empty reply")
+
+    try:
+        return json.loads(text)
+    except ValueError:
+        pass
+
+    if "```" in text:
+        parts = text.split("```")
+        if len(parts) >= 2:
+            block = parts[1]
+            if block.lower().startswith("json"):
+                block = block[4:]
+            try:
+                return json.loads(block.strip())
+            except ValueError:
+                pass
+
+    start, end = text.find("{"), text.rfind("}")
+    if start != -1 and end > start:
+        try:
+            return json.loads(text[start:end + 1])
+        except ValueError:
+            pass
+
+    raise SummariseError(
+        "the model did not return JSON. It said:\n\n" + text[:600])
+
+
+def call_model(prompt_body, model=DEFAULT_MODEL, max_tokens=2000):
+    """One API call. Raises SummariseError with something readable.
+
+    No assistant prefill: it is the usual way to force a JSON-shaped reply,
+    but this model rejects a conversation that does not end with a user
+    turn. The tolerant parse in extract_json() covers the same ground from
+    the other side.
+    """
+    key = api_key()
+    if not key:
+        raise SummariseError(
+            "no ANTHROPIC_API_KEY in .env. Add a line:\n"
+            "  ANTHROPIC_API_KEY=sk-ant-...")
+    try:
+        import anthropic
+    except ImportError:
+        raise SummariseError("the anthropic package is not installed:\n"
+                             "  ./venv/bin/pip install anthropic")
+
+    client = anthropic.Anthropic(api_key=key)
+    try:
+        response = client.messages.create(
+            model=model, max_tokens=max_tokens,
+            messages=[{"role": "user", "content": prompt_body}])
+    except Exception as exc:                    # network, auth, quota
+        raise SummariseError(f"{type(exc).__name__}: {exc}")
+
+    reply = "".join(part.text for part in response.content
+                    if getattr(part, "type", "") == "text")
+
+    if response.stop_reason == "max_tokens":
+        raise SummariseError(
+            f"the model's reply was cut off at {max_tokens} tokens, so the "
+            f"JSON is incomplete. Try again, or raise max_tokens.")
+
+    return extract_json(reply), response
+
+
+def summarise(chat, model=DEFAULT_MODEL):
+    """Redact, send, parse. The one path both the CLI and serve.py use."""
+    clean, tally, trimmed, total = build_payload(chat)
+    profile, response = call_model(PROMPT + clean, model=model)
+    profile["_meta"] = {
+        "source": "whatsapp",
+        "chat": chat["title"],
+        "messages_read": total,
+        "trimmed": trimmed,
+        "redacted": fold_tally([tally]),
+        "model": model,
+        "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    return profile
+
+
 def build_payload(chat):
     """Redacted transcript plus the tally of what was removed."""
     text = whatsapp.read_export(chat["path"])
@@ -162,44 +261,11 @@ def main():
         print("----- end. nothing was sent. -----")
         return
 
-    key = api_key()
-    if not key:
-        sys.exit("no ANTHROPIC_API_KEY.\n"
-                 "  Add a line to .env:  ANTHROPIC_API_KEY=sk-ant-...\n"
-                 "  .env is gitignored. The key is never read from anywhere else.")
     try:
-        import anthropic
-    except ImportError:
-        sys.exit("the anthropic package is not installed.\n"
-                 "  ./venv/bin/pip install anthropic")
-
-    client = anthropic.Anthropic(api_key=key)
-    response = client.messages.create(
-        model=args.model,
-        max_tokens=1200,
-        messages=[{"role": "user", "content": PROMPT + clean}])
-    reply = "".join(part.text for part in response.content
-                    if getattr(part, "type", "") == "text").strip()
-
-    # The model was asked for bare JSON; a fenced block is still possible.
-    if reply.startswith("```"):
-        reply = reply.split("```")[1]
-        if reply.startswith("json"):
-            reply = reply[4:]
-    try:
-        parsed = json.loads(reply)
-    except ValueError:
-        sys.exit(f"the model did not return JSON:\n{reply[:400]}")
-
-    parsed["_meta"] = {
-        "source": "whatsapp",
-        "chat": chat["title"],
-        "messages_read": total,
-        "trimmed": trimmed,
-        "redacted": removed,
-        "model": args.model,
-    }
-    print(json.dumps(parsed, indent=2, ensure_ascii=False))
+        profile = summarise(chat, model=args.model)
+    except SummariseError as exc:
+        sys.exit(str(exc))
+    print(json.dumps(profile, indent=2, ensure_ascii=False))
 
 
 if __name__ == "__main__":

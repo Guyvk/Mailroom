@@ -1795,8 +1795,10 @@ function runSummarise(id){
     .then(r=>r.json().then(d=>({ok:r.ok,status:r.status,d})))
     .then(({ok,status,d})=>{
       if(!ok||!d.profile){
+        const why=String((d && d.error) || `the endpoint returned ${status}`);
         askModal('Could not summarise',
-          esc((d && d.error) || `the endpoint returned ${status}`)
+          `<div style="white-space:pre-wrap;max-height:220px;overflow:auto">${
+            esc(why)}</div>`
           + (status===424
              ? '<br><br>Add <code class="path">ANTHROPIC_API_KEY=…</code> to '
                + '<code class="path">.env</code> and run '
