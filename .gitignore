@@ -33,3 +33,6 @@ meetings.json
 meetings_review.md
 whatsapp.json
 whatsapp_review.md
+data/refresh.log
+data/refresh.lock
+data/launchd.*.log

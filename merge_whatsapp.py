@@ -19,6 +19,7 @@ Nothing here calls an API.
 """
 
 import argparse
+import glob
 import json
 import os
 import re
@@ -42,6 +43,25 @@ def load(path):
             return json.load(handle)
     except (OSError, ValueError) as exc:
         sys.exit(f"cannot read {os.path.basename(path)}: {exc}")
+
+
+KEEP_BACKUPS = 10
+
+
+def prune_backups():
+    """Keep the last few backups only.
+
+    This merge is now reachable from a button, so it can run many times a
+    day. Each run copies a ~1 MB store; unpruned that is a slow leak of
+    disk and a directory nobody can read at a glance. Ten is enough to
+    undo a mistake noticed late.
+    """
+    backups = sorted(glob.glob(f"{CONTACTS_FILE}.*.bak"), key=os.path.getmtime)
+    for path in backups[:-KEEP_BACKUPS]:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
 
 
 def block(chat):
@@ -122,6 +142,7 @@ def main():
     backup = f"{CONTACTS_FILE}.{stamp}.bak"
     shutil.copy2(CONTACTS_FILE, backup)
     os.chmod(backup, 0o600)
+    prune_backups()
 
     for contact, chat in applied:
         contact["whatsapp"] = block(chat)

@@ -9,6 +9,11 @@
     404  any other path
     503  contacts.json / crm_matches.json missing or unreadable
 
+    GET /crm/import-chats
+
+    200  {"ok": true,  "steps": [...]}         re-imported and rebuilt
+    500  {"ok": false, "steps": [...]}         a step failed, output included
+
     GET /crm/summarise?contact=<id>
 
     200  {"ok": true, "profile": {...}}        model output, verbatim
@@ -22,25 +27,32 @@ Scope, deliberately narrow:
 
 - Binds 127.0.0.1 only. Never 0.0.0.0 — contact data must not leave this
   machine, and a bind to all interfaces would expose the CRM to the network.
-- Two routes. No directory listing, no static files, no write methods.
-- Writes nothing, ever. /crm/lookup reads the JSON stores; /crm/summarise
-  reads one chat export and returns what the model said. Neither touches
-  contacts.json — the page holds the result as a local edit and
-  apply_edits.py persists it behind a backup, like every other change.
+- Three routes. No directory listing, no static files, no PUT/POST/DELETE.
+- This file writes nothing itself. /crm/lookup reads the JSON stores;
+  /crm/summarise reads one chat export and returns what the model said,
+  which the page holds as a local edit for apply_edits.py to persist.
+  /crm/import-chats does change files, but only by running
+  import_whatsapp.py, merge_whatsapp.py and build_app.py — each with its
+  own safeguards, including a backup of contacts.json before the merge.
 
 One exception to "nothing leaves this machine", and it is opt-in per
 request: /crm/summarise sends one redacted chat transcript to the Anthropic
 API. It is the same code path as summarise_chat.py, including the redaction
 pass. Nothing is sent unless this endpoint is called for a named contact.
 
-CORS: the prototype is opened as a file://, whose Origin is the literal
-string "null". That single value is echoed back; a real web origin gets no
-CORS headers and the browser blocks the read. Credentials are never allowed.
+CORS: the page is normally opened as a file://, whose Origin is the literal
+string "null". That value and loopback origins (127.0.0.1, localhost, ::1 on
+any port) are echoed back; any other origin gets no CORS headers and the
+browser blocks the read. A remote site cannot present a loopback origin, so
+this stays a guard against the case it was written for. Credentials are
+never allowed.
 """
 
 import argparse
 import json
+import os
 import re
+import subprocess
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -54,9 +66,23 @@ HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 ROUTE = "/crm/lookup"
 SUMMARISE_ROUTE = "/crm/summarise"
+IMPORT_ROUTE = "/crm/import-chats"
+ROOT = os.path.dirname(os.path.abspath(__file__))
 
-# file:// documents send Origin: null. Nothing else is granted access.
+# file:// documents send Origin: null. Loopback origins are allowed too:
+# opening the page through a local static server is a normal thing to do,
+# and the threat this list guards against is a *remote* site reaching the
+# CRM — which cannot present a loopback origin. Without this the page
+# fails with "nothing is listening" when the server is in fact running and
+# the browser is quietly blocking the response, which is a bad hour spent.
 ALLOWED_ORIGINS = {"null"}
+LOOPBACK_ORIGIN_RE = re.compile(
+    r"^http://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$")
+
+
+def origin_allowed(origin):
+    return origin in ALLOWED_ORIGINS or bool(
+        origin and LOOPBACK_ORIGIN_RE.match(origin))
 
 _QUERY_RE = re.compile(r"\?\S*")
 _ADDR_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
@@ -78,7 +104,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        if origin in ALLOWED_ORIGINS:
+        if origin_allowed(origin):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
         self.end_headers()
@@ -87,7 +113,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         origin = self.headers.get("Origin")
         self.send_response(204)
-        if origin in ALLOWED_ORIGINS:
+        if origin_allowed(origin):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
             self.send_header("Access-Control-Max-Age", "600")
@@ -97,6 +123,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         origin = self.headers.get("Origin")
         parsed = urlparse(self.path)
+
+        if parsed.path == IMPORT_ROUTE:
+            self._import_chats(origin)
+            return
 
         if parsed.path == SUMMARISE_ROUTE:
             self._summarise(parse_qs(parsed.query), origin)
@@ -119,6 +149,34 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         self._send(200, {"found": record is not None, "record": record}, origin)
+
+    def _import_chats(self, origin):
+        """Re-run the WhatsApp import, merge and page build.
+
+        Unlike the other two routes this one changes files on disk — but
+        it does so only by running the scripts built for it, each with its
+        own safeguards: merge_whatsapp.py backs contacts.json up first and
+        refuses a first-name-only match. Nothing is written by this file.
+
+        Synchronous because the whole chain takes under a second for two
+        dozen chats. If that stops being true it should become a job with
+        a status endpoint rather than a longer timeout.
+        """
+        steps, ok = [], True
+        for label, script in (("import", "import_whatsapp.py"),
+                              ("merge", "merge_whatsapp.py"),
+                              ("build", "build_app.py")):
+            result = subprocess.run(
+                [sys.executable, os.path.join(ROOT, script)],
+                cwd=ROOT, capture_output=True, text=True, timeout=600)
+            steps.append({"step": label,
+                          "ok": result.returncode == 0,
+                          "output": (result.stdout or "").strip()[-1500:],
+                          "error": (result.stderr or "").strip()[-500:]})
+            if result.returncode != 0:
+                ok = False
+                break
+        self._send(200 if ok else 500, {"ok": ok, "steps": steps}, origin)
 
     def _summarise(self, query, origin):
         """Summarise one chat. Sends a redacted transcript to the API.
@@ -232,6 +290,7 @@ def main():
     httpd = ThreadingHTTPServer((HOST, args.port), Handler)
     print(f"\n  CRM lookup on  http://{HOST}:{args.port}{ROUTE}?email=...")
     print(f"  summarise on   http://{HOST}:{args.port}{SUMMARISE_ROUTE}?contact=...")
+    print(f"  import chats   http://{HOST}:{args.port}{IMPORT_ROUTE}")
     print(f"  {indexed} addresses indexed, {unreachable} contacts unreachable "
           f"by email")
     print(f"  bound to {HOST} only — contact data stays on this machine")

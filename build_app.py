@@ -230,6 +230,16 @@ def build():
         "fetched_at": archive.get("fetched_at"),
         "redaction": summarise(tallies),
         "redacted_messages": sum(1 for t in tallies if t),
+        "accounts_detail": [
+            {"key": a.get("key"), "address": a.get("address"),
+             "route": a.get("route"), "ok": bool(a.get("ok")),
+             "error": a.get("error"), "warnings": a.get("warnings") or [],
+             "count": a.get("count") or 0,
+             "from_previous_run": a.get("from_previous_run")}
+            for a in (archive.get("accounts") or [])
+            if isinstance(a, dict)],
+        "newest_message": max((r["date"] for r in rows if r["date"]),
+                              default=None),
         "distinct_senders": len(senders),
         "crm_senders": len(matched_senders),
         "crm_rows": sum(1 for r in rows if r["crm"]),
@@ -758,6 +768,23 @@ input[type=checkbox]:focus-visible{outline:none;
 .cand button{margin-top:8px;font-size:12px;padding:5px 11px;
   font-family:var(--font-mono);letter-spacing:.04em}
 
+/* ---- health banner ----
+   The point of automation is that nobody watches it. A scheduled fetch
+   that quietly stops leaves a page that looks fine and is days old, so
+   staleness and partial fetches are stated at the top of every tab
+   rather than left in a log nobody opens. */
+.health{max-width:1100px;margin:0 auto;padding:0 28px}
+.hbar{display:flex;gap:12px;align-items:flex-start;padding:12px 15px;
+  border-radius:var(--r);margin-top:20px;font-size:14px;
+  border:1px solid rgba(255,180,171,.3);background:var(--error-fill);
+  color:var(--error)}
+.hbar.warn{border-color:rgba(245,197,99,.32);
+  background:rgba(245,197,99,.1);color:#f5c563}
+.hbar b{display:block;margin-bottom:2px}
+.hbar .hdet{color:var(--muted-bright);font-size:13px;margin-top:3px}
+.hbar code{background:rgba(0,0,0,.28);padding:1px 5px;border-radius:var(--r-sm);
+  font-family:var(--font-mono);font-size:12px}
+
 /* ---- chat profile ---- */
 .prof{background:var(--surface-lowest);border:1px solid var(--border);
   border-left:2px solid var(--indigo);border-radius:var(--r);
@@ -842,6 +869,8 @@ ul.pbul li{margin-bottom:5px}
 </header>
 
 <main>
+  <div id="health"></div>
+
   <section class="view on" id="view-digest">
     <p class="lede" id="lede"></p>
     <p class="sub" id="sub"></p>
@@ -1067,6 +1096,53 @@ function render(){
      survive. Treat a message without markers as unchecked, not as clean.
      <br><br>
      This file contains real correspondence &mdash; it is gitignored and mode 600.`;
+}
+
+/* Age of the data, in hours. The scheduler runs four times a day, so
+   anything past ~14h means a run was missed or is failing. */
+function fetchAgeHours(){
+  const t=Date.parse(DATA.stats.fetched_at||'');
+  if(!t) return null;
+  return (Date.now()-t)/3600000;
+}
+
+function renderHealth(){
+  const s=DATA.stats;
+  const bad=(s.accounts_detail||[]).filter(a=>!a.ok);
+  const warned=(s.accounts_detail||[]).filter(a=>a.ok&&(a.warnings||[]).length);
+  const age=fetchAgeHours();
+  const bars=[];
+
+  if(age!==null && age>14){
+    const days=Math.floor(age/24);
+    bars.push(`<div class="hbar warn"><div><b>This page is
+      ${days>=1?`${days} day${days===1?'':'s'}`:`${Math.round(age)} hours`}
+      old.</b>The scheduled refresh runs at 08:00, 12:00, 16:00 and 20:00.
+      If it has stopped, check <code>data/refresh.log</code> or run
+      <code>./venv/bin/python install_agent.py --status</code>.</div></div>`);
+  }
+
+  if(bad.length){
+    bars.push(`<div class="hbar"><div><b>${bad.length} of
+      ${(s.accounts_detail||[]).length} accounts did not fetch.</b>
+      What you see below is missing their mail — it is not an empty inbox.
+      ${bad.map(a=>`<div class="hdet"><code>${esc(a.key)}</code>
+        ${esc(a.address||'')} — ${esc(String(a.error||'failed')
+          .replace(/^\w*Error:\s*/,''))}</div>`).join('')}
+      </div></div>`);
+  }
+
+  if(warned.length){
+    bars.push(`<div class="hbar warn"><div><b>${warned.length} account
+      needs attention.</b>
+      ${warned.map(a=>(a.warnings||[]).map(w=>
+        `<div class="hdet"><code>${esc(a.key)}</code> ${esc(w)}</div>`
+      ).join('')).join('')}
+      </div></div>`);
+  }
+
+  document.getElementById('health').innerHTML =
+    bars.length?`<div class="health">${bars.join('')}</div>`:'';
 }
 
 function flip(id){ off.has(id)?off.delete(id):off.add(id); render(); }
@@ -2161,6 +2237,44 @@ function clearEdits(){
       }},
      {label:'Cancel', safe:true}]);
 }
+const IMPORT_URL='http://127.0.0.1:8765/crm/import-chats';
+
+/* Re-runs the import, merge and page build on the machine. The page shows
+   what each step said rather than a bare tick: the merge routinely
+   declines a chat it cannot safely attribute, and that is worth reading. */
+function importChats(){
+  const button=document.getElementById('impBtn');
+  if(button){ button.disabled=true; button.textContent='Importing…'; }
+  fetch(IMPORT_URL,{cache:'no-store'})
+    .then(r=>r.json())
+    .then(d=>{
+      const lines=(d.steps||[]).map(st=>{
+        const head=(st.output||'').split('\n').filter(x=>x.trim());
+        return `<b>${esc(st.step)}</b> ${st.ok?'ok':'FAILED'}`
+          + (head.length?`<div class="hint">${esc(head.slice(0,6).join(' · '))}</div>`:'')
+          + (st.error?`<div class="hint">${esc(st.error)}</div>`:'');
+      }).join('<br>');
+      askModal(d.ok?'Chats imported':'Import failed',
+        lines + (d.ok
+          ? '<br><br>The page was rebuilt. <b>Reload</b> to see the new data.'
+          : ''),
+        d.ok
+          ? [{label:'Reload', cls:'primary', fn:()=>location.reload()},
+             {label:'Later', safe:true}]
+          : [{label:'OK', safe:true}]);
+    })
+    .catch(()=>{
+      askModal('No local endpoint',
+        'Nothing answered on 127.0.0.1:8765. Start it with '
+        + '<code class="path">./venv/bin/python serve.py</code> and try again.',
+        [{label:'OK', safe:true}]);
+    })
+    .finally(()=>{
+      if(button){ button.disabled=false;
+        button.textContent='Import chats from the folder'; }
+    });
+}
+
 function setPref(key,value){
   PREFS[key]=value; saveJson(PREF_KEY,PREFS);
   document.body.style.setProperty('--row-pad',
@@ -2171,6 +2285,7 @@ function setPref(key,value){
 /* ---- settings ---- */
 function renderSettings(){
   const s=DATA.stats, m=s.contacts||{}, f=s.files||{};
+  const age=fetchAgeHours();
   const edits=Object.keys(EDITS).length;
   const accounts=(s.accounts||[]);
   document.getElementById('settings').innerHTML = `
@@ -2204,6 +2319,33 @@ function renderSettings(){
         <dt>Senders matched</dt><dd>${s.crm_senders} of ${s.distinct_senders}
           (${s.crm_rows} of ${s.total} rows)</dd>
       </dl>
+    </div>
+
+    <div class="card">
+      <h3>Keeping it current</h3>
+      <p>Mail refreshes on a schedule. Chat exports are a manual step, so
+         they are a button.</p>
+      <dl class="kv">
+        <dt>Mail fetched</dt><dd>${esc(String(s.fetched_at||'')
+          .slice(0,16).replace('T',' '))}${age!==null
+          ? ` · ${age<1?'under an hour':Math.round(age)+' h'} ago` : ''}</dd>
+        <dt>Newest message</dt><dd>${esc(String(s.newest_message||'—')
+          .slice(0,16).replace('T',' '))}</dd>
+        <dt>Accounts</dt><dd>${(s.accounts_detail||[]).map(a=>
+          `${a.ok?'':'<b style="color:var(--error)">'}${esc(a.key)}${
+            a.ok?'':' failed</b>'}`).join(', ')||'—'}</dd>
+        <dt>Chat exports</dt><dd>${m.with_chat||0} matched</dd>
+      </dl>
+      <div style="margin-top:12px;display:flex;gap:9px;flex-wrap:wrap">
+        <button class="btn primary" onclick="importChats()"
+          id="impBtn">Import chats from the folder</button>
+      </div>
+      <p style="margin-top:12px">Mail runs at 08:00, 12:00, 16:00 and 20:00
+        via <code class="path">launchd</code>, fetching with
+        <code class="path">--no-auth</code> so it never opens a browser.
+        Check it with <code class="path">install_agent.py --status</code>,
+        stop it with <code class="path">--uninstall</code>. The importer
+        needs <code class="path">serve.py</code> running.</p>
     </div>
 
     <div class="card">
@@ -2249,6 +2391,7 @@ function renderSettings(){
 }
 
 renderTabs();
+renderHealth();
 syncHeaderOffset();
 document.body.style.setProperty('--row-pad',
   PREFS.density==='compact'?'8px':'15px');
