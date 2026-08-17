@@ -29,13 +29,60 @@ import sys
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 LABEL = "com.guyvankoolwijk.mailroom.refresh"
-PLIST = os.path.expanduser(f"~/Library/LaunchAgents/{LABEL}.plist")
+SERVE_LABEL = "com.guyvankoolwijk.mailroom.serve"
 PYTHON = os.path.join(ROOT, "venv", "bin", "python")
 SCRIPT = os.path.join(ROOT, "refresh.py")
+SERVE_SCRIPT = os.path.join(ROOT, "serve.py")
 OUT_LOG = os.path.join(ROOT, "data", "launchd.out.log")
 ERR_LOG = os.path.join(ROOT, "data", "launchd.err.log")
+SERVE_OUT = os.path.join(ROOT, "data", "serve.out.log")
+SERVE_ERR = os.path.join(ROOT, "data", "serve.err.log")
 
 DEFAULT_HOURS = [8, 12, 16, 20]
+
+
+def plist_path(label):
+    return os.path.expanduser(f"~/Library/LaunchAgents/{label}.plist")
+
+
+PLIST = plist_path(LABEL)
+SERVE_PLIST = plist_path(SERVE_LABEL)
+
+
+ENVIRONMENT = {
+    # launchd starts with almost no environment. The scripts call the venv
+    # python by absolute path, but child processes still want a sane PATH
+    # and a HOME to find the OAuth tokens under.
+    "PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin",
+    "HOME": os.path.expanduser("~"),
+    "LANG": "en_US.UTF-8",
+}
+
+
+def build_serve_plist():
+    """The lookup/summarise endpoint, kept alive.
+
+    Without this the page's buttons fail with "nothing is listening"
+    whenever the terminal that started serve.py has been closed — which is
+    most of the time, and is exactly the confusing state to be in, because
+    every other part of the page keeps working.
+
+    KeepAlive restarts it if it crashes or the machine reboots. It binds
+    loopback only and serves three read-oriented routes, so leaving it up
+    is not the same kind of decision as exposing a service.
+    """
+    return {
+        "Label": SERVE_LABEL,
+        "ProgramArguments": [PYTHON, SERVE_SCRIPT],
+        "WorkingDirectory": ROOT,
+        "RunAtLoad": True,
+        "KeepAlive": True,
+        "StandardOutPath": SERVE_OUT,
+        "StandardErrorPath": SERVE_ERR,
+        "EnvironmentVariables": ENVIRONMENT,
+        "ProcessType": "Background",
+        "Nice": 5,
+    }
 
 
 def build_plist(hours):
@@ -48,14 +95,7 @@ def build_plist(hours):
         "RunAtLoad": False,
         "StandardOutPath": OUT_LOG,
         "StandardErrorPath": ERR_LOG,
-        # launchd starts with almost no environment. refresh.py calls the
-        # venv python by absolute path, but child processes still want a
-        # sane PATH and a HOME to find the OAuth tokens under.
-        "EnvironmentVariables": {
-            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin",
-            "HOME": os.path.expanduser("~"),
-            "LANG": "en_US.UTF-8",
-        },
+        "EnvironmentVariables": ENVIRONMENT,
         "ProcessType": "Background",
         "LowPriorityIO": True,
         "Nice": 5,
@@ -76,16 +116,24 @@ def launchctl(*args, check=False):
 
 def status():
     listed = launchctl("list")
-    running = LABEL in (listed.stdout or "")
-    print(f"  plist        {'present' if os.path.exists(PLIST) else 'absent'}"
-          f"  {PLIST}")
-    print(f"  loaded       {'yes' if running else 'no'}")
+    out = listed.stdout or ""
+
+    print("mail refresh")
+    print(f"  plist        {'present' if os.path.exists(PLIST) else 'absent'}")
+    print(f"  loaded       {'yes' if LABEL in out else 'no'}")
     if os.path.exists(PLIST):
         with open(PLIST, "rb") as handle:
             data = plistlib.load(handle)
         times = ", ".join(f"{s.get('Hour', 0):02d}:{s.get('Minute', 0):02d}"
                           for s in data.get("StartCalendarInterval", []))
         print(f"  runs at      {times or 'not scheduled'}")
+
+    print("\nlocal endpoint (serve.py)")
+    print(f"  plist        "
+          f"{'present' if os.path.exists(SERVE_PLIST) else 'absent'}")
+    print(f"  loaded       {'yes' if SERVE_LABEL in out else 'no'}")
+    print(f"  answering    {'yes' if endpoint_up() else 'no'}  "
+          f"http://127.0.0.1:8765")
     log = os.path.join(ROOT, "data", "refresh.log")
     if os.path.exists(log):
         with open(log, encoding="utf-8") as handle:
@@ -93,6 +141,29 @@ def status():
         print(f"  last log     {lines[-1] if lines else '(empty)'}")
     else:
         print("  last log     none yet")
+
+
+def endpoint_up():
+    """Does anything answer on the endpoint right now?"""
+    import socket
+    with socket.socket() as probe:
+        probe.settimeout(0.4)
+        try:
+            probe.connect(("127.0.0.1", 8765))
+            return True
+        except OSError:
+            return False
+
+
+def install_serve():
+    launchctl("bootout", f"{domain()}/{SERVE_LABEL}")
+    with open(SERVE_PLIST, "wb") as handle:
+        plistlib.dump(build_serve_plist(), handle)
+    os.chmod(SERVE_PLIST, 0o644)
+    result = launchctl("bootstrap", domain(), SERVE_PLIST)
+    if result.returncode != 0:
+        result = launchctl("load", "-w", SERVE_PLIST)
+    return result.returncode == 0
 
 
 def install(hours):
@@ -119,6 +190,17 @@ def install(hours):
     print(f"  runs at      {', '.join(f'{h:02d}:00' for h in hours)}")
     print(f"  command      {PYTHON} {SCRIPT}")
     print(f"  logs         data/refresh.log")
+
+    if install_serve():
+        import time
+        time.sleep(1.5)
+        print(f"\ninstalled {SERVE_LABEL}")
+        print(f"  keeps       http://127.0.0.1:8765 up, restarting on crash "
+              f"and reboot")
+        print(f"  answering   {'yes' if endpoint_up() else 'not yet'}")
+        print(f"  logs        data/serve.err.log")
+    else:
+        print("\ncould not install the endpoint job — start serve.py by hand")
     print("\n  It fetches with --no-auth, so it will never open a browser. If "
           "a token\n  expires the run fails in the log and you re-auth once by "
           "hand:\n    ./venv/bin/python fetch_mail.py")
@@ -126,13 +208,14 @@ def install(hours):
 
 
 def uninstall():
-    launchctl("bootout", f"{domain()}/{LABEL}")
-    launchctl("unload", "-w", PLIST)
-    if os.path.exists(PLIST):
-        os.remove(PLIST)
-        print(f"removed {PLIST}")
-    else:
-        print("nothing installed")
+    removed = []
+    for label, path in ((LABEL, PLIST), (SERVE_LABEL, SERVE_PLIST)):
+        launchctl("bootout", f"{domain()}/{label}")
+        launchctl("unload", "-w", path)
+        if os.path.exists(path):
+            os.remove(path)
+            removed.append(label)
+    print("removed: " + (", ".join(removed) if removed else "nothing was installed"))
     print("logs in data/ are left alone")
 
 

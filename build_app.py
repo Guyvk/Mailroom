@@ -2343,9 +2343,10 @@ function renderSettings(){
       <p style="margin-top:12px">Mail runs at 08:00, 12:00, 16:00 and 20:00
         via <code class="path">launchd</code>, fetching with
         <code class="path">--no-auth</code> so it never opens a browser.
-        Check it with <code class="path">install_agent.py --status</code>,
-        stop it with <code class="path">--uninstall</code>. The importer
-        needs <code class="path">serve.py</code> running.</p>
+        The local endpoint runs alongside it, restarted automatically if it
+        stops, so the buttons here and <b>Summarise chat</b> just work.
+        Check both with <code class="path">install_agent.py --status</code>,
+        stop both with <code class="path">--uninstall</code>.</p>
     </div>
 
     <div class="card">

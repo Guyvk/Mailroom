@@ -36,3 +36,4 @@ whatsapp_review.md
 data/refresh.log
 data/refresh.lock
 data/launchd.*.log
+data/serve.*.log
