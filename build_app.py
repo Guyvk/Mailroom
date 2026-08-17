@@ -571,11 +571,28 @@ footer code,code.path{background:var(--surface-highest);padding:2px 6px;
 .clist{border:1px solid var(--border);border-radius:var(--r);
   background:var(--surface)}
 /* Bulk bar. Only rendered when something is selected, so the CRM tab is
-   unchanged until the reader opts into selecting. */
-.bulk{display:none;align-items:center;gap:10px;margin:0 0 12px;padding:11px 15px;
-  background:var(--mint-fill);border:1px solid rgba(0,229,153,.3);
-  border-radius:var(--r)}
+   unchanged until the reader opts into selecting.
+
+   Fixed to the bottom of the viewport rather than sitting above the list:
+   in flow it scrolled away, and selecting a contact 200 rows down meant
+   scrolling back to the top to act on it. The top of the viewport is
+   already taken by the sticky column header, so stacking another bar there
+   would fight it every time this one appeared or vanished. Out of flow
+   also means the rows no longer shift down when it opens.
+
+   z-index sits below the drawer scrim (20), so an open contact covers it. */
+.bulk{display:none;align-items:center;gap:10px;padding:11px 15px;
+  position:fixed;bottom:20px;left:50%;transform:translateX(-50%);
+  width:min(1044px,calc(100vw - 32px));z-index:15;
+  background:rgba(23,36,30,.86);backdrop-filter:blur(14px);
+  -webkit-backdrop-filter:blur(14px);
+  border:1px solid rgba(0,229,153,.35);border-radius:var(--r-md);
+  flex-wrap:wrap}
 .bulk.on{display:flex}
+/* Room for the bar so it never covers content. The footer is a sibling of
+   main, not inside it, so padding main alone left the last footer line
+   sitting behind the bar. */
+body.picking footer{padding-bottom:150px}
 .bulk .n{font-family:var(--font-mono);font-size:12px;letter-spacing:.06em;
   text-transform:uppercase;color:var(--mint)}
 .bulk .sp{margin-left:auto}
@@ -1387,6 +1404,7 @@ function renderBulk(){
   const bar=document.getElementById('bulk');
   const n=SELECTED.size;
   bar.classList.toggle('on', n>0);
+  document.body.classList.toggle('picking', n>0);
   if(!n) return;
   /* Count what would actually change, so the button never promises work
      it will not do — confirming 30 rows of which 28 are already confirmed
