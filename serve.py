@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Localhost-only CRM lookup endpoint for the HTML prototype.
+"""Localhost-only endpoints for the Mailroom page.
 
     GET /crm/lookup?email=<address>
 
@@ -9,13 +9,29 @@
     404  any other path
     503  contacts.json / crm_matches.json missing or unreadable
 
+    GET /crm/summarise?contact=<id>
+
+    200  {"ok": true, "profile": {...}}        model output, verbatim
+    400  missing contact parameter
+    404  no indexed WhatsApp chat for that contact
+    424  no API key, or the anthropic package is missing
+    502  the model returned something that was not JSON
+    503  whatsapp.json missing — run import_whatsapp.py
+
 Scope, deliberately narrow:
 
 - Binds 127.0.0.1 only. Never 0.0.0.0 — contact data must not leave this
   machine, and a bind to all interfaces would expose the CRM to the network.
-- One route. No directory listing, no static files, no write methods.
-- Read-only: it serves mailroom.crm_lookup, which opens the JSON stores for
-  reading and nothing else. Nothing here writes to data/ or fetches mail.
+- Two routes. No directory listing, no static files, no write methods.
+- Writes nothing, ever. /crm/lookup reads the JSON stores; /crm/summarise
+  reads one chat export and returns what the model said. Neither touches
+  contacts.json — the page holds the result as a local edit and
+  apply_edits.py persists it behind a backup, like every other change.
+
+One exception to "nothing leaves this machine", and it is opt-in per
+request: /crm/summarise sends one redacted chat transcript to the Anthropic
+API. It is the same code path as summarise_chat.py, including the redaction
+pass. Nothing is sent unless this endpoint is called for a named contact.
 
 CORS: the prototype is opened as a file://, whose Origin is the literal
 string "null". That single value is echoed back; a real web origin gets no
@@ -29,11 +45,15 @@ import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from mailroom import crm_lookup
+from datetime import datetime, timezone
+
+import summarise_chat
+from mailroom import crm_lookup, redact
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 ROUTE = "/crm/lookup"
+SUMMARISE_ROUTE = "/crm/summarise"
 
 # file:// documents send Origin: null. Nothing else is granted access.
 ALLOWED_ORIGINS = {"null"}
@@ -78,6 +98,10 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         parsed = urlparse(self.path)
 
+        if parsed.path == SUMMARISE_ROUTE:
+            self._summarise(parse_qs(parsed.query), origin)
+            return
+
         if parsed.path != ROUTE:
             self._send(404, {"error": "not found"}, origin)
             return
@@ -95,6 +119,86 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         self._send(200, {"found": record is not None, "record": record}, origin)
+
+    def _summarise(self, query, origin):
+        """Summarise one chat. Sends a redacted transcript to the API.
+
+        Deliberately not a POST despite having a side effect off-machine:
+        the page is a file:// document and a GET keeps the CORS story
+        simple. The endpoint is bound to loopback and writes nothing, so
+        the usual reason to insist on POST — a drive-by request changing
+        server state — does not apply. What it does spend is API credit,
+        which is why the page asks before calling it.
+        """
+        values = query.get("contact") or []
+        contact_id = values[0].strip() if values else ""
+        if not contact_id:
+            self._send(400, {"error": "contact parameter required"}, origin)
+            return
+
+        try:
+            chats = summarise_chat.load(summarise_chat.WHATSAPP_FILE)["chats"]
+        except SystemExit as exc:
+            self._send(503, {"error": str(exc)}, origin)
+            return
+
+        chat = summarise_chat.chat_for(contact_id, chats)
+        if not chat:
+            self._send(404, {"error": "no indexed chat for that contact"},
+                       origin)
+            return
+
+        try:
+            clean, tally, trimmed, total = summarise_chat.build_payload(chat)
+        except SystemExit as exc:
+            self._send(503, {"error": str(exc)}, origin)
+            return
+
+        key = summarise_chat.api_key()
+        if not key:
+            self._send(424, {"error": "no ANTHROPIC_API_KEY in .env"}, origin)
+            return
+        try:
+            import anthropic
+        except ImportError:
+            self._send(424, {"error": "anthropic package not installed — "
+                                      "./venv/bin/pip install anthropic"},
+                       origin)
+            return
+
+        try:
+            client = anthropic.Anthropic(api_key=key)
+            response = client.messages.create(
+                model=summarise_chat.DEFAULT_MODEL,
+                max_tokens=1200,
+                messages=[{"role": "user",
+                           "content": summarise_chat.PROMPT + clean}])
+            reply = "".join(p.text for p in response.content
+                            if getattr(p, "type", "") == "text").strip()
+        except Exception as exc:                       # network, auth, quota
+            self._send(502, {"error": f"{type(exc).__name__}: {exc}"}, origin)
+            return
+
+        if reply.startswith("```"):
+            reply = reply.split("```")[1]
+            if reply.startswith("json"):
+                reply = reply[4:]
+        try:
+            profile = json.loads(reply)
+        except ValueError:
+            self._send(502, {"error": "model did not return JSON"}, origin)
+            return
+
+        profile["_meta"] = {
+            "source": "whatsapp",
+            "chat": chat["title"],
+            "messages_read": total,
+            "trimmed": trimmed,
+            "redacted": redact.summarise([tally]),
+            "model": summarise_chat.DEFAULT_MODEL,
+            "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        }
+        self._send(200, {"ok": True, "profile": profile}, origin)
 
     def log_request(self, code="-", size="-"):
         """Method, path and status. Never the query string.
@@ -126,7 +230,8 @@ def main():
         indexed = unreachable = "?"
 
     httpd = ThreadingHTTPServer((HOST, args.port), Handler)
-    print(f"\n  CRM lookup on http://{HOST}:{args.port}{ROUTE}?email=...")
+    print(f"\n  CRM lookup on  http://{HOST}:{args.port}{ROUTE}?email=...")
+    print(f"  summarise on   http://{HOST}:{args.port}{SUMMARISE_ROUTE}?contact=...")
     print(f"  {indexed} addresses indexed, {unreachable} contacts unreachable "
           f"by email")
     print(f"  bound to {HOST} only — contact data stays on this machine")

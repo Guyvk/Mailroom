@@ -1,5 +1,5 @@
 {
-  "$comment": "Sketch only — contacts.json is NOT populated yet. It gets written after review_queue.md has been worked through, from confirmed matches only. This file contains no personal data and is safe to commit.",
+  "$comment": "Schema for contacts.json, which IS populated. Sources so far: the CRM sheet import, the Mail.app correspondent match, Calendly meetings from the macOS Calendar store, WhatsApp chat exports, and hand entry. This file contains no personal data and is safe to commit.",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Mailroom contact store",
   "type": "object",
@@ -32,7 +32,7 @@
           "$comment": "Flat by design — a plain string, not a linked organisation entity."
         },
         "kind": {
-          "enum": ["person", "organisation"],
+          "enum": ["person", "organisation", "unknown"],
           "$comment": "Which matching path applied. Venues and companies are organisations."
         },
         "discipline": {"enum": ["music", "pr", "pr_co", "web3", "regen", null]},
@@ -96,6 +96,59 @@
             "last": {"type": "string"},
             "dates": {"type": "array", "items": {"type": "string"}},
             "cancelled": {"type": "integer"}
+          }
+        },
+
+        "whatsapp": {
+          "type": "object",
+          "$comment": "Shape of a WhatsApp conversation, from import_whatsapp.py / merge_whatsapp.py. Counts, dates and cadence only — no message content is ever stored here; the text stays inside the .zip export named in `file`.",
+          "properties": {
+            "source": {"const": "export"},
+            "file": {"type": "string"},
+            "matched_how": {
+              "type": "string",
+              "$comment": "Which tier matched the chat to this contact. A first-name-only match is never applied automatically, however unique the name."
+            },
+            "messages": {"type": "integer"},
+            "from_them": {"type": "integer"},
+            "from_me": {"type": "integer"},
+            "media": {"type": "integer"},
+            "first": {"type": "string"},
+            "last": {"type": "string"},
+            "span_days": {"type": "integer"},
+            "per_month": {"type": "number"},
+            "they_open": {"type": "integer"},
+            "i_open": {"type": "integer"},
+            "median_reply_minutes": {"type": ["integer", "null"]},
+            "link_domains": {"type": "array", "items": {"type": "string"}},
+            "is_group": {"type": "boolean"},
+            "dates_unambiguous": {
+              "type": "boolean",
+              "$comment": "False when no date in the export was above the 12th, so day-first could not be proven from the file itself."
+            }
+          }
+        },
+
+        "profile": {
+          "type": ["object", "null"],
+          "$comment": "A model's reading of a chat, via summarise_chat.py or the Summarise button. The ONLY field in this store not derived locally: producing it sends one redacted transcript to the Anthropic API. Kept separate from the stored fields and always rendered as model output, so it can never be mistaken for something the CRM recorded.",
+          "properties": {
+            "profile": {"type": "array", "items": {"type": "string"}},
+            "company": {"type": ["string", "null"]},
+            "role": {"type": ["string", "null"]},
+            "location": {"type": ["string", "null"]},
+            "projects": {"type": "array", "items": {"type": "string"}},
+            "topics": {"type": "array", "items": {"type": "string"}},
+            "language": {"type": ["string", "null"]},
+            "relationship": {
+              "enum": ["client", "collaborator", "friend", "prospect",
+                       "supplier", "unclear"]
+            },
+            "open_threads": {"type": "array", "items": {"type": "string"}},
+            "_meta": {
+              "type": "object",
+              "$comment": "Provenance: which model, how many messages it read, whether the transcript was trimmed, and what the redaction pass removed before sending."
+            }
           }
         },
 

@@ -50,7 +50,7 @@ CONTACTS_FILE = os.path.join(ROOT, "contacts.json")
 
 # Must match EDITABLE_FIELDS in build_app.py.
 EDITABLE = {"display_name", "email", "company", "discipline", "kind",
-            "stage", "notes", "phone", "links", "confirmed"}
+            "stage", "notes", "phone", "links", "confirmed", "profile"}
 
 FIELD_MAP = {"first_seen": "first_seen_iso", "last_seen": "last_seen_iso"}
 

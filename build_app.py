@@ -107,7 +107,7 @@ def initials(name, address):
 
 
 EDITABLE_FIELDS = ("display_name", "email", "company", "discipline", "kind",
-                   "stage", "notes", "phone", "links", "confirmed")
+                   "stage", "notes", "phone", "links", "confirmed", "profile")
 
 
 def load_contacts():
@@ -150,6 +150,8 @@ def load_contacts():
             "same_company_others": contact.get("same_company_others") or [],
             "source_rows": (contact.get("source") or {}).get("rows") or [],
             "meetings": contact.get("meetings"),
+            "whatsapp": contact.get("whatsapp"),
+            "profile": contact.get("profile"),
         })
 
     contacts.sort(key=lambda c: (
@@ -163,6 +165,8 @@ def load_contacts():
         "confirmed": sum(1 for c in contacts if c["confirmed"]),
         "with_candidates": sum(1 for c in contacts if c["candidates"]),
         "with_meetings": sum(1 for c in contacts if c["meetings"]),
+        "with_chat": sum(1 for c in contacts if c["whatsapp"]),
+        "with_profile": sum(1 for c in contacts if c["profile"]),
         "meetings_total": sum((c["meetings"] or {}).get("count", 0)
                               for c in contacts),
         "import": store.get("import"),
@@ -435,7 +439,7 @@ body{margin:0;background:var(--bg);color:var(--ink);
   -webkit-font-smoothing:antialiased}
 
 /* label-caps: the mono micro-label used throughout the system */
-.caps,.f label,.chip,.tag,.edited,.met,.gone-tag,.new-tag,.merge-tag{font-family:var(--font-mono);
+.caps,.f label,.chip,.tag,.edited,.met,.gone-tag,.new-tag,.merge-tag,.chat-tag{font-family:var(--font-mono);
   font-size:11px;font-weight:600;line-height:1;letter-spacing:.1em;
   text-transform:uppercase}
 
@@ -754,6 +758,31 @@ input[type=checkbox]:focus-visible{outline:none;
 .cand button{margin-top:8px;font-size:12px;padding:5px 11px;
   font-family:var(--font-mono);letter-spacing:.04em}
 
+/* ---- chat profile ---- */
+.prof{background:var(--surface-lowest);border:1px solid var(--border);
+  border-left:2px solid var(--indigo);border-radius:var(--r);
+  padding:12px 14px;margin:0 0 16px;font-size:14px}
+.prof.empty{border-left-color:var(--border-strong)}
+.prof>b{color:var(--primary)}
+.prow{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.prow b{color:var(--primary)}
+.prow .btn{margin-left:auto;font-size:12px;padding:5px 11px;
+  font-family:var(--font-mono);letter-spacing:.04em}
+.pmeta{font:400 11px/1.4 var(--font-mono);color:var(--muted);
+  letter-spacing:.04em}
+ul.pbul{margin:9px 0 0;padding-left:17px;color:var(--ink)}
+ul.pbul li{margin-bottom:5px}
+.pchips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.pchip{background:var(--indigo-fill);color:#c3c4fb;border-radius:9999px;
+  padding:4px 10px;font-size:12px}
+.pchip i{color:#8f92e8;font-style:normal;font-family:var(--font-mono);
+  font-size:10px;letter-spacing:.08em;text-transform:uppercase;margin-right:5px}
+.pline{margin-top:7px;font-size:13px;color:var(--muted-bright)}
+.pline i{color:var(--muted);font-style:normal;font-family:var(--font-mono);
+  font-size:10px;letter-spacing:.08em;text-transform:uppercase;margin-right:6px}
+.chat-tag{background:rgba(37,211,102,.14);color:#5ee08d;border-radius:9999px;
+  padding:4px 9px;flex:none}
+
 /* ---- modal ----
    An in-page dialog rather than window.confirm(): the native one cannot be
    themed, and it is the one thing on the page that would still be light. */
@@ -832,6 +861,8 @@ input[type=checkbox]:focus-visible{outline:none;
         <option value="unaddressed">No address yet</option>
         <option value="candidates">Has candidates to review</option>
         <option value="met">Met in person</option>
+        <option value="chat">Has a chat export</option>
+        <option value="profile">Has a profile</option>
         <option value="confirmed">Confirmed</option>
         <option value="edited">Edited locally</option>
         <option value="added">Added by hand</option>
@@ -1245,6 +1276,8 @@ function passesFilter(c,f){
   if(f==='merged')      return MERGES.some(m=>m.into===c.id);
   if(f==='candidates')  return (c.candidates||[]).length>0;
   if(f==='met')         return !!c.meetings;
+  if(f==='chat')        return !!c.whatsapp;
+  if(f==='profile')     return !!c.profile;
   if(f==='confirmed')   return !!c.confirmed;
   if(f==='edited')      return isEdited(c);
   return true;
@@ -1291,6 +1324,7 @@ function renderCrm(){
           ${DELETED.has(c.id)?'<span class="gone-tag">deleted</span>':''}
           ${c._added?'<span class="new-tag">new</span>':''}
           ${(c.merged_from||[]).length?`<span class="merge-tag">+${c.merged_from.length}</span>`:''}
+          ${c.whatsapp?`<span class="chat-tag">chat</span>`:''}
           ${c.meetings?`<span class="met">${c.meetings.count}&times; met</span>`:''}
           ${isEdited(c)?'<span class="edited">edited</span>':''}
         </span>
@@ -1572,6 +1606,145 @@ function openContact(id){
   renderCrm();
 }
 
+/* ---- chat-derived profile ----------------------------------------------
+   Two blocks, kept apart on purpose.
+
+   chatBlock is arithmetic: counts, dates, cadence. Computed locally by
+   import_whatsapp.py, nothing left the machine to produce it.
+
+   profileBlock is a model's reading of the conversation. It only exists
+   for a contact where someone pressed the button, it says which model and
+   what was redacted first, and it never merges into the stored fields —
+   a reader has to be able to tell the difference between what the CRM
+   recorded and what a model inferred.
+   ---------------------------------------------------------------------- */
+function chatBlock(c){
+  const w=c.whatsapp;
+  if(!w) return '';
+  const months=Math.max(1,Math.round(w.span_days/30));
+  const who=w.they_open+w.i_open
+    ? `${Math.round(100*w.i_open/(w.they_open+w.i_open))}% opened by you`
+    : '';
+  const reply=w.median_reply_minutes!=null
+    ? (w.median_reply_minutes<60 ? `${w.median_reply_minutes} min`
+       : `${Math.round(w.median_reply_minutes/60)} h`)
+    : '—';
+  return `<div class="ro"><b>WhatsApp — ${w.messages} messages</b>
+    <dl style="margin-top:8px">
+      <dt>span</dt><dd>${esc(w.first)} → ${esc(w.last)} (${months} months)</dd>
+      <dt>rate</dt><dd>${w.per_month}/month</dd>
+      <dt>balance</dt><dd>${w.from_them} from them, ${w.from_me} from you${
+        who?` · ${who}`:''}</dd>
+      <dt>median reply</dt><dd>${esc(reply)}</dd>
+      ${w.media?`<dt>media</dt><dd>${w.media} shared</dd>`:''}
+      ${(w.link_domains||[]).length
+        ?`<dt>links</dt><dd>${esc(w.link_domains.join(', '))}</dd>`:''}
+      <dt>export</dt><dd>${esc(w.file)}</dd>
+    </dl>
+    ${w.dates_unambiguous?''
+      :'<div class="hint" style="margin-top:6px">Dates read as day/month; '
+       +'nothing in this export proved the order.</div>'}
+  </div>`;
+}
+
+function profileBlock(c){
+  const p=(draft.profile!==undefined?draft.profile:c.profile);
+  const hasChat=!!c.whatsapp;
+  if(!p){
+    if(!hasChat) return '';
+    return `<div class="prof empty">
+      <div class="prow"><b>No profile yet</b>
+        <button class="btn" onclick="askSummarise()">Summarise chat</button></div>
+      <div class="hint">Reads the ${c.whatsapp.messages} messages in
+        <code class="path">${esc(c.whatsapp.file)}</code> and asks Claude who
+        this is. The transcript is redacted first and sent once.</div>
+    </div>`;
+  }
+  const meta=p._meta||{};
+  const bullets=(p.profile||[]);
+  const chips=[['company',p.company],['role',p.role],['location',p.location],
+               ['relationship',p.relationship],['language',p.language]]
+    .filter(x=>x[1]);
+  return `<div class="prof">
+    <div class="prow"><b>Profile</b>
+      <span class="pmeta">${esc(meta.model||'model')}${
+        meta.messages_read?` · ${meta.messages_read} messages read`:''}${
+        meta.trimmed?' · most recent part only':''}</span>
+      <button class="btn" onclick="askSummarise()">Redo</button></div>
+    ${bullets.length?`<ul class="pbul">${bullets.map(b=>
+      `<li>${esc(b)}</li>`).join('')}</ul>`:''}
+    ${chips.length?`<div class="pchips">${chips.map(([k,v])=>
+      `<span class="pchip"><i>${k}</i> ${esc(v)}</span>`).join('')}</div>`:''}
+    ${(p.projects||[]).length?`<div class="pline"><i>projects</i>
+      ${esc(p.projects.join(', '))}</div>`:''}
+    ${(p.topics||[]).length?`<div class="pline"><i>topics</i>
+      ${esc(p.topics.join(' · '))}</div>`:''}
+    ${(p.open_threads||[]).length?`<div class="pline"><i>open</i>
+      ${esc(p.open_threads.join('; '))}</div>`:''}
+    <div class="hint" style="margin-top:8px">Written by a model from the
+      chat, not by you. ${meta.redacted && Object.keys(meta.redacted).length
+        ? 'Redacted before sending: '
+          + esc(Object.entries(meta.redacted).map(([k,n])=>`${n} ${k}`).join(', '))
+          + '.'
+        : 'Nothing matched the redaction rules.'}
+      ${chips.length?'Nothing here has been written into the fields above.':''}
+    </div>
+  </div>`;
+}
+
+function askSummarise(){
+  const c=merged(byId[current]);
+  askModal('Summarise this chat?',
+    `The transcript of <b>${esc(c.whatsapp.file)}</b> — ${c.whatsapp.messages}
+     messages — will be redacted and sent to the Anthropic API once, to
+     build a profile.<br><br>This is the only thing in this tool that sends
+     anything off your machine. It includes what
+     <b>${esc(contactLabel(c))}</b> wrote, not only what you wrote.
+     <br><br>Needs <code class="path">serve.py</code> running.`,
+    [{label:'Summarise', cls:'primary', fn:()=>runSummarise(current)},
+     {label:'Cancel', safe:true}]);
+}
+
+const SUMMARISE_URL='http://127.0.0.1:8765/crm/summarise';
+
+function runSummarise(id){
+  const body=document.getElementById('dBody');
+  const note=document.createElement('div');
+  note.className='prof';
+  note.innerHTML='<b>Summarising…</b><div class="hint">Reading the chat and '
+    + 'waiting on the model. This takes a few seconds.</div>';
+  body.prepend(note);
+
+  fetch(`${SUMMARISE_URL}?contact=${encodeURIComponent(id)}`,{cache:'no-store'})
+    .then(r=>r.json().then(d=>({ok:r.ok,status:r.status,d})))
+    .then(({ok,status,d})=>{
+      if(!ok||!d.profile){
+        askModal('Could not summarise',
+          esc((d && d.error) || `the endpoint returned ${status}`)
+          + (status===424
+             ? '<br><br>Add <code class="path">ANTHROPIC_API_KEY=…</code> to '
+               + '<code class="path">.env</code> and run '
+               + '<code class="path">./venv/bin/pip install anthropic</code>.'
+             : ''),
+          [{label:'OK', safe:true}]);
+        drawContact();
+        return;
+      }
+      /* Stored like any other field edit, so Export edits and
+         apply_edits.py carry it with no special case. */
+      draft.profile=d.profile;
+      saveContact();
+    })
+    .catch(()=>{
+      askModal('No local endpoint',
+        'Nothing answered on 127.0.0.1:8765. Start it with '
+        + '<code class="path">./venv/bin/python serve.py</code> and try again. '
+        + 'Everything else on this page works without it.',
+        [{label:'OK', safe:true}]);
+      drawContact();
+    });
+}
+
 function drawContact(){
   const base=byId[current];
   if(!base) return;
@@ -1584,6 +1757,14 @@ function drawContact(){
     (Array.isArray(c[k])?c[k].join(', '):c[k]),hint);
 
   let html='';
+
+  /* The profile sits above the fields, because it answers the question the
+     reader actually opened the panel with: who is this. Everything in it
+     came from a model reading the chat, so it is labelled as such and
+     never mixed in with the stored fields. */
+  if(!isNew) html+=profileBlock(c);
+  if(!isNew && c.whatsapp) html+=chatBlock(c);
+
   html+=field('display_name','Name',c.display_name);
   html+=field('email','Primary address',c.email,
     c.email ? ''
@@ -2018,6 +2199,8 @@ function renderSettings(){
         <dt>With candidates</dt><dd>${m.with_candidates||0}</dd>
         <dt>Met in person</dt><dd>${m.with_meetings||0} contacts,
           ${m.meetings_total||0} meetings</dd>
+        <dt>Chat exports</dt><dd>${m.with_chat||0}</dd>
+        <dt>Chat profiles</dt><dd>${m.with_profile||0}</dd>
         <dt>Senders matched</dt><dd>${s.crm_senders} of ${s.distinct_senders}
           (${s.crm_rows} of ${s.total} rows)</dd>
       </dl>
