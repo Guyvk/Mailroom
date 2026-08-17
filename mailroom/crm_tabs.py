@@ -42,7 +42,10 @@ TAB_DISCIPLINE = {
     "DJ DTRH": "music",
     "PR.co": "pr",
     "WORK": None,
-    "ReGen": None,
+    # ReGen is a discipline, not just a tab. It was mapped to None here,
+    # which left the 23 contacts sourced from that tab with no discipline
+    # at all and no way to set one.
+    "ReGen": "regen",
     "Teal Organisations": None,
 }
 

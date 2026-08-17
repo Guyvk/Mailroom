@@ -435,7 +435,7 @@ body{margin:0;background:var(--bg);color:var(--ink);
   -webkit-font-smoothing:antialiased}
 
 /* label-caps: the mono micro-label used throughout the system */
-.caps,.f label,.chip,.tag,.edited,.met,.gone-tag{font-family:var(--font-mono);
+.caps,.f label,.chip,.tag,.edited,.met,.gone-tag,.new-tag,.merge-tag{font-family:var(--font-mono);
   font-size:11px;font-weight:600;line-height:1;letter-spacing:.1em;
   text-transform:uppercase}
 
@@ -662,6 +662,18 @@ input[type=checkbox]:focus-visible{outline:none;
   padding:4px 9px;flex:none}
 .met{background:var(--mint-fill);color:var(--mint);border-radius:9999px;
   padding:4px 9px;flex:none}
+.new-tag{background:rgba(198,198,199,.14);color:var(--muted-bright);
+  border-radius:9999px;padding:4px 9px;flex:none}
+.merge-tag{background:var(--indigo-fill);color:#a5a7f8;border-radius:9999px;
+  padding:4px 9px;flex:none}
+.choices{display:grid;gap:7px;margin:4px 0 6px}
+.choice{display:flex;gap:10px;align-items:flex-start;padding:9px 11px;
+  border:1px solid var(--border);border-radius:var(--r);cursor:pointer;
+  background:var(--surface-lowest)}
+.choice:hover{border-color:var(--border-strong)}
+.choice span{font-size:14px;color:var(--ink);min-width:0}
+.choice .cmeta{display:block;font-size:12px;color:var(--muted);
+  font-family:var(--font-mono);margin-top:3px;overflow-wrap:anywhere}
 
 /* ---- drawer: glassmorphism ---- */
 .scrim{position:fixed;inset:0;background:rgba(0,0,0,.62);display:none;z-index:20}
@@ -805,8 +817,11 @@ input[type=checkbox]:focus-visible{outline:none;
         <option value="met">Met in person</option>
         <option value="confirmed">Confirmed</option>
         <option value="edited">Edited locally</option>
+        <option value="added">Added by hand</option>
+        <option value="merged">Merged</option>
         <option value="deleted">Deleted (restorable)</option>
       </select>
+      <button class="btn" onclick="newContact()">+ New contact</button>
       <label class="selall" title="Select everything the filter is showing">
         <input type="checkbox" class="selbox" id="selAll"
                onchange="pickAll(this.checked)"> select all
@@ -1029,6 +1044,10 @@ const PREF_KEY='mailroom.prefs.v1';
    this browser hides — reversible from the Deleted filter right up until
    apply_edits.py makes it real against a backed-up store. */
 const DEL_KEY='mailroom.deleted.v1';
+/* Contacts typed in by hand, and pending merges. Same principle as the
+   edits: proposals held here until apply_edits.py writes them. */
+const ADD_KEY='mailroom.added.v1';
+const MERGE_KEY='mailroom.merges.v1';
 
 function loadJson(key,fallback){
   try{ return JSON.parse(localStorage.getItem(key)) || fallback; }
@@ -1044,12 +1063,125 @@ let DELETED = new Set(loadJson(DEL_KEY,[]));
 let PREFS = Object.assign({density:'comfortable',showEvidence:true},
                           loadJson(PREF_KEY,{}));
 
-/* A contact as the reader should see it: stored record, local edits on top. */
-function merged(c){ return Object.assign({}, c, EDITS[c.id]||{}); }
-function isEdited(c){ return !!(EDITS[c.id] && Object.keys(EDITS[c.id]).length); }
+/* Contacts added by hand, and merges, live alongside the edits. All three
+   are proposals against the build-time store: the page owns none of the
+   data, it owns the pending changes to it. */
+let ADDED = loadJson(ADD_KEY,[]);
+let MERGES = loadJson(MERGE_KEY,[]);
 
-const byId = {};
-DATA.contacts.forEach(c=>{ byId[c.id]=c; });
+const NEW_ID='__new__';
+let ABSORBED=new Set();
+
+function baseContacts(){ return DATA.contacts.concat(ADDED); }
+
+let byId={};
+function reindex(){ byId={}; baseContacts().forEach(c=>{ byId[c.id]=c; }); }
+reindex();
+
+/* Ids absorbed by a merge. They keep existing in the store — the page
+   cannot delete from contacts.json — but they stop appearing as rows. */
+function absorbed(){
+  const out=new Set();
+  MERGES.forEach(m=>m.from.forEach(id=>out.add(id)));
+  return out;
+}
+
+function isEdited(c){
+  return !!(EDITS[c.id] && Object.keys(EDITS[c.id]).length)
+      || !!c._added || MERGES.some(m=>m.into===c.id);
+}
+
+/* A contact as the reader should see it: stored record, local edits on
+   top, then anything merged into it. */
+function merged(c){
+  let out=Object.assign({}, c, EDITS[c.id]||{});
+  const mine=MERGES.filter(m=>m.into===c.id);
+  if(mine.length){
+    const others=[].concat(...mine.map(m=>m.from))
+      .map(id=>byId[id]).filter(Boolean);
+    out=unionInto(out, others);
+  }
+  return out;
+}
+
+function lower(v){ return String(v||'').toLowerCase(); }
+function uniq(list){ return [...new Set(list.filter(Boolean))]; }
+
+/* ---- merge rules ------------------------------------------------------
+   Additive wherever a value could be lost. Scalars fill only empty slots
+   on the primary, so merging never silently overwrites a value the reader
+   chose; lists are unioned; notes are concatenated rather than picked
+   between, because CRM notes are the one field where losing a sentence is
+   irreversible.
+
+   Two things are deliberately NOT inherited:
+   - `confirmed`, because a merge is not a verification. The primary's flag
+     stands and someone still has to confirm the combined record.
+   - `email`, unless the primary has none. The rest become alternates, so
+     an address is never dropped and never silently promoted.
+
+   This runs in JS for display and again in Python in apply_edits.py for
+   the write. The two must agree; the Python side is authoritative.
+   ---------------------------------------------------------------------- */
+function unionInto(primary, others){
+  const out=Object.assign({}, primary);
+  const seen=new Set([lower(out.email)].filter(Boolean));
+  let alt=(out.alternate_emails||[]).slice();
+  (alt||[]).forEach(a=>seen.add(lower(a)));
+
+  others.forEach(raw=>{
+    const c=Object.assign({}, raw, EDITS[raw.id]||{});
+    if(!out.email && c.email){ out.email=c.email; seen.add(lower(c.email)); }
+    [c.email].concat(c.alternate_emails||[]).forEach(a=>{
+      if(a && !seen.has(lower(a))){ alt.push(a); seen.add(lower(a)); }
+    });
+    ['display_name','company','discipline','stage'].forEach(k=>{
+      if(!out[k] && c[k]) out[k]=c[k];
+    });
+    if((!out.kind || out.kind==='unknown') && c.kind && c.kind!=='unknown')
+      out.kind=c.kind;
+    out.phone=uniq((out.phone||[]).concat(c.phone||[]));
+    out.links=uniq((out.links||[]).concat(c.links||[]));
+    if(c.notes && String(out.notes||'').indexOf(c.notes)===-1)
+      out.notes=[out.notes,c.notes].filter(Boolean).join('\n\n---\n');
+    out.match_evidence=uniq((out.match_evidence||[]).concat(c.match_evidence||[]));
+    out.source_rows=(out.source_rows||[]).concat(c.source_rows||[]);
+    out.message_count=(out.message_count||0)+(c.message_count||0);
+    out.candidates=dedupeCandidates((out.candidates||[]).concat(c.candidates||[]));
+    out.meetings=unionMeetings(out.meetings, c.meetings);
+    out.first_seen=minDate(out.first_seen, c.first_seen);
+    out.last_seen=maxDate(out.last_seen, c.last_seen);
+  });
+
+  /* An address that became the primary must not also sit in alternates. */
+  out.alternate_emails=uniq(alt.filter(a=>lower(a)!==lower(out.email)));
+  out.merged_from=others.map(o=>o.id);
+  return out;
+}
+
+function dedupeCandidates(list){
+  const seen=new Set(), out=[];
+  list.forEach(k=>{
+    const key=lower(k && k.email);
+    if(!key || seen.has(key)) return;
+    seen.add(key); out.push(k);
+  });
+  return out;
+}
+
+function unionMeetings(a,b){
+  if(!a) return b||null;
+  if(!b) return a;
+  const dates=uniq((a.dates||[]).concat(b.dates||[])).sort();
+  return {source:a.source||b.source,
+          matched_via:a.matched_via||b.matched_via,
+          matched_address:a.matched_address||b.matched_address,
+          count:dates.length, first:dates[0]||null,
+          last:dates[dates.length-1]||null, dates:dates,
+          cancelled:(a.cancelled||0)+(b.cancelled||0)};
+}
+function minDate(a,b){ if(!a) return b||null; if(!b) return a; return a<b?a:b; }
+function maxDate(a,b){ if(!a) return b||null; if(!b) return a; return a>b?a:b; }
 
 /* ---- tabs ---- */
 const VIEWS=[['digest','Digest'],['crm','CRM'],['settings','Settings']];
@@ -1089,6 +1221,11 @@ function passesFilter(c,f){
      like a deletion without being one. */
   if(f==='deleted')     return DELETED.has(c.id);
   if(DELETED.has(c.id)) return false;
+  /* Absorbed by a merge: the row is gone, its content lives on the
+     primary. Never listed, not even under Deleted. */
+  if(ABSORBED.has(c.id)) return false;
+  if(f==='added')       return !!c._added;
+  if(f==='merged')      return MERGES.some(m=>m.into===c.id);
   if(f==='candidates')  return (c.candidates||[]).length>0;
   if(f==='met')         return !!c.meetings;
   if(f==='confirmed')   return !!c.confirmed;
@@ -1105,10 +1242,11 @@ function renderCrm(){
 
   const q=(document.getElementById('q').value||'').trim().toLowerCase();
   const f=document.getElementById('filter').value;
-  const shown=DATA.contacts.map(merged)
-    .filter(c=>matchesQuery(c,q) && passesFilter(c,f));
+  ABSORBED=absorbed();
+  const all=baseContacts().map(merged);
+  const shown=all.filter(c=>matchesQuery(c,q) && passesFilter(c,f));
 
-  const confirmed=DATA.contacts.map(merged).filter(c=>c.confirmed).length;
+  const confirmed=all.filter(c=>c.confirmed && !ABSORBED.has(c.id)).length;
   document.getElementById('crmCount').textContent =
     (shown.length===DATA.contacts.length
       ? `${shown.length} shown`
@@ -1134,6 +1272,8 @@ function renderCrm(){
         <span class="ad${c.email?'':' none'}">${esc(c.email||'no address')}</span>
         <span class="st">
           ${DELETED.has(c.id)?'<span class="gone-tag">deleted</span>':''}
+          ${c._added?'<span class="new-tag">new</span>':''}
+          ${(c.merged_from||[]).length?`<span class="merge-tag">+${c.merged_from.length}</span>`:''}
           ${c.meetings?`<span class="met">${c.meetings.count}&times; met</span>`:''}
           ${isEdited(c)?'<span class="edited">edited</span>':''}
         </span>
@@ -1261,6 +1401,7 @@ function renderBulk(){
       ${toConfirm?'':'disabled'}>Confirm ${toConfirm||''}</button>
     <button class="btn" onclick="bulkConfirm(false)"
       ${toUnconfirm?'':'disabled'}>Unconfirm ${toUnconfirm||''}</button>
+    ${n>1?`<button class="btn" onclick="askMerge()">Merge ${n}</button>`:''}
     ${toRestore?`<button class="btn" onclick="bulkRestore()">Restore ${toRestore}</button>`:''}
     ${toDelete?`<button class="btn danger" onclick="askDelete()">Delete ${toDelete}</button>`:''}
     <span class="sp"></span>
@@ -1288,6 +1429,74 @@ function bulkDelete(ids){
   saveJson(DEL_KEY,[...DELETED]);
   SELECTED.clear();
   if(current && DELETED.has(current)) closeContact(); else renderCrm();
+}
+
+/* ---- merge -------------------------------------------------------------
+   Which record survives is the whole decision, so it is asked rather than
+   inferred. A default is offered — the one already carrying the most —
+   but the reader picks.
+   ---------------------------------------------------------------------- */
+function mergeScore(c){
+  return (c.email?1000:0) + ((c.meetings||{}).count||0)*10
+       + (c.company?5:0) + (c.display_name?5:0)
+       + String(c.notes||'').length/1000;
+}
+
+function askMerge(){
+  const picked=[...SELECTED].map(id=>byId[id]).filter(Boolean);
+  if(picked.length<2) return;
+  const ranked=picked.map(merged).sort((a,b)=>mergeScore(b)-mergeScore(a));
+  const choices=ranked.map(c=>({
+    value:c.id,
+    label:`<b>${esc(contactLabel(c))}</b>`
+      + `<span class="cmeta">${esc(c.email||'no address')}`
+      + `${c.company?' · '+esc(c.company):''}`
+      + `${(c.meetings||{}).count?' · '+c.meetings.count+' met':''}</span>`}));
+  askModal(`Merge ${picked.length} contacts`,
+    `Everything is combined into the record you keep: addresses become `
+    + `alternates, phone numbers and links are unioned, and notes are `
+    + `concatenated — nothing is discarded. The others stop appearing as `
+    + `rows.<br><br><b>contacts.json is not changed</b> until you export `
+    + `and run apply_edits.py.<br><br>Which record do you want to keep?`,
+    [{label:'Merge', cls:'primary', fn:(into)=>doMerge(into, picked)},
+     {label:'Cancel', safe:true}],
+    choices);
+}
+
+function doMerge(into, picked){
+  if(!into) return;
+  const from=picked.map(c=>c.id).filter(id=>id!==into);
+  if(!from.length) return;
+  /* Merging a record that had itself absorbed others rolls those in too,
+     so a chain cannot leave an orphan pointing at a hidden row. */
+  const carried=[];
+  MERGES.filter(m=>from.indexOf(m.into)>-1).forEach(m=>{
+    m.from.forEach(id=>carried.push(id));
+  });
+  MERGES=MERGES.filter(m=>from.indexOf(m.into)===-1);
+  const existing=MERGES.find(m=>m.into===into);
+  const all=uniq(from.concat(carried));
+  if(existing) existing.from=uniq(existing.from.concat(all));
+  else MERGES.push({into:into, from:all});
+  saveJson(MERGE_KEY,MERGES);
+  SELECTED.clear();
+  if(current && all.indexOf(current)>-1) closeContact();
+  renderCrm();
+}
+
+function unmerge(id){
+  const m=MERGES.find(x=>x.into===id);
+  if(!m) return;
+  askModal('Undo this merge?',
+    `<b>${m.from.length} ${m.from.length===1?'record':'records'}</b> will `
+    + `become separate rows again. Nothing was written to contacts.json, `
+    + `so nothing is lost.`,
+    [{label:'Undo merge', fn:()=>{
+        MERGES=MERGES.filter(x=>x.into!==id);
+        saveJson(MERGE_KEY,MERGES);
+        renderCrm(); if(current) drawContact();
+      }},
+     {label:'Cancel', safe:true}]);
 }
 
 function bulkRestore(){
@@ -1347,8 +1556,11 @@ function openContact(id){
 
 function drawContact(){
   const base=byId[current];
-  const c=merged(base);
-  document.getElementById('dTitle').textContent=contactLabel(c);
+  if(!base) return;
+  const isNew=current===NEW_ID;
+  const c=isNew?base:merged(base);
+  document.getElementById('dTitle').textContent =
+    isNew ? 'New contact' : contactLabel(c);
 
   const listField=(k,label,hint)=>field(k,label,
     (Array.isArray(c[k])?c[k].join(', '):c[k]),hint);
@@ -1356,11 +1568,15 @@ function drawContact(){
   let html='';
   html+=field('display_name','Name',c.display_name);
   html+=field('email','Primary address',c.email,
-    c.email?'':'Empty. Accept a candidate below, or type one.');
+    c.email ? ''
+      : (isNew ? 'Optional, but then give it a name.'
+         : ((c.candidates||[]).length
+            ? 'Empty. Accept a candidate below, or type one.'
+            : 'Empty. Type one if you know it.')));
   html+=field('company','Company',c.company);
   html+=`<div class="f"><label for="f_discipline">Discipline</label>
     <select id="f_discipline" onchange="edit('discipline',this.value)">
-      ${['','music','pr','pr_co','web3'].map(v=>
+      ${['','music','pr','pr_co','web3','regen'].map(v=>
         `<option value="${v}"${(c.discipline||'')===v?' selected':''}>${v||'—'}</option>`
       ).join('')}
     </select></div>`;
@@ -1423,6 +1639,32 @@ function drawContact(){
     </div>`;
   }
 
+  /* A merge is reversible right up until apply_edits.py runs, so the panel
+     says what was absorbed and offers the undo. */
+  const mergedFrom=(c.merged_from||[]);
+  if(mergedFrom.length){
+    html+=`<div class="ro"><b>Merged from ${mergedFrom.length}
+      ${mergedFrom.length===1?'record':'records'}</b>
+      <p style="margin:4px 0 10px;font-size:13px">Their addresses, phone
+      numbers, links and notes are all on this record. Nothing was written
+      to contacts.json yet.</p>
+      ${mergedFrom.map(id=>{
+        const o=byId[id];
+        return `<div class="cand"><div>${esc(o?contactLabel(o):id)}</div>
+          <div class="ce">${esc((o&&o.email)||'no address')}</div></div>`;
+      }).join('')}
+      <button class="btn" onclick="unmerge('${esc(c.id)}')"
+        style="margin-top:4px">Undo merge</button>
+    </div>`;
+  }
+
+  /* A hand-added contact has no import to describe. */
+  if(isNew || c._added){
+    document.getElementById('dBody').innerHTML=html;
+    updateDrawerState();
+    return;
+  }
+
   const seen=(c.first_seen||c.last_seen)
     ? `${(c.first_seen||'?').slice(0,10)} → ${(c.last_seen||'?').slice(0,10)}` : '—';
   html+=`<div class="ro"><b>From the import</b>
@@ -1470,14 +1712,95 @@ function acceptCandidate(address){
 
 function updateDrawerState(){
   const n=Object.keys(draft).length;
-  document.getElementById('dSave').disabled = n===0;
-  document.getElementById('dState').textContent = n
-    ? `${n} unsaved ${n===1?'change':'changes'}`
-    : (isEdited(byId[current]) ? 'saved locally' : 'no local edits');
+  const isNew=current===NEW_ID;
+  const save=document.getElementById('dSave');
+  save.disabled = isNew ? false : n===0;
+  save.textContent = isNew ? 'Create contact' : 'Save';
+  document.getElementById('dRevert').textContent = isNew ? 'Cancel' : 'Revert';
+  document.getElementById('dState').textContent = isNew
+    ? 'not created yet'
+    : (n ? `${n} unsaved ${n===1?'change':'changes'}`
+         : (isEdited(byId[current]) ? 'saved locally' : 'no local edits'));
+}
+
+/* ---- adding a contact by hand -----------------------------------------
+   The drawer is reused rather than duplicated: a blank record is put in
+   the index under a sentinel id, and Save turns it into a real one. Ids
+   are prefixed `hand-` so provenance is obvious in the store and in any
+   later diff.
+   ---------------------------------------------------------------------- */
+function blankContact(){
+  return {id:NEW_ID, _added:true, display_name:'', email:'',
+    alternate_emails:[], company:'', kind:'person', discipline:'', stage:'',
+    notes:'', phone:[], links:[], confirmed:false, confirmed_at:null,
+    match_confidence:null, match_evidence:['added by hand'], candidates:[],
+    first_seen:null, last_seen:null, message_count:0,
+    same_company_others:[], source_rows:[], meetings:null};
+}
+
+function newContact(){
+  guard(()=>{
+    byId[NEW_ID]=blankContact();
+    current=NEW_ID; draft={};
+    drawContact();
+    document.getElementById('drawer').classList.add('on');
+    document.getElementById('scrim').classList.add('on');
+    const name=document.getElementById('f_display_name');
+    if(name) name.focus();
+  });
+}
+
+function hashId(text){
+  let h=0;
+  for(let i=0;i<text.length;i++){ h=(h*31 + text.charCodeAt(i))|0; }
+  return Math.abs(h).toString(36).slice(0,6).padStart(6,'0');
+}
+
+function slugify(text){
+  return String(text||'').toLowerCase()
+    .normalize('NFKD').replace(/[̀-ͯ]/g,'')
+    .replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'') || 'contact';
+}
+
+function createContact(){
+  const c=Object.assign(blankContact(), draft);
+  if(!String(c.display_name||'').trim() && !String(c.email||'').trim()){
+    askModal('Needs a name or an address',
+      'A contact with neither cannot be told apart from any other. Fill in '
+      + 'at least one.',[{label:'OK', safe:true}]);
+    return;
+  }
+  const label=String(c.display_name||'').trim()
+    || String(c.email||'').split('@')[0];
+  c.id='hand-'+slugify(label)+'-'
+     +hashId(`${c.display_name}|${c.email}|${Date.now()}`);
+  delete c.merged_from;
+  ADDED.push(c);
+  const ok=saveJson(ADD_KEY,ADDED);
+  reindex();
+  delete byId[NEW_ID];
+  current=c.id; draft={};
+  drawContact(); renderCrm();
+  if(!ok) askModal('Could not save',
+    'This browser refused to write to localStorage, so the new contact is '
+    + 'in memory only and will be lost on reload.',[{label:'OK', safe:true}]);
 }
 
 function saveContact(){
+  if(current===NEW_ID){ createContact(); return; }
   if(!Object.keys(draft).length) return;
+  /* An added contact is stored whole, not as a diff against a build-time
+     record that does not exist. */
+  const existing=ADDED.find(c=>c.id===current);
+  if(existing){
+    Object.assign(existing, draft);
+    const okAdd=saveJson(ADD_KEY,ADDED);
+    reindex(); draft={}; drawContact(); renderCrm();
+    if(!okAdd) askModal('Could not save',
+      'This browser refused to write to localStorage.',
+      [{label:'OK', safe:true}]);
+    return;
+  }
   EDITS[current]=Object.assign({}, EDITS[current]||{}, draft);
   const ok=saveJson(EDIT_KEY,EDITS);
   draft={};
@@ -1490,7 +1813,25 @@ function saveContact(){
 }
 
 function revertContact(){
+  if(current===NEW_ID){          /* nothing was created; just walk away */
+    draft={}; delete byId[NEW_ID]; closeContact(); return;
+  }
   draft={};
+  const added=ADDED.find(c=>c.id===current);
+  if(added){
+    /* A hand-added contact has no build-time version to revert to, so
+       reverting means removing it. Asked, because it is a deletion. */
+    askModal('Remove this contact?',
+      `<b>${esc(contactLabel(merged(added)))}</b> was added by hand, so `
+      + `there is no stored version to revert to. Reverting removes it.`,
+      [{label:'Remove', cls:'danger', fn:()=>{
+          ADDED=ADDED.filter(c=>c.id!==current);
+          saveJson(ADD_KEY,ADDED);
+          reindex(); closeContact();
+        }},
+       {label:'Keep it', safe:true}]);
+    return;
+  }
   delete EDITS[current];
   saveJson(EDIT_KEY,EDITS);
   drawContact();
@@ -1511,10 +1852,14 @@ function closeContact(){
    ---------------------------------------------------------------------- */
 let modalActions=[];
 
-function askModal(title, body, actions){
+function askModal(title, body, actions, choices){
   modalActions=actions;
   document.getElementById('mTitle').textContent=title;
-  document.getElementById('mBody').innerHTML=body;
+  document.getElementById('mBody').innerHTML=body
+    + (choices ? `<div class="choices">` + choices.map((c,i)=>
+        `<label class="choice"><input type="radio" name="mchoice"
+           value="${esc(c.value)}"${i===0?' checked':''}>
+         <span>${c.label}</span></label>`).join('') + `</div>` : '');
   document.getElementById('mFoot').innerHTML=actions.map((a,i)=>
     `<button class="btn ${a.cls||''}" onclick="modalPick(${i})">${esc(a.label)}</button>`
   ).join('');
@@ -1535,8 +1880,10 @@ function closeModal(){
 
 function modalPick(i){
   const action=modalActions[i];
+  const chosen=document.querySelector('input[name=mchoice]:checked');
+  const value=chosen?chosen.value:null;
   closeModal();
-  if(action && action.fn) action.fn();
+  if(action && action.fn) action.fn(value);
 }
 
 /* ---- unsaved-changes guard --------------------------------------------
@@ -1583,13 +1930,15 @@ document.addEventListener('keydown',e=>{
 
 /* ---- export ---- */
 function exportEdits(){
-  const n=Object.keys(EDITS).length + DELETED.size;
+  const n=Object.keys(EDITS).length + DELETED.size
+        + ADDED.length + MERGES.length;
   if(!n){ askModal('Nothing to export',
     'No local edits or deletions are stored in this browser.',
     [{label:'OK', safe:true}]); return; }
   const blob=new Blob([JSON.stringify(
     {version:1,exported_at:new Date().toISOString(),
-     edits:EDITS,deleted:[...DELETED]},null,2)],
+     edits:EDITS,deleted:[...DELETED],
+     added:ADDED,merges:MERGES},null,2)],
     {type:'application/json'});
   const a=document.createElement('a');
   a.href=URL.createObjectURL(blob);
@@ -1598,16 +1947,18 @@ function exportEdits(){
 }
 function clearEdits(){
   const n=Object.keys(EDITS).length, d=DELETED.size;
-  if(!n && !d){ askModal('Nothing to discard',
+  if(!n && !d && !ADDED.length && !MERGES.length){ askModal('Nothing to discard',
     'This browser holds no local edits.',[{label:'OK', safe:true}]); return; }
   askModal('Discard all local changes?',
-    `<b>${n} edited ${n===1?'contact':'contacts'}</b> and `
+    `<b>${n} edited</b>, <b>${ADDED.length} added by hand</b>, `
+    + `<b>${MERGES.length} merge${MERGES.length===1?'':'s'}</b> and `
     + `<b>${d} deletion${d===1?'':'s'}</b> will be thrown away. `
     + `contacts.json is untouched either way.`,
     [{label:'Discard all', cls:'danger', fn:()=>{
-        EDITS={}; DELETED=new Set();
+        EDITS={}; DELETED=new Set(); ADDED=[]; MERGES=[];
         saveJson(EDIT_KEY,EDITS); saveJson(DEL_KEY,[]);
-        renderCrm(); renderSettings();
+        saveJson(ADD_KEY,ADDED); saveJson(MERGE_KEY,MERGES);
+        reindex(); renderCrm(); renderSettings();
       }},
      {label:'Cancel', safe:true}]);
 }
@@ -1661,6 +2012,8 @@ function renderSettings(){
          Export them and run <code class="path">apply_edits.py</code> to fold them
          back into the store.</p>
       <dl class="kv"><dt>Contacts edited</dt><dd>${edits}</dd>
+        <dt>Added by hand</dt><dd>${ADDED.length}</dd>
+        <dt>Pending merges</dt><dd>${MERGES.length}</dd>
         <dt>Marked deleted</dt><dd>${DELETED.size}</dd></dl>
       <div style="margin-top:12px;display:flex;gap:9px">
         <button class="btn primary" onclick="exportEdits()">Export edits</button>

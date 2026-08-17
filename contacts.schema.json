@@ -35,7 +35,7 @@
           "enum": ["person", "organisation"],
           "$comment": "Which matching path applied. Venues and companies are organisations."
         },
-        "discipline": {"enum": ["music", "pr", "pr_co", "web3", null]},
+        "discipline": {"enum": ["music", "pr", "pr_co", "web3", "regen", null]},
         "phone": {"type": "array", "items": {"type": "string"}},
         "links": {"type": "array", "items": {"type": "string"}},
 

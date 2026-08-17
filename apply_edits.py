@@ -1,28 +1,41 @@
 #!/usr/bin/env python3
-"""Fold edits exported from the CRM tab back into contacts.json.
+"""Fold changes exported from the CRM tab back into contacts.json.
 
     ./venv/bin/python apply_edits.py mailroom-edits.json --dry-run
     ./venv/bin/python apply_edits.py mailroom-edits.json
 
 The page cannot write to contacts.json — it opens from a file:// URL with
-no server — so edits accumulate in localStorage and leave via "Export
+no server — so changes accumulate in localStorage and leave via "Export
 edits". This is the other half of that loop.
+
+Four kinds of change, applied in this order:
+
+  added    whole contact records typed in by hand
+  edits    field changes against an existing record
+  merges   several records combined into one, the others removed
+  deleted  records removed outright
+
+Order matters. Additions land first so a merge or an edit can name one.
+Merges run after edits so they combine the corrected values. Deletions
+run last, because a record deleted outright should not also be merged.
 
 Deliberately cautious, because this is the only script in the repo that
 writes to a store the pipeline also generates:
 
-- Dry run by default is NOT assumed; pass --dry-run to preview. But every
-  run prints a field-by-field diff before touching anything, and a
+- Every run prints the full diff before touching anything, and a
   timestamped backup is written first.
-- Only the fields the page can edit are accepted. An export naming
+- Only fields the page can edit are accepted in `edits`. An export naming
   anything else is refused rather than partially applied.
-- An unknown contact id is refused. Ids are content-derived, so an
-  unknown one means the export came from a different import and applying
-  it would write edits onto the wrong people.
-- Deletions are listed separately from field changes and require typing
-  the word "delete" (or --yes). An edit can be edited back; a removed
-  contact only exists in the backup.
-- Nothing here touches data/ or any mailbox.
+- An unknown contact id is refused everywhere it appears. Ids are
+  content-derived, so an unknown one means the export came from a
+  different import and applying it would write onto the wrong people.
+- Anything that removes a record — a merge or a deletion — requires
+  typing "delete" (or --yes). An edit can be edited back; a removed
+  record only exists in the backup.
+- Nothing here touches data/, the calendar store, or any mailbox.
+
+The merge rules mirror unionInto() in build_app.py, which computes the
+same union for display. This side is authoritative.
 """
 
 import argparse
@@ -35,14 +48,14 @@ from datetime import datetime
 ROOT = os.path.dirname(os.path.abspath(__file__))
 CONTACTS_FILE = os.path.join(ROOT, "contacts.json")
 
-# Must match EDITABLE_FIELDS in build_app.py. Anything outside this set is
-# refused: the page has no way to produce it, so its presence means the
-# export was hand-edited or came from another tool.
+# Must match EDITABLE_FIELDS in build_app.py.
 EDITABLE = {"display_name", "email", "company", "discipline", "kind",
             "stage", "notes", "phone", "links", "confirmed"}
 
-# Written back under a different name than the page uses.
 FIELD_MAP = {"first_seen": "first_seen_iso", "last_seen": "last_seen_iso"}
+
+# Scalars a merge may fill on the primary, but never overwrite.
+FILL_SCALARS = ("display_name", "company", "discipline", "stage")
 
 
 def load(path):
@@ -61,13 +74,122 @@ def describe(value):
     return str(value)
 
 
+def label_of(contact):
+    return (contact.get("display_name") or contact.get("company")
+            or contact.get("id"))
+
+
+def lower(value):
+    return str(value or "").lower()
+
+
+def uniq(values):
+    seen, out = set(), []
+    for value in values:
+        if value and value not in seen:
+            seen.add(value)
+            out.append(value)
+    return out
+
+
+def union_meetings(a, b):
+    if not a:
+        return b or None
+    if not b:
+        return a
+    dates = sorted(set((a.get("dates") or []) + (b.get("dates") or [])))
+    return {
+        "source": a.get("source") or b.get("source"),
+        "matched_via": a.get("matched_via") or b.get("matched_via"),
+        "matched_address": a.get("matched_address") or b.get("matched_address"),
+        "count": len(dates),
+        "first": dates[0] if dates else None,
+        "last": dates[-1] if dates else None,
+        "dates": dates,
+        "cancelled": (a.get("cancelled") or 0) + (b.get("cancelled") or 0),
+    }
+
+
+def union_into(primary, others):
+    """Combine `others` into `primary`, additively. Mirrors the JS.
+
+    `confirmed` is never inherited — a merge is not a verification — and
+    `email` is only taken when the primary has none; the rest become
+    alternates so no address is lost or silently promoted.
+    """
+    out = dict(primary)
+    seen = {lower(out.get("email"))} - {""}
+    alternates = list(out.get("alternate_emails") or [])
+    seen.update(lower(a) for a in alternates)
+
+    for other in others:
+        if not out.get("email") and other.get("email"):
+            out["email"] = other["email"]
+            seen.add(lower(other["email"]))
+        for address in [other.get("email")] + list(
+                other.get("alternate_emails") or []):
+            if address and lower(address) not in seen:
+                alternates.append(address)
+                seen.add(lower(address))
+
+        for key in FILL_SCALARS:
+            if not out.get(key) and other.get(key):
+                out[key] = other[key]
+        if out.get("kind") in (None, "", "unknown"):
+            if other.get("kind") not in (None, "", "unknown"):
+                out["kind"] = other["kind"]
+
+        out["phone"] = uniq(list(out.get("phone") or [])
+                            + list(other.get("phone") or []))
+        out["links"] = uniq(list(out.get("links") or [])
+                            + list(other.get("links") or []))
+
+        note = (other.get("notes") or "").strip()
+        if note and note not in (out.get("notes") or ""):
+            out["notes"] = "\n\n---\n".join(
+                p for p in [(out.get("notes") or "").strip(), note] if p)
+
+        out["match_evidence"] = uniq(list(out.get("match_evidence") or [])
+                                     + list(other.get("match_evidence") or []))
+        out["message_count"] = ((out.get("message_count") or 0)
+                                + (other.get("message_count") or 0))
+        out["meetings"] = union_meetings(out.get("meetings"),
+                                         other.get("meetings"))
+
+        # Candidate lists are unioned by address.
+        combined, taken = [], set()
+        for cand in (list(out.get("unconfirmed_candidates") or [])
+                     + list(other.get("unconfirmed_candidates") or [])):
+            key = lower(cand.get("email"))
+            if key and key not in taken:
+                taken.add(key)
+                combined.append(cand)
+        out["unconfirmed_candidates"] = combined
+
+        rows = ((out.get("source") or {}).get("rows") or []) + \
+               ((other.get("source") or {}).get("rows") or [])
+        source = dict(out.get("source") or {})
+        source["rows"] = rows
+        out["source"] = source
+
+        for key, pick in (("first_seen_iso", min), ("last_seen_iso", max)):
+            values = [v for v in (out.get(key), other.get(key)) if v]
+            out[key] = pick(values) if values else None
+
+    out["alternate_emails"] = uniq(
+        [a for a in alternates if lower(a) != lower(out.get("email"))])
+    out["merged_from"] = uniq(list(out.get("merged_from") or [])
+                              + [o.get("id") for o in others])
+    return out
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("export", help="mailroom-edits.json from the CRM tab")
     parser.add_argument("--dry-run", action="store_true",
                         help="show the diff and exit without writing")
     parser.add_argument("--yes", action="store_true",
-                        help="skip the typed confirmation for deletions")
+                        help="skip the typed confirmation for removals")
     args = parser.parse_args()
 
     payload = load(args.export)
@@ -75,20 +197,47 @@ def main():
     if not isinstance(edits, dict):
         sys.exit(f"{args.export} has no 'edits' object — is it an export?")
     deleted = payload.get("deleted") or []
-    if not isinstance(deleted, list):
-        sys.exit(f"{args.export} has a 'deleted' key that is not a list")
+    added = payload.get("added") or []
+    merges = payload.get("merges") or []
+    for name, value in (("deleted", deleted), ("added", added),
+                        ("merges", merges)):
+        if not isinstance(value, list):
+            sys.exit(f"{args.export}: '{name}' is not a list")
 
     store = load(CONTACTS_FILE)
     contacts = store.get("contacts") or []
     by_id = {c.get("id"): c for c in contacts}
 
-    unknown = [cid for cid in list(edits) + list(deleted) if cid not in by_id]
+    # --- additions, first, so later stages can reference them ------------
+    new_records = []
+    for record in added:
+        cid = record.get("id")
+        if not cid:
+            sys.exit("refusing to apply: an added contact has no id")
+        if cid in by_id:
+            sys.exit(f"refusing to apply: added contact id {cid} already "
+                     f"exists in the store")
+        if not (record.get("display_name") or record.get("email")):
+            sys.exit(f"refusing to apply: added contact {cid} has neither a "
+                     f"name nor an address")
+        clean = {k: v for k, v in record.items() if not k.startswith("_")}
+        clean.setdefault("source", {"import": "hand-entry", "rows": []})
+        clean["confirmed"] = bool(clean.get("confirmed"))
+        new_records.append(clean)
+        by_id[cid] = clean
+
+    # --- referential checks ---------------------------------------------
+    referenced = list(edits) + list(deleted)
+    for merge in merges:
+        referenced.append(merge.get("into"))
+        referenced += list(merge.get("from") or [])
+    unknown = [cid for cid in referenced if cid not in by_id]
     if unknown:
         sys.exit(f"refusing to apply: {len(unknown)} contact id(s) are not in "
                  f"{os.path.basename(CONTACTS_FILE)}.\n"
                  f"  Ids are derived from the source rows, so an unknown id "
                  f"means this export came from a different import.\n"
-                 f"  First few: {', '.join(unknown[:3])}")
+                 f"  First few: {', '.join(str(u) for u in unknown[:3])}")
 
     bad_fields = sorted({f for fields in edits.values() for f in fields}
                         - EDITABLE)
@@ -96,74 +245,107 @@ def main():
         sys.exit(f"refusing to apply: export contains non-editable field(s): "
                  f"{', '.join(bad_fields)}")
 
+    absorbed = {cid for m in merges for cid in (m.get("from") or [])}
+    overlap = absorbed & set(deleted)
+    if overlap:
+        sys.exit(f"refusing to apply: {len(overlap)} contact(s) are both "
+                 f"merged and deleted. Resolve that in the CRM tab first.")
+
+    # --- field edits -----------------------------------------------------
     changes = []
     for cid, fields in edits.items():
         contact = by_id[cid]
         for field, new in fields.items():
             target = FIELD_MAP.get(field, field)
-            old = contact.get(target)
-            if old != new:
-                changes.append((cid, contact, target, old, new))
+            if contact.get(target) != new:
+                changes.append((cid, contact, target, new))
 
-    label_of = lambda c: (c.get("display_name") or c.get("company")
-                          or c.get("id"))
-
-    # Deletions are separate from edits and far more destructive: an edit
-    # can be edited back, a removed contact is gone from the store. They
-    # are listed apart, and a removal that would also carry field edits
-    # applies the removal only.
     removals = [by_id[cid] for cid in deleted if cid in by_id]
     changes = [c for c in changes if c[0] not in set(deleted)]
 
-    if not changes and not removals:
+    if not (changes or removals or new_records or merges):
         print("nothing to apply — the store already matches the export")
         return
 
+    # --- report ----------------------------------------------------------
+    if new_records:
+        print(f"{len(new_records)} contact(s) to ADD:\n")
+        for record in new_records:
+            print(f"  + {label_of(record)}  [{record['id']}]"
+                  f"  {record.get('email') or 'no address'}")
+        print()
+
     if changes:
-        print(f"{len(changes)} change(s) across "
+        print(f"{len(changes)} field change(s) across "
               f"{len({c[0] for c in changes})} contact(s):\n")
         last = None
-        for cid, contact, field, old, new in changes:
+        for cid, contact, field, new in changes:
             if cid != last:
                 print(f"  {label_of(contact)}  [{cid}]")
                 last = cid
-            print(f"      {field}: {describe(old)}  ->  {describe(new)}")
+            print(f"      {field}: {describe(contact.get(field))}"
+                  f"  ->  {describe(new)}")
+        print()
+
+    if merges:
+        total = sum(len(m.get("from") or []) for m in merges)
+        print(f"{len(merges)} merge(s), absorbing {total} record(s):\n")
+        for merge in merges:
+            primary = by_id[merge["into"]]
+            print(f"  {label_of(primary)}  [{merge['into']}]  keeps")
+            for cid in merge.get("from") or []:
+                other = by_id[cid]
+                print(f"      absorbs {label_of(other)}  [{cid}]"
+                      f"  {other.get('email') or 'no address'}")
+        print("\n  Absorbed records are removed. Addresses become alternates, "
+              "notes are concatenated, nothing is discarded.")
+        print()
 
     if removals:
-        print(f"\n{len(removals)} contact(s) to DELETE:\n")
+        print(f"{len(removals)} contact(s) to DELETE:\n")
         for contact in removals:
-            meetings = (contact.get("meetings") or {}).get("count")
-            extra = f", {meetings} meetings" if meetings else ""
+            count = (contact.get("meetings") or {}).get("count")
+            extra = f", {count} meetings" if count else ""
             print(f"  - {label_of(contact)}  [{contact.get('id')}]"
                   f"  {contact.get('email') or 'no address'}{extra}")
-        print("\n  These rows are removed from contacts.json. The backup "
-              "below is the only way back.")
+        print()
+
+    if removals or merges:
+        print("  Removals are irreversible outside the backup written below.")
 
     if args.dry_run:
         print("\ndry run — nothing written")
         return
 
-    if removals and not args.yes:
-        answer = input(f"\ndelete {len(removals)} contact(s)? type 'delete' "
-                       f"to confirm: ").strip().lower()
+    gone = absorbed | {c.get("id") for c in removals}
+    if gone and not args.yes:
+        answer = input(f"\nremove {len(gone)} record(s)? type 'delete' to "
+                       f"confirm: ").strip().lower()
         if answer != "delete":
             sys.exit("aborted — nothing written")
 
+    # --- write -----------------------------------------------------------
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     backup = f"{CONTACTS_FILE}.{stamp}.bak"
     shutil.copy2(CONTACTS_FILE, backup)
     os.chmod(backup, 0o600)
 
-    for _, contact, field, _, new in changes:
+    contacts = contacts + new_records
+
+    for _, contact, field, new in changes:
         contact[field] = new
         # setdefault is wrong here: populate_contacts.py writes the key with
-        # a null value, so the key exists and setdefault never fires. Test
-        # the value, not the key.
+        # a null value, so the key exists and setdefault never fires.
         if field == "confirmed" and new and not contact.get("confirmed_at"):
             contact["confirmed_at"] = datetime.now().astimezone().isoformat()
 
-    if removals:
-        gone = {c.get("id") for c in removals}
+    for merge in merges:
+        primary = by_id[merge["into"]]
+        others = [by_id[cid] for cid in (merge.get("from") or [])
+                  if cid in by_id]
+        primary.update(union_into(primary, others))
+
+    if gone:
         contacts = [c for c in contacts if c.get("id") not in gone]
 
     store["contacts"] = contacts
@@ -171,8 +353,9 @@ def main():
         json.dump(store, handle, indent=2, ensure_ascii=False)
     os.chmod(CONTACTS_FILE, 0o600)
 
-    print(f"\napplied. {len(changes)} field change(s), "
-          f"{len(removals)} deletion(s). backup at {os.path.basename(backup)}")
+    print(f"\napplied. {len(new_records)} added, {len(changes)} field "
+          f"change(s), {len(merges)} merge(s), {len(gone)} record(s) removed.")
+    print(f"{len(contacts)} contacts now. backup at {os.path.basename(backup)}")
     print("re-run build_app.py to regenerate the page, then use "
           "'Discard all' in Settings to clear the local copies.")
 
