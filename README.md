@@ -7,10 +7,36 @@ normalised dataset.
 
 | Route | Guarantee |
 |---|---|
-| Gmail | Token scope is `gmail.readonly`. It cannot send, draft, label or delete — enforced by Google, not by this code. Only `messages.list`, `messages.get` and `getProfile` are called. |
-| IMAP | Every mailbox is opened with `SELECT ... (readonly=True)` (EXAMINE), and every fetch uses `BODY.PEEK[]`. Neither marks messages `\Seen`. No `STORE`, `APPEND`, `COPY`, `EXPUNGE` or `DELETE` appears anywhere in the codebase. |
+| Gmail | The fetch token's scope is `gmail.readonly`. It cannot send, draft, label or delete — enforced by Google, not by this code. Only `messages.list`, `messages.get` and `getProfile` are called. |
+| IMAP | Every mailbox is opened with `SELECT ... (readonly=True)` (EXAMINE), and every fetch uses `BODY.PEEK[]`. Neither marks messages `\Seen`. |
 
-Your 81 unread messages stay unread. `unread` is captured as data, never changed.
+Fetching never changes anything. `unread` is captured as data.
+
+## The one write
+
+Marking a message read is the single exception, added on request so the
+digest can be worked through rather than re-read. It lives entirely in
+`mailroom/mark_read.py`:
+
+| Route | What it does | Credential |
+|---|---|---|
+| Gmail | Removes the `UNREAD` label via `messages.batchModify`. | `token_write_<key>.json`, scope `gmail.modify` |
+| IMAP | Sets `\Seen` via `UID STORE +FLAGS`. The only read-write `SELECT` in the codebase. | the password already in `.env` |
+
+Nothing else in the repo can write to a mailbox, and no code path anywhere
+sends, drafts, deletes, trashes, moves or archives. Write access is granted
+once, knowingly:
+
+```bash
+./venv/bin/python authorise_write.py --status
+./venv/bin/python authorise_write.py            # opens a consent screen
+./venv/bin/python authorise_write.py --revoke   # hands it back
+```
+
+Until you grant it, the Handled button marks messages handled locally and
+tells you the mailbox was not touched. `gmail.modify` is broader than this
+needs — Google has no narrower scope that can clear `UNREAD` — so the limit
+is enforced by `mark_read.py` having no other write call.
 
 ## Setup
 

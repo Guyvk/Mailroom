@@ -9,7 +9,7 @@ from datetime import timezone
 from email.header import decode_header, make_header
 from email.utils import getaddresses, parsedate_to_datetime
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 # --- headers ---------------------------------------------------------------
@@ -211,4 +211,26 @@ def build_record(*, account, direction, message_id, thread_id, headers,
         "body_raw": body_raw,
         "body_html": body_html or "",
         "has_html_only": bool(body_html and not body_text_raw),
+        "bulk": is_bulk(headers),
     }
+
+
+# Bulk mail announces itself. RFC 2369 List-Unsubscribe and RFC 2919 List-Id
+# are added by the sending platform, not guessed from the subject line, so
+# they separate "a machine sent this to a list" from "a person wrote to me"
+# far more reliably than any keyword can.
+#
+# Both routes already fetch whole messages — Gmail with format="full", IMAP
+# with BODY.PEEK[] — so these headers were arriving and being dropped at
+# parse time. Keeping them costs nothing extra on the wire.
+BULK_PRECEDENCE = {"bulk", "list", "junk", "auto_reply"}
+
+
+def is_bulk(headers):
+    if headers.get("list-unsubscribe") or headers.get("list-id"):
+        return True
+    if (headers.get("precedence") or "").strip().lower() in BULK_PRECEDENCE:
+        return True
+    # RFC 3834: anything auto-generated says so here.
+    auto = (headers.get("auto-submitted") or "").strip().lower()
+    return bool(auto and auto != "no")

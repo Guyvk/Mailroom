@@ -32,6 +32,7 @@ import os
 import sys
 from collections import Counter, defaultdict
 
+from mailroom import classify as classify_mod
 from mailroom import crm_lookup
 from mailroom.classify import BUCKETS, classify, thread_of
 from mailroom.redact import redact_record, summarise
@@ -98,6 +99,29 @@ def unescape_snippet(message):
 def sender_of(message):
     first = message["from"][0] if message.get("from") else {}
     return (first.get("name") or "").strip(), (first.get("email") or "").lower()
+
+
+def correspondents(messages):
+    """Addresses you have written to, and how many times.
+
+    Counts every recipient of every sent message. The archive holds 2,286
+    of them covering 927 people, which is a far deeper record of who you
+    actually deal with than anything the inbox alone can show.
+
+    cc counts. Someone you have only ever cc'd is still someone you know,
+    and the cost of including them is that a message lands in "Needs you"
+    for you to dismiss — much cheaper than the reverse.
+    """
+    tally = {}
+    for message in messages:
+        if message.get("direction") != "sent":
+            continue
+        for field in ("to", "cc"):
+            for person in message.get(field) or []:
+                address = (person.get("email") or "").strip().lower()
+                if address:
+                    tally[address] = tally.get(address, 0) + 1
+    return tally
 
 
 def initials(name, address):
@@ -184,6 +208,8 @@ def build():
     with open(MESSAGES_FILE) as handle:
         archive = json.load(handle)
 
+    classify_mod.set_correspondents(correspondents(archive["messages"]))
+
     inbox = [m for m in archive["messages"] if m["direction"] == "inbox"]
     inbox.sort(key=lambda m: m.get("date") or "", reverse=True)
 
@@ -215,6 +241,7 @@ def build():
             "body": body[:BODY_LIMIT] + ("\n\n[…truncated]" if truncated else ""),
             "redacted": clean.get("redacted") or {},
             "crm": crm_for(address),
+            "bulk": bool(message.get("bulk")),
         })
 
     # Two different denominators, kept apart deliberately. Coverage is a
@@ -775,6 +802,21 @@ input[type=checkbox]:focus-visible{outline:none;
    that quietly stops leaves a page that looks fine and is days old, so
    staleness and partial fetches are stated at the top of every tab
    rather than left in a log nobody opens. */
+.msg.done{opacity:.42}
+.msg.done .subj{text-decoration:line-through;text-decoration-color:var(--muted)}
+.acts{display:flex;flex-direction:column;gap:6px;flex:none;
+  align-self:center;padding-left:4px}
+.act{background:transparent;border:1px solid var(--border);color:var(--muted);
+  border-radius:var(--r-sm);padding:5px 10px;font:inherit;font-size:12px;
+  cursor:pointer;white-space:nowrap;transition:border-color .12s,color .12s,
+  background .12s}
+.act:hover{border-color:var(--border-strong);color:var(--ink)}
+.act.tick.on{border-color:rgba(126,231,183,.45);color:var(--mint);
+  background:rgba(126,231,183,.08)}
+.act:disabled{opacity:.5;cursor:default}
+.triage{display:flex;gap:10px;align-items:center;flex-wrap:wrap;
+  margin:0 0 16px;font-size:13px;color:var(--muted)}
+.triage .btn{font-size:13px}
 .health{max-width:1100px;margin:0 auto;padding:0 28px}
 .hbar{display:flex;gap:12px;align-items:flex-start;padding:12px 15px;
   border-radius:var(--r);margin-top:20px;font-size:14px;
@@ -901,6 +943,7 @@ ul.pbul li{margin-bottom:5px}
   <section class="view on" id="view-digest">
     <p class="lede" id="lede"></p>
     <p class="sub" id="sub"></p>
+    <div class="triage" id="triage"></div>
     <div class="pills" id="pills"></div>
     <div id="list"></div>
   </section>
@@ -1043,7 +1086,8 @@ function redBlock(r){
 
 function msgHtml(r,i){
   const hot = r.bucket==='needsyou';
-  return `<div class="msg${hot?' hot':''}" id="m${i}">
+  const done = HANDLED.has(r.id);
+  return `<div class="msg${hot?' hot':''}${done?' done':''}" id="m${i}">
     <div class="row" onclick="toggle(${i})">
       <div class="av">${esc(r.initials)}</div>
       <div class="mid">
@@ -1058,6 +1102,15 @@ function msgHtml(r,i){
         <div class="snip">${withMarks(r.snippet)}</div>
       </div>
       <div class="when">${esc(r.date)}<br>${esc(r.time)}</div>
+      <div class="acts" onclick="event.stopPropagation()">
+        <button class="act crm" onclick="crmFor(${i})"
+          title="${r.crm?'Open this contact in the CRM'
+                       :'Add this sender to the CRM'}">${
+          r.crm?'CRM':'+ CRM'}</button>
+        <button class="act tick${done?' on':''}" onclick="handle(${i})"
+          title="${done?'Put it back':'Mark handled, and read in the mailbox'}"
+          >${done?'&#10003; done':'Handled'}</button>
+      </div>
     </div>
     <div class="body">
       ${crmBlock(r.crm)}
@@ -1072,15 +1125,22 @@ function msgHtml(r,i){
 
 function render(){
   const s=DATA.stats;
-  const shown=DATA.rows.filter(r=>!off.has(r.bucket));
-  const need=DATA.rows.filter(r=>r.bucket==='needsyou').length;
+  const live=DATA.rows.filter(r=>!HANDLED.has(r.id));
+  const shown=live.filter(r=>!off.has(r.bucket));
+  const need=live.filter(r=>r.bucket==='needsyou').length;
   const unread=shown.filter(r=>r.unread).length;
+  const doneCount=DATA.rows.length-live.length;
 
-  document.getElementById('lede').innerHTML =
-    `<b>${need} ${need===1?'thread needs':'threads need'} you.</b> ${unread} unread in what you are showing.`;
-  document.getElementById('sub').textContent =
+  document.getElementById('lede').innerHTML = live.length
+    ? `<b>${need} ${need===1?'thread needs':'threads need'} you.</b> ${unread} unread in what you are showing.`
+    : `<b>Nothing left.</b> All ${DATA.rows.length} messages are handled.`;
+  /* The most useful number on the page: how much of this was written by a
+     person. Sender-declared via List-Unsubscribe, not guessed. */
+  const human=DATA.rows.filter(r=>!r.bulk).length;
+  document.getElementById('sub').innerHTML =
     `${s.total} inbox messages across ${(s.accounts||[]).length||'all'} accounts. `+
-    `Nothing here can send, reply, label or delete — it is a reader over the local archive.`;
+    `<b>${human} written by a person</b>, ${s.total-human} declare themselves `+
+    `as list mail.`;
   document.getElementById('stamp').textContent =
     'fetched ' + String(s.fetched_at||'').slice(0,16).replace('T',' ');
   /* Never "no secrets found" — the redactor cannot know that, and a chip
@@ -1094,8 +1154,18 @@ function render(){
   chip.title = 'Best-effort pattern matching, not a guarantee. '
     + 'Unlabelled secrets can pass through.';
 
+  document.getElementById('triage').innerHTML = `
+    <button class="btn" onclick="handleAllShown()"${
+      shown.length?'':' disabled'}>Mark everything showing handled</button>
+    ${doneCount?`<span>${doneCount} handled</span>
+      <button class="btn" onclick="clearHandled()">Show them again</button>
+      <label class="selall"><input type="checkbox" class="selbox"
+        id="showDone"${PREFS.showHandled?' checked':''}
+        onchange="setPref('showHandled',this.checked)"> keep them in the
+        list</label>`:''}`;
+
   document.getElementById('pills').innerHTML = DATA.buckets.map(b=>{
-    const n=DATA.rows.filter(r=>r.bucket===b.id).length;
+    const n=live.filter(r=>r.bucket===b.id).length;
     if(!n) return '';
     return `<button class="pill${off.has(b.id)?' off':''}" onclick="flip('${b.id}')">
       <span class="dot" style="background:${b.color}"></span>${b.name} <b>${n}</b></button>`;
@@ -1103,14 +1173,17 @@ function render(){
 
   document.getElementById('list').innerHTML = DATA.buckets.map(b=>{
     if(off.has(b.id)) return '';
-    const items=DATA.rows.filter(r=>r.bucket===b.id);
+    const items=(PREFS.showHandled?DATA.rows:live)
+      .filter(r=>r.bucket===b.id);
     if(!items.length) return '';
     return `<section class="bucket">
       <div class="bhead"><h2>${b.name}</h2><span class="n">${items.length}</span></div>
       <div class="bnote">${b.note}</div>
       ${items.map((r)=>msgHtml(r,DATA.rows.indexOf(r))).join('')}
     </section>`;
-  }).join('') || '<p class="empty">Every bucket is hidden.</p>';
+  }).join('') || `<p class="empty">${live.length
+    ? 'Every bucket is hidden.'
+    : 'Everything is handled. Nothing is waiting on you.'}</p>`;
 
   const rd=Object.entries(s.redaction||{})
     .sort((a,b)=>b[1]-a[1]).map(([k,n])=>`${n} ${k}`).join(', ');
@@ -1249,6 +1322,178 @@ function goToContact(id){
   guardedOpen(id);
 }
 
+/* ---- triage ------------------------------------------------------------
+   Two separate things, deliberately not conflated.
+
+   HANDLED is local and reversible: it is your judgement that a message is
+   dealt with, it lives in this browser, and clicking again undoes it.
+
+   Marking read is a write to the mailbox and is not reversible from here.
+   It goes through the one endpoint that holds a write credential, and it
+   is best-effort: if it fails, the message still counts as handled, with
+   the failure shown rather than swallowed. Losing the local state because
+   a network call failed would be the wrong way round.
+   ------------------------------------------------------------------------ */
+const MARK_URL='http://127.0.0.1:8765/mail/mark-read';
+
+function saveHandled(){ saveJson(HANDLED_KEY,[...HANDLED]); }
+
+function handle(i){
+  const row=DATA.rows[i];
+  if(!row) return;
+  if(HANDLED.has(row.id)){
+    HANDLED.delete(row.id);
+    saveHandled(); render();
+    return;                     /* undoing is local only — it cannot
+                                   un-read a message in the mailbox */
+  }
+  HANDLED.add(row.id);
+  saveHandled(); render();
+  if(row.unread) markRead([row.id]);
+}
+
+function markRead(ids){
+  return fetch(MARK_URL,{
+    method:'POST', cache:'no-store',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({message_ids:ids}),
+  }).then(r=>r.json().then(d=>{
+    if(!r.ok || !d.ok) throw new Error(d.error||'the mailbox refused it');
+    return d;
+  })).catch(exc=>{
+    const msg=String(exc.message||exc);
+    askModal('Marked handled here, but not in the mailbox',
+      esc(msg) + `<div class="hint">The message is still marked handled in
+        this browser. ${/write token/.test(msg)
+          ? `Grant write access once with <code class="path">./venv/bin/python
+             authorise_write.py</code>.`
+          : `If nothing answered, check that <code class="path">serve.py</code>
+             is running.`}</div>`,
+      [{label:'OK', safe:true}]);
+  });
+}
+
+function handleAllShown(){
+  const shown=DATA.rows.filter(r=>!off.has(r.bucket) && !HANDLED.has(r.id));
+  if(!shown.length) return;
+  askModal(`Mark ${shown.length} message${shown.length===1?'':'s'} handled?`,
+    `Everything currently showing. ${shown.filter(r=>r.unread).length} of them
+     are unread and will be <b>marked read in the mailbox</b>, which cannot be
+     undone from this page.`,
+    [{label:'Mark them handled', cls:'primary', fn:()=>{
+        const unread=shown.filter(r=>r.unread).map(r=>r.id);
+        shown.forEach(r=>HANDLED.add(r.id));
+        saveHandled(); render();
+        if(unread.length) markRead(unread);
+      }},
+     {label:'Cancel', safe:true}]);
+}
+
+function clearHandled(){
+  if(!HANDLED.size) return;
+  askModal('Show handled messages again?',
+    `This clears <b>${HANDLED.size}</b> handled mark${HANDLED.size===1?'':'s'}
+     in this browser. Nothing in any mailbox changes — messages already
+     marked read stay read.`,
+    [{label:'Clear the marks', cls:'danger', fn:()=>{
+        HANDLED=new Set(); saveHandled(); render(); }},
+     {label:'Keep them', safe:true}]);
+}
+
+/* The CRM button on a message. Already a contact: open that panel. Not a
+   contact: open a fresh one with the address filled in, and offer to fold
+   it into an existing record instead. */
+function crmFor(i){
+  const row=DATA.rows[i];
+  if(!row) return;
+  /* The build-time match wins when it has one. It came from crm_lookup,
+     which resolves alternate and candidate addresses that a plain email
+     comparison here would miss — and disagreeing with the badge on the
+     button is worse than either answer alone. */
+  const matched=(row.crm && row.crm.id && byId[row.crm.id]) ? row.crm.id : null;
+  const existing=matched ? merged(byId[matched]) : contactForAddress(row.email);
+  show('crm');
+  if(existing){ guardedOpen(existing.id); return; }
+  askModal('Not in the CRM yet',
+    `<b>${esc(row.from)}</b><div class="hint">${esc(row.email)}</div>`,
+    [{label:'Add as a new contact', cls:'primary',
+      fn:()=>newContactFrom(row)},
+     {label:'Add this address to someone', fn:()=>attachAddress(row)},
+     {label:'Cancel', safe:true}]);
+}
+
+function contactForAddress(address){
+  if(!address) return null;
+  const want=normaliseAddress(address);
+  const gone=absorbed();
+  return baseContacts().map(merged)
+    .filter(c=>!DELETED.has(c.id) && !gone.has(c.id))
+    .find(c=>[c.email].concat(c.alternate_emails||[])
+      .filter(Boolean).some(a=>normaliseAddress(a)===want)) || null;
+}
+
+/* Mirrors normalise() in mailroom/crm_lookup.py: strip a +tag anywhere, and
+   strip dots only at the domains where they are not significant. Kept in
+   step with that file — the page must not decide two addresses are the same
+   person when the store would not. */
+const DOT_INSENSITIVE=new Set(['gmail.com','googlemail.com']);
+function normaliseAddress(address){
+  const raw=String(address||'').trim().toLowerCase();
+  const at=raw.lastIndexOf('@');
+  if(at<1) return raw;
+  let local=raw.slice(0,at), domain=raw.slice(at+1);
+  const plus=local.indexOf('+');
+  if(plus>-1) local=local.slice(0,plus);
+  if(DOT_INSENSITIVE.has(domain)) local=local.split('.').join('');
+  return local+'@'+domain;
+}
+
+function newContactFrom(row){
+  guard(()=>{
+    byId[NEW_ID]=Object.assign(blankContact(), {
+      display_name:row.from&&row.from!==row.email?row.from:'',
+      email:row.email,
+      match_evidence:['added from a message in the digest'],
+    });
+    current=NEW_ID; draft={display_name:byId[NEW_ID].display_name,
+                           email:row.email};
+    drawContact();
+    document.getElementById('drawer').classList.add('on');
+    document.getElementById('scrim').classList.add('on');
+    const name=document.getElementById('f_display_name');
+    if(name) name.focus();
+  });
+}
+
+/* Fold the address into a contact that already exists, as an alternate
+   rather than replacing a primary that is probably the better address. */
+function attachAddress(row){
+  const gone=absorbed();
+  const list=baseContacts().map(merged)
+    .filter(c=>!DELETED.has(c.id) && !gone.has(c.id))
+    .sort((a,b)=>pickerLabel(a).toLowerCase()
+      .localeCompare(pickerLabel(b).toLowerCase()));
+  askModal('Add this address to which contact?',
+    `<div class="hint" style="margin-bottom:10px">${esc(row.email)} becomes
+      ${'an alternate address, or the primary if they have none.'}</div>
+     <select id="attachTo" style="width:100%">
+       <option value="">— pick a contact —</option>
+       ${list.map(c=>`<option value="${esc(c.id)}">${esc(pickerLabel(c))}</option>`)
+          .join('')}</select>`,
+    [{label:'Add the address', cls:'primary', fn:()=>{
+        const id=document.getElementById('attachTo').value;
+        if(!id) return;
+        const c=merged(byId[id]);
+        const patch=c.email
+          ? {alternate_emails:uniq((c.alternate_emails||[]).concat([row.email]))}
+          : {email:row.email};
+        EDITS[id]=Object.assign({}, EDITS[id]||{}, patch);
+        saveJson(EDIT_KEY,EDITS);
+        reindex(); renderCrm(); guardedOpen(id);
+      }},
+     {label:'Cancel', safe:true}]);
+}
+
 function flip(id){ off.has(id)?off.delete(id):off.add(id); render(); }
 function toggle(i){ document.getElementById('m'+i).classList.toggle('open'); }
 
@@ -1274,6 +1519,7 @@ const PREF_KEY='mailroom.prefs.v1';
 const DEL_KEY='mailroom.deleted.v1';
 /* Contacts typed in by hand, and pending merges. Same principle as the
    edits: proposals held here until apply_edits.py writes them. */
+const HANDLED_KEY='mailroom.handled.v1';
 const ADD_KEY='mailroom.added.v1';
 const MERGE_KEY='mailroom.merges.v1';
 
@@ -1288,13 +1534,19 @@ function saveJson(key,value){
 
 let EDITS = loadJson(EDIT_KEY,{});
 let DELETED = new Set(loadJson(DEL_KEY,[]));
-let PREFS = Object.assign({density:'comfortable',showEvidence:true},
+let PREFS = Object.assign({density:'comfortable',showEvidence:true,
+                           showHandled:false},
                           loadJson(PREF_KEY,{}));
 
 /* Contacts added by hand, and merges, live alongside the edits. All three
    are proposals against the build-time store: the page owns none of the
    data, it owns the pending changes to it. */
 let ADDED = loadJson(ADD_KEY,[]);
+/* Messages you have dealt with. Local, keyed by Message-ID, and separate
+   from `unread`: unread is what the mailbox says, handled is what you say.
+   They usually agree after a mark-read, but a message can be read and
+   still not dealt with, which is most of what makes an inbox feel full. */
+let HANDLED = new Set(loadJson(HANDLED_KEY,[]));
 let MERGES = loadJson(MERGE_KEY,[]);
 
 const NEW_ID='__new__';
@@ -2714,7 +2966,7 @@ function setPref(key,value){
   PREFS[key]=value; saveJson(PREF_KEY,PREFS);
   document.body.style.setProperty('--row-pad',
     PREFS.density==='compact'?'8px':'15px');
-  renderSettings();
+  if(key==='showHandled') render(); else renderSettings();
 }
 
 /* ---- settings ---- */
@@ -2821,12 +3073,25 @@ function renderSettings(){
     </div>
 
     <div class="card">
-      <h3>What this page cannot do</h3>
-      <p>There is no send path, no drafting and no write access to any mailbox.
-         Gmail is scoped <code class="path">gmail.readonly</code> and IMAP uses
-         EXAMINE with <code class="path">BODY.PEEK[]</code>. This file opens with
-         no server and makes no network requests of any kind. Nothing here has
-         ever been sent to an external service.</p>
+      <h3>What this page can and cannot do</h3>
+      <p>There is no send path and no drafting. Nothing here can reply,
+         forward, label, delete, trash, move or archive, and no code in the
+         project does either.</p>
+      <p><b>One thing does write to your mailbox:</b> Handled marks a
+         message read — the Gmail <code class="path">UNREAD</code> label is
+         removed, or IMAP <code class="path">\Seen</code> is set. That is
+         the whole of it, it lives in
+         <code class="path">mailroom/mark_read.py</code>, and it does
+         nothing until you grant access with
+         <code class="path">authorise_write.py</code>. Take it back with
+         <code class="path">authorise_write.py --revoke</code>.</p>
+      <p>Fetching is still read-only and separate: it authorises with
+         <code class="path">gmail.readonly</code> and IMAP EXAMINE with
+         <code class="path">BODY.PEEK[]</code>, using a different token that
+         cannot change anything.</p>
+      <p>The page itself talks only to <code class="path">127.0.0.1:8765</code>
+         on this machine. The one route that leaves it is the per-contact chat
+         summary, which you press deliberately and which redacts first.</p>
     </div>`;
 }
 

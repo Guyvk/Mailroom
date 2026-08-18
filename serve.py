@@ -14,6 +14,18 @@
     200  {"ok": true,  "steps": [...]}         re-imported and rebuilt
     500  {"ok": false, "steps": [...]}         a step failed, output included
 
+    POST /mail/mark-read     {"message_ids": ["<id>", ...]}
+
+    200  {"ok": true, "marked": 3, "accounts": {...}, "skipped": [...]}
+    400  bad JSON, or message_ids missing
+    424  write access has not been granted — run authorise_write.py
+    500  a mailbox refused the change
+
+    The one route that writes to a mailbox, and the only one in this file
+    that changes anything outside this repo. It removes UNREAD (Gmail) or
+    sets \Seen (IMAP) for the given Message-IDs and does nothing else —
+    see mailroom/mark_read.py, which holds the only write credential.
+
     POST /crm/link-chat      {"file": ..., "contact": ..., "record": {...}}
 
     200  {"ok": true, "steps": [...], "review": [...], "created": [...]}
@@ -76,7 +88,7 @@ from urllib.parse import parse_qs, urlparse
 from datetime import datetime, timezone
 
 import summarise_chat
-from mailroom import crm_lookup, redact
+from mailroom import config, crm_lookup, mark_read, redact
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -84,6 +96,9 @@ ROUTE = "/crm/lookup"
 SUMMARISE_ROUTE = "/crm/summarise"
 IMPORT_ROUTE = "/crm/import-chats"
 LINK_ROUTE = "/crm/link-chat"
+MARK_ROUTE = "/mail/mark-read"
+MESSAGES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                             "data", "messages.json")
 LINKS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                           "whatsapp_links.json")
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -110,6 +125,55 @@ _ADDR_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 def _scrub(text):
     """Strip query strings and bare addresses out of anything logged."""
     return _ADDR_RE.sub("[address]", _QUERY_RE.sub("?[redacted]", text))
+
+
+def mark_read_ids(message_ids):
+    """Mark these Message-IDs read wherever the archive saw them.
+
+    Returns (total marked, per-account counts, skipped). Grouping by
+    account first means one API call or one IMAP connection per mailbox
+    rather than one per message.
+
+    A failure on one account does not silently lose the others: the first
+    one to fail raises, but everything already marked stays marked, and the
+    page re-reads state from the next fetch rather than from this reply.
+    """
+    wanted = set(message_ids)
+    try:
+        with open(MESSAGES_FILE, encoding="utf-8") as handle:
+            archive = json.load(handle)
+    except (OSError, ValueError) as exc:
+        raise mark_read.MarkError(f"cannot read the archive: {exc}")
+
+    by_account, skipped = {}, []
+    for message in archive.get("messages") or []:
+        if message.get("message_id") not in wanted:
+            continue
+        for sighting in message.get("seen_in") or []:
+            if sighting.get("direction") != "inbox":
+                continue
+            by_account.setdefault(sighting["account_key"], []).append(
+                (message["message_id"], sighting.get("source_id")))
+
+    found = {m for ids in by_account.values() for m, _ in ids}
+    skipped = sorted(wanted - found)
+
+    config.load_dotenv()
+    roster = {a["key"]: a for a in config.load_roster()}
+
+    total, per_account = 0, {}
+    for key, pairs in sorted(by_account.items()):
+        account = roster.get(key)
+        if not account:
+            continue
+        if account.get("route") == "gmail":
+            done = mark_read.mark_gmail(account, [s for _, s in pairs])
+        else:
+            creds = config.imap_credentials(account)
+            done = mark_read.mark_imap(account, creds, [m for m, _ in pairs])
+        per_account[key] = done
+        total += done
+    return total, per_account, skipped
 
 
 def stored_ids():
@@ -240,7 +304,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         origin = self.headers.get("Origin")
         parsed = urlparse(self.path)
-        if parsed.path != LINK_ROUTE:
+        if parsed.path not in (LINK_ROUTE, MARK_ROUTE):
             self._send(404, {"error": "not found"}, origin)
             return
         try:
@@ -252,7 +316,35 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(body, dict):
             self._send(400, {"error": "body must be a JSON object"}, origin)
             return
+        if parsed.path == MARK_ROUTE:
+            self._mark_read(body, origin)
+            return
         self._link_chat(body, origin)
+
+    def _mark_read(self, body, origin):
+        """Mark these messages read in every mailbox they were seen in.
+
+        A message deduplicated across two accounts is one row on the page
+        and two messages in the world. Marking only the copy the row was
+        built from would leave the other unread, and the next fetch would
+        bring the row back — so every sighting is marked.
+        """
+        wanted = body.get("message_ids")
+        if not isinstance(wanted, list) or not wanted:
+            self._send(400, {"error": "message_ids must be a non-empty list"},
+                       origin)
+            return
+
+        try:
+            marked, per_account, skipped = mark_read_ids(wanted)
+        except mark_read.MarkError as exc:
+            message = str(exc)
+            code = 424 if "no write token" in message else 500
+            self._send(code, {"error": message}, origin)
+            return
+
+        self._send(200, {"ok": True, "marked": marked,
+                         "accounts": per_account, "skipped": skipped}, origin)
 
     def do_GET(self):
         origin = self.headers.get("Origin")

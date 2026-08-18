@@ -72,6 +72,64 @@ def _load_people():
 
 PEOPLE = _load_people()
 
+# ---------------------------------------------------------------------------
+# Correspondents: people you have actually written to.
+#
+# threads.json is a hand-kept list, which means it is a list of the threads
+# that were live on the day someone last edited it. It holds five people and
+# accounts for seven of 129 messages, and it goes stale the moment a new
+# conversation starts.
+#
+# The sent archive answers the same question without being maintained: mail
+# from an address you have written to is mail from someone you have a
+# relationship with. It is not a claim that they are waiting on you — only a
+# person can decide that — but it is a far better prior than a keyword.
+#
+# Built by build_app.py from data/messages.json and passed in, rather than
+# read here, so this module keeps taking one message and returning a bucket
+# with no I/O of its own.
+# ---------------------------------------------------------------------------
+
+CORRESPONDENTS = {}
+
+# Addresses that send but never receive. Writing to one of these is a
+# transaction, not a correspondence: a booking confirmation you replied to,
+# a support form, a list you once wrote in to. Without this, "I have emailed
+# them" makes newsletters look like live threads.
+NOREPLY_RE = re.compile(
+    r"^(no-?reply|do-?not-?reply|noreply|donotreply|bounce|mailer-daemon|"
+    r"postmaster|notifications?|alerts?|automated|auto-?confirm)@|"
+    r"@(reply|bounces?|mailer|notifications?)\.", re.I)
+
+
+def set_correspondents(mapping):
+    """Install the sent-history index. Keys are normalised addresses."""
+    global CORRESPONDENTS
+    CORRESPONDENTS = mapping or {}
+
+
+# Role addresses — a desk, not a person. One mail to support@ is a ticket,
+# and tickets do not need you the way people do. Two or more is a
+# conversation, which does. A named address gets in on a single send: you
+# emailed a person once, that is a relationship.
+ROLE_RE = re.compile(
+    r"^(support|info|help|contact|hello|billing|sales|admin|office|"
+    r"service|team|hi)@", re.I)
+
+ROLE_MINIMUM = 2
+
+
+def is_correspondent(address):
+    """Have you written to this address, and is it a person to write to?"""
+    if not address or NOREPLY_RE.search(address):
+        return False
+    sent = CORRESPONDENTS.get(address)
+    if not sent:
+        return False
+    if ROLE_RE.search(address):
+        return sent >= ROLE_MINIMUM
+    return True
+
 MONEY_RE = re.compile(
     r"payment|invoice|receipt|betaling|ontvangstbewijs|factuur|"
     r"unsuccessful|failed|overschrijving|belasting|\bbill\b|"
@@ -148,6 +206,20 @@ def classify(message):
     if address in PEOPLE:
         return "needsyou", f"live thread: {PEOPLE[address]}"
 
+    # List mail can never need you, however often you have written to the
+    # address. A newsletter from a company you also correspond with is still
+    # a newsletter, and this is the check that tells them apart — the sender
+    # declared it themselves in List-Unsubscribe.
+    bulk = message.get("bulk")
+
+    # Someone you have written to, writing back. Below the hand-kept list so
+    # a named thread keeps its label, and above every content rule: a person
+    # you correspond with mentioning an invoice is a person, not a bill.
+    if not bulk and is_correspondent(address):
+        sent = CORRESPONDENTS[address]
+        return "needsyou", (f"you have emailed this address "
+                            f"{sent}{'x' if sent > 1 else ' time'}")
+
     # Security before money: "action required" on a payment card is a
     # security mail, and both regexes would otherwise claim it.
     if SECURITY_RE.search(text):
@@ -162,6 +234,11 @@ def classify(message):
         return "product", f"service you use ({domain})"
     if domain in READING_DOMAINS or domain.endswith(".substack.com"):
         return "reading", f"subscribed newsletter ({domain})"
+    # Declared list mail with no better home is reading, not "unclassified".
+    # The sender told us what it is; saying "no rule matched" would be
+    # throwing away the one unambiguous signal in the message.
+    if bulk:
+        return "reading", "sender declares it as list mail (List-Unsubscribe)"
     return "unsorted", "no rule matched"
 
 

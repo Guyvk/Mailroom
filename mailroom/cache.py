@@ -8,6 +8,8 @@ import json
 import os
 import tempfile
 
+from . import normalize
+
 from .config import CACHE_DIR
 
 
@@ -23,7 +25,13 @@ def load(account_key, direction):
     try:
         with open(path) as f:
             data = json.load(f)
-        return data.get("records", {})
+        records = data.get("records", {})
+        # Records written by an older schema are dropped rather than served.
+        # Without this, adding a field means every cached message silently
+        # lacks it until someone remembers --clear-cache, and the gap shows
+        # up as a classification bug months later.
+        return {k: v for k, v in records.items()
+                if v.get("schema_version") == normalize.SCHEMA_VERSION}
     except (json.JSONDecodeError, OSError):
         return {}
 

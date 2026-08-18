@@ -5,10 +5,27 @@ one normalised dataset. See README.md for setup and schema.
 
 ## Hard invariants
 
-- **Nothing in this repo may write to a mailbox.** No send, draft, label,
-  delete, or mark-as-read, on any route. Gmail is scoped `gmail.readonly`;
-  IMAP uses EXAMINE + `BODY.PEEK[]`. If a change would need a broader Gmail
-  scope or an IMAP `STORE`, stop and ask first.
+- **Nothing in this repo may write to a mailbox, with exactly one
+  exception: marking a message read.** No send, draft, label, delete,
+  trash, move or archive, on any route, ever.
+
+  The exception was asked for deliberately (2026-08-18) so the digest can
+  clear as you work, and is confined to `mailroom/mark_read.py` — the only
+  module that holds a credential capable of changing a mailbox. It removes
+  the Gmail `UNREAD` label and sets IMAP `\Seen`. It has no other write
+  call and must not grow one.
+
+  The fetcher is still read-only and stays that way: it authorises with
+  `gmail.readonly` and IMAP `EXAMINE` + `BODY.PEEK[]`. Write access uses a
+  **separate** token, `token_write_<key>.json`, minted with `gmail.modify`
+  by `authorise_write.py` and read by nothing else. Two tokens, not one
+  widened scope, so the archiver's guarantee survives intact.
+
+  `gmail.modify` is broader than marking read needs — it also permits
+  trashing and labelling — because Google publishes no narrower scope that
+  can clear `UNREAD`. The narrowness comes from our code, so it must stay
+  there. Any change that would widen what the write path can do, or move a
+  write outside `mark_read.py`, stop and ask first.
 - **No credentials in the repo.** IMAP host/user/password come from `.env`
   only. `mailroom/config.py` rejects the roster file if a credential-shaped
   key appears in it. `.env`, `credentials.json` and `token_*.json` are

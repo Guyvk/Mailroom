@@ -168,6 +168,11 @@ def _record(contact, status_by_row, address, provenance, confidence,
     primary — for a candidate hit those differ, and the caller needs the one
     it asked about."""
     return {
+        # The contact's own id, so a caller that finds a record can open it
+        # rather than searching for it again by address and getting a
+        # different answer. The index resolves candidate and alternate
+        # addresses that a naive email comparison does not.
+        "id": contact.get("id"),
         "name": contact.get("display_name") or None,
         "role": _role(contact),
         "company": contact.get("company") or None,
