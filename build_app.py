@@ -107,7 +107,8 @@ def initials(name, address):
 
 
 EDITABLE_FIELDS = ("display_name", "email", "company", "discipline", "kind",
-                   "stage", "notes", "phone", "links", "confirmed", "profile")
+                   "stage", "notes", "phone", "links", "confirmed", "profile",
+                   "follow_up")
 
 
 def load_contacts():
@@ -137,6 +138,7 @@ def load_contacts():
             "kind": contact.get("kind"),
             "discipline": contact.get("discipline"),
             "stage": contact.get("stage"),
+            "follow_up": contact.get("follow_up") or "",
             "notes": contact.get("notes") or "",
             "phone": contact.get("phone") or [],
             "links": contact.get("links") or [],
@@ -778,6 +780,13 @@ input[type=checkbox]:focus-visible{outline:none;
   border-radius:var(--r);margin-top:20px;font-size:14px;
   border:1px solid rgba(255,180,171,.3);background:var(--error-fill);
   color:var(--error)}
+.hbar.due{border-color:rgba(126,231,183,.30);
+  background:rgba(126,231,183,.07)}
+.hbar.due a{color:var(--fg);text-decoration:none;border-bottom:1px solid
+  rgba(126,231,183,.45);cursor:pointer}
+.hbar.due a:hover{border-bottom-color:var(--mint)}
+.hbar .when{color:var(--mint);margin-left:8px}
+.hbar .who{color:var(--muted);margin-left:8px}
 .hbar.warn{border-color:rgba(245,197,99,.32);
   background:rgba(245,197,99,.1);color:#f5c563}
 .hbar b{display:block;margin-bottom:2px}
@@ -870,6 +879,7 @@ ul.pbul li{margin-bottom:5px}
 
 <main>
   <div id="health"></div>
+  <div id="followups"></div>
 
   <section class="view on" id="view-digest">
     <p class="lede" id="lede"></p>
@@ -897,6 +907,13 @@ ul.pbul li{margin-bottom:5px}
         <option value="added">Added by hand</option>
         <option value="merged">Merged</option>
         <option value="deleted">Deleted (restorable)</option>
+        <option value="due">Follow-up due</option>
+        <option value="followup">Has a follow-up date</option>
+      </select>
+      <select id="fdisc" onchange="renderCrm()"
+              title="Filter by discipline">
+        <option value="">Any discipline</option>
+        <option value="none">No discipline set</option>
       </select>
       <button class="btn" onclick="newContact()">+ New contact</button>
       <label class="selall" title="Select everything the filter is showing">
@@ -942,6 +959,10 @@ ul.pbul li{margin-bottom:5px}
 </aside>
 <script>
 const DATA = __DATA__;
+
+/* One list, two places: the drawer's dropdown and the toolbar filter. They
+   were separate long enough to drift once. */
+const DISCIPLINES=['music','pr','pr_co','web3','regen'];
 const off = new Set();
 
 function esc(t){return String(t==null?'':t).replace(/[&<>"]/g,
@@ -1145,6 +1166,72 @@ function renderHealth(){
     bars.length?`<div class="health">${bars.join('')}</div>`:'';
 }
 
+/* ---- follow-up dates ---------------------------------------------------
+   A date on a contact, and a banner when it comes due. Local dates
+   throughout: a follow-up is a day in the reader's calendar, not an
+   instant, so comparing YYYY-MM-DD strings is both correct and cheap.
+   Parsing them as Date would drag UTC into it and make a morning
+   follow-up in Amsterdam look due the evening before.
+   ------------------------------------------------------------------------ */
+function today(){
+  const d=new Date();
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${
+    String(d.getDate()).padStart(2,'0')}`;
+}
+
+function isDue(date){ return !!date && date<=today(); }
+
+function daysUntil(date){
+  const [y,m,d]=String(date).split('-').map(Number);
+  const then=new Date(y,m-1,d), now=new Date();
+  now.setHours(0,0,0,0);
+  return Math.round((then-now)/86400000);
+}
+
+function whenText(date){
+  const n=daysUntil(date);
+  if(n===0)  return 'today';
+  if(n===1)  return 'tomorrow';
+  if(n===-1) return '1 day overdue';
+  if(n<0)    return `${-n} days overdue`;
+  return `in ${n} days`;
+}
+
+function followHint(date){
+  if(!date) return 'Empty. Set a date and it shows up as a banner when due.';
+  return `Due ${whenText(date)}. A banner appears on the day, and stays `
+       + `until you clear or move the date.`;
+}
+
+/* Rendered from the merged contacts, so a date typed in the drawer and
+   saved locally counts immediately — the same as every other edit. */
+function dueFollowUps(){
+  ABSORBED=absorbed();
+  return baseContacts().map(merged)
+    .filter(c=>!DELETED.has(c.id) && !ABSORBED.has(c.id) && isDue(c.follow_up))
+    .sort((a,b)=>a.follow_up<b.follow_up?-1:1);
+}
+
+function renderFollowUps(){
+  const due=dueFollowUps();
+  const box=document.getElementById('followups');
+  if(!due.length){ box.innerHTML=''; return; }
+  box.innerHTML=`<div class="health"><div class="hbar due"><div>
+    <b>${due.length} follow-up${due.length===1?'':'s'} due.</b>
+    ${due.map(c=>`<div class="hdet"><a href="#" onclick="goToContact('${
+      esc(c.id)}');return false;">${esc(contactLabel(c))}</a>
+      <span class="when">${esc(whenText(c.follow_up))}</span>
+      ${c.company?`<span class="who">${esc(c.company)}</span>`:''}</div>`).join('')}
+    </div></div></div>`;
+}
+
+/* From the banner on any tab: switch to the CRM and open the contact, so
+   the click lands on the thing to act on rather than near it. */
+function goToContact(id){
+  if(view!=='crm') show('crm');
+  guardedOpen(id);
+}
+
 function flip(id){ off.has(id)?off.delete(id):off.add(id); render(); }
 function toggle(i){ document.getElementById('m'+i).classList.toggle('open'); }
 
@@ -1322,6 +1409,7 @@ function show(id){
     .classList.toggle('on', v===id));
   renderTabs();
   if(id==='crm'){ syncHeaderOffset(); renderCrm(); }
+  renderFollowUps();
   if(id==='settings') renderSettings();
   window.scrollTo(0,0);
 }
@@ -1332,7 +1420,8 @@ function contactLabel(c){
 }
 function matchesQuery(c,q){
   if(!q) return true;
-  const hay=[c.display_name,c.company,c.email,c.notes,c.discipline,c.stage]
+  const hay=[c.display_name,c.company,c.email,c.notes,c.discipline,c.stage,
+             c.follow_up]
     .concat(c.alternate_emails||[])
     .concat((c.candidates||[]).map(x=>x.email))
     .filter(Boolean).join(' ').toLowerCase();
@@ -1356,7 +1445,32 @@ function passesFilter(c,f){
   if(f==='profile')     return !!c.profile;
   if(f==='confirmed')   return !!c.confirmed;
   if(f==='edited')      return isEdited(c);
+  if(f==='followup')    return !!c.follow_up;
+  if(f==='due')         return isDue(c.follow_up);
   return true;
+}
+
+/* Discipline is a second, independent axis rather than more entries in the
+   filter dropdown: "PR contacts I have a chat export for" is the question
+   people actually ask, and one combined list cannot answer it. */
+function passesDiscipline(c,d){
+  if(!d) return true;
+  if(d==='none') return !c.discipline;
+  return c.discipline===d;
+}
+
+function fillDisciplines(){
+  const sel=document.getElementById('fdisc');
+  const seen=new Set(baseContacts().map(c=>merged(c).discipline).filter(Boolean));
+  /* Anything in the store that is not one of the known values still gets an
+     entry — otherwise a discipline typed by hand becomes unfilterable. */
+  const all=DISCIPLINES.concat([...seen].filter(d=>DISCIPLINES.indexOf(d)===-1));
+  const keep=sel.value;
+  sel.innerHTML='<option value="">Any discipline</option>'
+    + '<option value="none">No discipline set</option>'
+    + all.map(d=>`<option value="${esc(d)}">${esc(d)}</option>`).join('');
+  sel.value=keep;
+  if(sel.value!==keep) sel.value='';
 }
 function renderCrm(){
   const meta=DATA.stats.contacts||{};
@@ -1369,8 +1483,11 @@ function renderCrm(){
   const q=(document.getElementById('q').value||'').trim().toLowerCase();
   const f=document.getElementById('filter').value;
   ABSORBED=absorbed();
+  fillDisciplines();
+  const d=document.getElementById('fdisc').value;
   const all=baseContacts().map(merged);
-  const shown=all.filter(c=>matchesQuery(c,q) && passesFilter(c,f));
+  const shown=all.filter(c=>matchesQuery(c,q) && passesFilter(c,f)
+                            && passesDiscipline(c,d));
 
   const confirmed=all.filter(c=>c.confirmed && !ABSORBED.has(c.id)).length;
   document.getElementById('crmCount').textContent =
@@ -1410,6 +1527,7 @@ function renderCrm(){
   const box=document.getElementById('selAll');
   if(box) box.checked = visible.length>0 && visible.every(v=>SELECTED.has(v));
   renderBulk();
+  renderFollowUps();
 }
 
 /* ---- selection and bulk confirm ----------------------------------------
@@ -1853,7 +1971,7 @@ function drawContact(){
   html+=field('company','Company',c.company);
   html+=`<div class="f"><label for="f_discipline">Discipline</label>
     <select id="f_discipline" onchange="edit('discipline',this.value)">
-      ${['','music','pr','pr_co','web3','regen'].map(v=>
+      ${[''].concat(DISCIPLINES).map(v=>
         `<option value="${v}"${(c.discipline||'')===v?' selected':''}>${v||'—'}</option>`
       ).join('')}
     </select></div>`;
@@ -1864,6 +1982,11 @@ function drawContact(){
       ).join('')}
     </select></div>`;
   html+=field('stage','Stage',c.stage,'Free text from the sheet. Nothing branches on it.');
+  html+=`<div class="f${draft.follow_up!==undefined?' changed':''}">
+    <label for="f_follow_up">Follow up on</label>
+    <input type="date" id="f_follow_up" value="${esc(c.follow_up||'')}"
+      onchange="edit('follow_up',this.value)">
+    <div class="hint">${followHint(c.follow_up)}</div></div>`;
   html+=listField('phone','Phone','Comma separated.');
   html+=listField('links','Links','Comma separated.');
   html+=field('notes','Notes',c.notes,null,'textarea');
@@ -2009,6 +2132,7 @@ function updateDrawerState(){
 function blankContact(){
   return {id:NEW_ID, _added:true, display_name:'', email:'',
     alternate_emails:[], company:'', kind:'person', discipline:'', stage:'',
+    follow_up:'',
     notes:'', phone:[], links:[], confirmed:false, confirmed_at:null,
     match_confidence:null, match_evidence:['added by hand'], candidates:[],
     first_seen:null, last_seen:null, message_count:0,
@@ -2172,14 +2296,26 @@ function modalPick(i){
 function guard(proceed){
   const n=Object.keys(draft).length;
   if(!n){ proceed(); return; }
-  const who=contactLabel(merged(byId[current]));
-  askModal('Unsaved changes',
-    `You have <b>${n} unsaved ${n===1?'change':'changes'}</b> to `
-    + `<b>${esc(who)}</b>. Saving stores them in this browser; discarding `
-    + `throws them away.`,
-    [{label:'Save and close', cls:'primary', fn:()=>{ saveContact(); proceed(); }},
-     {label:'Discard', cls:'danger', fn:()=>{ draft={}; proceed(); }},
-     {label:'Keep editing', safe:true}]);
+
+  /* A half-filled new contact is the one case still worth asking about.
+     Everywhere else closing saves, because the edit is reversible: it
+     goes to localStorage, Revert undoes it, and contacts.json is not
+     touched until apply_edits.py runs. A record that does not exist yet
+     has none of that — there is nothing to revert to and no row to find
+     it in again, so creating one from an abandoned draft would be the
+     surprising outcome, not the safe one. */
+  if(current===NEW_ID){
+    askModal('This contact has not been created',
+      `You have filled in <b>${n} field${n===1?'':'s'}</b> but not pressed `
+      + `<b>Create contact</b>. Closing now discards them.`,
+      [{label:'Create it', cls:'primary', fn:()=>{ createContact(); proceed(); }},
+       {label:'Discard', cls:'danger', fn:()=>{ draft={}; proceed(); }},
+       {label:'Keep editing', safe:true}]);
+    return;
+  }
+
+  saveContact();
+  proceed();
 }
 
 function guardedClose(){ guard(closeContact); }
@@ -2188,9 +2324,13 @@ function guardedOpen(id){
   guard(()=>openContact(id));
 }
 
-/* A reload discards the draft too — it only ever lived in memory. */
+/* A reload still discards the draft — it only ever lived in memory. Only
+   worth interrupting for a contact that was never created; an edit to an
+   existing one is saved by closing, which is the ordinary way out. */
 window.addEventListener('beforeunload', e=>{
-  if(Object.keys(draft).length){ e.preventDefault(); e.returnValue=''; }
+  if(current===NEW_ID && Object.keys(draft).length){
+    e.preventDefault(); e.returnValue='';
+  }
 });
 
 document.addEventListener('keydown',e=>{
@@ -2395,6 +2535,7 @@ function renderSettings(){
 
 renderTabs();
 renderHealth();
+renderFollowUps();
 syncHeaderOffset();
 document.body.style.setProperty('--row-pad',
   PREFS.density==='compact'?'8px':'15px');
