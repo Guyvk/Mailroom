@@ -16,7 +16,7 @@
 
     POST /crm/link-chat      {"file": ..., "contact": ..., "record": {...}}
 
-    200  {"ok": true, "steps": [...], "review": [...]}   assigned, re-imported
+    200  {"ok": true, "steps": [...], "review": [...], "created": [...]}
     400  bad JSON, or file/contact missing
     404  no indexed chat with that filename
     500  a step of the re-import failed
@@ -288,7 +288,7 @@ class Handler(BaseHTTPRequestHandler):
 
         self._send(200, {"found": record is not None, "record": record}, origin)
 
-    def _import_chats(self, origin):
+    def _import_chats(self, origin, created=()):
         """Re-run the WhatsApp import, merge and page build.
 
         Unlike the other two routes this one changes files on disk — but
@@ -314,8 +314,12 @@ class Handler(BaseHTTPRequestHandler):
             if result.returncode != 0:
                 ok = False
                 break
+        # `created` tells the page which contacts it should stop holding
+        # locally: they are in the store now, and a page that keeps its own
+        # copy shows the person twice.
         self._send(200 if ok else 500,
-                   {"ok": ok, "steps": steps, "review": review()}, origin)
+                   {"ok": ok, "steps": steps, "review": review(),
+                    "created": list(created)}, origin)
 
     def _link_chat(self, body, origin):
         """Assign one chat export to one contact, by hand.
@@ -371,14 +375,16 @@ class Handler(BaseHTTPRequestHandler):
         # the page sent the record it holds, create it first — otherwise the
         # assignment is stored and reported as pending, which is honest but
         # is not what the reader asked for.
+        created = []
         record = body.get("record")
         if isinstance(record, dict) and contact_id not in stored_ids():
             error = create_contact(record, contact_id)
             if error:
                 self._send(500, {"error": error}, origin)
                 return
+            created.append(contact_id)
 
-        self._import_chats(origin)
+        self._import_chats(origin, created)
 
     def _summarise(self, query, origin):
         """Summarise one chat. Sends a redacted transcript to the API.

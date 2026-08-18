@@ -1300,6 +1300,26 @@ let MERGES = loadJson(MERGE_KEY,[]);
 const NEW_ID='__new__';
 let ABSORBED=new Set();
 
+/* A hand-added contact that has since reached contacts.json arrives twice:
+   once from the build, once from localStorage. Drop the local copy — the
+   stored one is authoritative, and it carries whatever the pipeline has
+   attached to it since (a chat, meetings, a profile) that the browser's
+   copy knows nothing about.
+
+   This is not only about the assign path creating a contact. Running
+   apply_edits.py and not clearing the browser did the same thing, quietly,
+   and the duplicate looked like a bug in the adding rather than in the
+   bookkeeping. */
+function pruneAdded(){
+  const stored=new Set(DATA.contacts.map(c=>c.id));
+  const keep=ADDED.filter(c=>!stored.has(c.id));
+  if(keep.length===ADDED.length) return 0;
+  const dropped=ADDED.length-keep.length;
+  ADDED=keep;
+  saveJson(ADD_KEY,ADDED);
+  return dropped;
+}
+
 function baseContacts(){ return DATA.contacts.concat(ADDED); }
 
 /* Counts as they stand now, not as they stood when the page was built.
@@ -1322,6 +1342,7 @@ function liveCounts(){
 
 let byId={};
 function reindex(){ byId={}; baseContacts().forEach(c=>{ byId[c.id]=c; }); }
+pruneAdded();
 reindex();
 
 /* Ids absorbed by a merge. They keep existing in the store — the page
@@ -2535,9 +2556,14 @@ function renderReviewFoot(){
   const n=Object.keys(STAGED).length;
   modalActions=[
     ...(n?[{label:`Confirm ${n} assignment${n===1?'':'s'}`, cls:'primary',
-           fn:applyStaged}]:[]),
+           fn:()=>applyStaged(false)}]:[]),
     {label:'Reload the page', cls:n?'':'primary', fn:()=>location.reload()},
-    {label:'Done', safe:true, fn:closeReview},
+    /* Done applies anything staged rather than dropping it. Leaving by the
+       obvious exit and losing the choices you just made is the failure this
+       whole panel exists to stop. It says so on the button, because Escape
+       picks this one. */
+    {label:n?`Done — assign ${n}`:'Done', safe:true,
+     fn:()=>n?applyStaged(true):closeReview()},
   ];
   document.getElementById('mFoot').innerHTML=modalActions.map((a,i)=>
     `<button class="btn ${a.cls||''}" onclick="modalPick(${i})">${esc(a.label)}</button>`
@@ -2572,18 +2598,21 @@ function stripLocal(record){
   return out;
 }
 
-function applyStaged(){
+function applyStaged(andClose){
   const jobs=Object.keys(STAGED).map(f=>[f,STAGED[f]]);
-  if(!jobs.length) return;
+  if(!jobs.length){ if(andClose) closeReview(); return; }
   askModal('Assigning…', `Applying ${jobs.length} assignment${
     jobs.length===1?'':'s'}. Each one re-runs the import.`, []);
   /* Sequential, not parallel: every assignment re-runs the import, merge
      and page build, and two of those writing whatsapp.json at once is a
      race with a corrupted index at the end of it. */
   (async()=>{
-    let last=null;
+    let last=null, created=[];
     for(const [file,id] of jobs){
-      try{ last=await sendLink(file,id); }
+      try{
+        last=await sendLink(file,id);
+        created=created.concat(last.created||[]);
+      }
       catch(exc){
         STAGED={};
         askModal('Could not assign it', esc(String(exc.message||exc)),
@@ -2594,8 +2623,29 @@ function applyStaged(){
     }
     STAGED={};
     REVIEW=(last&&last.review)||REVIEW;
-    showReview();
+    if(finishCreated(created)) return;
+    if(andClose){ closeReview(); closeModal(); renderCrm(); }
+    else showReview();
   })();
+}
+
+/* A contact the endpoint had to create is now in contacts.json and in this
+   browser's added list, which is one contact too many. The page was rebuilt
+   on the way, so reloading picks up the stored record and pruneAdded()
+   drops the local one. Doing it here rather than leaving it to the reader
+   means the duplicate never appears at all. */
+function finishCreated(created){
+  if(!created || !created.length) return false;
+  ADDED=ADDED.filter(c=>created.indexOf(c.id)===-1);
+  saveJson(ADD_KEY,ADDED);
+  askModal(`${created.length===1?'Contact':'Contacts'} saved`,
+    `${created.length===1?'It was':'They were'} only in this browser, so `
+    + `${created.length===1?'it has':'they have'} been written to `
+    + `<code class="path">contacts.json</code> and the chat attached. `
+    + `Reloading to pick up the stored version.`,
+    [{label:'Reload', cls:'primary', fn:()=>location.reload()}]);
+  setTimeout(()=>location.reload(), 1400);
+  return true;
 }
 
 function linkChat(i){
@@ -2607,6 +2657,7 @@ function linkChat(i){
     .then(d=>{
       delete STAGED[chat.file];
       REVIEW=d.review||[];
+      if(finishCreated(d.created)) return;
       showReview();
     })
     .catch(exc=>{
