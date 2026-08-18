@@ -33,8 +33,21 @@ WHATSAPP_FILE = os.path.join(ROOT, "whatsapp.json")
 REPORT_FILE = os.path.join(ROOT, "whatsapp_review.md")
 
 # Tiers that establish identity well enough to write without asking.
+HAND = "assigned by hand"
+
 CONFIDENT = {"name", "participant name", "phone", "name contained",
-             "near spelling"}
+             "near spelling", HAND}
+
+
+def rank(chat):
+    """Which of two chats claiming one contact wins.
+
+    A hand assignment beats any heuristic, however long the other chat is:
+    someone looked at it and said whose it was. Between two guesses, the
+    longer conversation wins — it is the one more likely to be the real
+    relationship rather than a stray thread with a similar name.
+    """
+    return (chat["matched_how"] == HAND, chat["facts"]["messages_total"])
 
 
 def load(path):
@@ -115,6 +128,26 @@ def main():
         if not contact:
             review.append((chat, "contact id no longer in the store"))
             continue
+
+        # A contact holds one chat block. Two chats landing on the same
+        # person used to mean the second quietly replaced the first, with
+        # nothing said — the exact failure this whole review path exists
+        # to stop. Keep the longer conversation and hand the other one to
+        # a human, who can point it at the right person.
+        other = next((k for c, k in applied if c is contact), None)
+        if other is not None:
+            keep, drop = (chat, other) if rank(chat) > rank(other) \
+                         else (other, chat)
+            applied = [(c, k) for c, k in applied if c is not contact]
+            applied.append((contact, keep))
+            who = contact.get("display_name") or contact["id"]
+            review.append((drop, f"{who} also matched {keep['title']!r}"
+                                 + (", which you assigned by hand"
+                                    if keep["matched_how"] == HAND else
+                                    ", the longer of the two")
+                                 + ". Assign this one to someone else"))
+            continue
+
         applied.append((contact, chat))
 
         # A phone number from a chat is worth keeping: it is the identifier

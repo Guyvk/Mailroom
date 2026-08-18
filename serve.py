@@ -14,6 +14,13 @@
     200  {"ok": true,  "steps": [...]}         re-imported and rebuilt
     500  {"ok": false, "steps": [...]}         a step failed, output included
 
+    GET /crm/link-chat?file=<export filename>&contact=<id>
+
+    200  {"ok": true, "steps": [...], "review": [...]}   assigned, re-imported
+    400  missing file or contact parameter
+    404  no indexed chat with that filename
+    500  a step of the re-import failed
+
     GET /crm/summarise?contact=<id>
 
     200  {"ok": true, "profile": {...}}        model output, verbatim
@@ -67,6 +74,9 @@ DEFAULT_PORT = 8765
 ROUTE = "/crm/lookup"
 SUMMARISE_ROUTE = "/crm/summarise"
 IMPORT_ROUTE = "/crm/import-chats"
+LINK_ROUTE = "/crm/link-chat"
+LINKS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                          "whatsapp_links.json")
 ROOT = os.path.dirname(os.path.abspath(__file__))
 
 # file:// documents send Origin: null. Loopback origins are allowed too:
@@ -91,6 +101,50 @@ _ADDR_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 def _scrub(text):
     """Strip query strings and bare addresses out of anything logged."""
     return _ADDR_RE.sub("[address]", _QUERY_RE.sub("?[redacted]", text))
+
+
+def review():
+    """Per-chat state, for the page to show after an import.
+
+    Deliberately says what happened to every chat, not only the failures.
+    A matcher that guessed right is still a guess, and the case that
+    started this — a chat quietly attaching to the wrong person, or to
+    nobody — is invisible if the page only reports counts. No message
+    content is included: title, filename, counts and the match.
+    """
+    try:
+        with open(summarise_chat.WHATSAPP_FILE, encoding="utf-8") as handle:
+            chats = json.load(handle)["chats"]
+    except (OSError, ValueError, KeyError):
+        return []
+
+    labels = {}
+    try:
+        with open(summarise_chat.CONTACTS_FILE, encoding="utf-8") as handle:
+            for contact in json.load(handle).get("contacts") or []:
+                labels[contact["id"]] = (contact.get("display_name")
+                                         or contact.get("company")
+                                         or contact["id"])
+    except (OSError, ValueError):
+        pass
+
+    out = []
+    for chat in chats:
+        ids = chat.get("contact_ids") or []
+        out.append({
+            "file": chat["file"],
+            "title": chat["title"],
+            "messages": chat["facts"]["messages_total"],
+            "first": chat["facts"]["first"],
+            "last": chat["facts"]["last"],
+            "matched_how": chat.get("matched_how"),
+            "contact_ids": ids,
+            "contact_labels": [labels.get(i, i) for i in ids],
+            "assigned_to": chat.get("assigned_to"),
+            "settled": len(ids) == 1,
+        })
+    out.sort(key=lambda c: (c["settled"], -c["messages"]))
+    return out
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -126,6 +180,10 @@ class Handler(BaseHTTPRequestHandler):
 
         if parsed.path == IMPORT_ROUTE:
             self._import_chats(origin)
+            return
+
+        if parsed.path == LINK_ROUTE:
+            self._link_chat(parse_qs(parsed.query), origin)
             return
 
         if parsed.path == SUMMARISE_ROUTE:
@@ -176,7 +234,60 @@ class Handler(BaseHTTPRequestHandler):
             if result.returncode != 0:
                 ok = False
                 break
-        self._send(200 if ok else 500, {"ok": ok, "steps": steps}, origin)
+        self._send(200 if ok else 500,
+                   {"ok": ok, "steps": steps, "review": review()}, origin)
+
+    def _link_chat(self, query, origin):
+        """Assign one chat export to one contact, by hand.
+
+        Written to whatsapp_links.json, which import_whatsapp.py treats as
+        outranking every heuristic. Only the assignment is stored here —
+        attaching it to the contact is still merge_whatsapp.py's job, with
+        its backup, so there is one write path into contacts.json and not
+        two.
+        """
+        wanted_file = (query.get("file") or [""])[0].strip()
+        contact_id = (query.get("contact") or [""])[0].strip()
+        if not wanted_file or not contact_id:
+            self._send(400, {"error": "file and contact parameters required"},
+                       origin)
+            return
+
+        try:
+            chats = summarise_chat.load(summarise_chat.WHATSAPP_FILE)["chats"]
+        except SystemExit as exc:
+            self._send(503, {"error": str(exc)}, origin)
+            return
+        if not any(c["file"] == wanted_file for c in chats):
+            self._send(404, {"error": "no indexed chat with that filename"},
+                       origin)
+            return
+
+        links = {}
+        if os.path.exists(LINKS_FILE):
+            try:
+                with open(LINKS_FILE, encoding="utf-8") as handle:
+                    links = json.load(handle) or {}
+            except (OSError, ValueError):
+                links = {}
+        # An empty contact id would have been rejected above, so this is
+        # always an assignment, never a silent clear. Unlinking is a
+        # separate, explicit thing if it is ever wanted.
+        links[wanted_file] = {
+            "contact": contact_id,
+            "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "by": "hand",
+        }
+        try:
+            with open(LINKS_FILE, "w", encoding="utf-8") as handle:
+                json.dump(links, handle, indent=2, ensure_ascii=False)
+            os.chmod(LINKS_FILE, 0o600)
+        except OSError as exc:
+            self._send(500, {"error": f"cannot write the links file: {exc}"},
+                       origin)
+            return
+
+        self._import_chats(origin)
 
     def _summarise(self, query, origin):
         """Summarise one chat. Sends a redacted transcript to the API.

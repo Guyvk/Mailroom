@@ -37,3 +37,4 @@ data/refresh.log
 data/refresh.lock
 data/launchd.*.log
 data/serve.*.log
+whatsapp_links.json

@@ -833,6 +833,19 @@ ul.pbul li{margin-bottom:5px}
   letter-spacing:-0.02em;color:var(--primary)}
 .modal p{margin:0 0 18px;color:var(--muted);font-size:14px;line-height:1.55}
 .modal p b{color:var(--ink);font-weight:600}
+.modal.wide{width:min(720px,94vw)}
+.rev{max-height:52vh;overflow:auto;margin:0 -4px 16px;padding:0 4px}
+.rev .ch{border:1px solid var(--border);border-radius:var(--r-sm);
+  padding:11px 13px;margin-bottom:8px;font-size:14px}
+.rev .ch.open{border-color:rgba(245,197,99,.42);background:rgba(245,197,99,.05)}
+.rev .ct{font-weight:600;color:var(--ink)}
+.rev .cm{color:var(--muted);font-size:12px;font-family:var(--font-mono);
+  margin-top:2px}
+.rev .cm b{color:var(--mint);font-weight:400}
+.rev .cm i{color:var(--warn);font-style:normal}
+.rev .pickrow{display:flex;gap:8px;margin-top:9px;align-items:center}
+.rev select{flex:1;min-width:0}
+.rev .note{color:var(--warn);font-size:12px;margin-top:7px}
 .mfoot{display:flex;gap:9px;justify-content:flex-end;flex-wrap:wrap}
 .btn.danger{border-color:rgba(255,180,171,.4);color:var(--error)}
 .btn.danger:hover:not(:disabled){background:var(--error-fill);
@@ -1285,6 +1298,24 @@ let ABSORBED=new Set();
 
 function baseContacts(){ return DATA.contacts.concat(ADDED); }
 
+/* Counts as they stand now, not as they stood when the page was built.
+   DATA.stats.contacts is a snapshot of contacts.json taken by build_app.py,
+   so a contact added in this browser did not move it — the tab said 250
+   whatever you did, which is the sort of number people stop trusting. */
+function liveCounts(){
+  const gone=absorbed();
+  const live=baseContacts().map(merged)
+    .filter(c=>!DELETED.has(c.id) && !gone.has(c.id));
+  return {
+    total: live.length,
+    with_email: live.filter(c=>c.email).length,
+    confirmed: live.filter(c=>c.confirmed).length,
+    with_candidates: live.filter(c=>(c.candidates||[]).length).length,
+    added: live.filter(c=>c._added).length,
+    stored: DATA.contacts.length,
+  };
+}
+
 let byId={};
 function reindex(){ byId={}; baseContacts().forEach(c=>{ byId[c.id]=c; }); }
 reindex();
@@ -1399,7 +1430,7 @@ const VIEWS=[['digest','Digest'],['crm','CRM'],['settings','Settings']];
 let view='digest';
 function renderTabs(){
   document.getElementById('tabs').innerHTML = VIEWS.map(([id,label])=>{
-    const n = id==='crm' ? ` <b>${DATA.contacts.length}</b>` : '';
+    const n = id==='crm' ? ` <b>${liveCounts().total}</b>` : '';
     return `<button class="tab${view===id?' on':''}" onclick="show('${id}')">${label}${n}</button>`;
   }).join('');
 }
@@ -1473,11 +1504,13 @@ function fillDisciplines(){
   if(sel.value!==keep) sel.value='';
 }
 function renderCrm(){
-  const meta=DATA.stats.contacts||{};
+  const live=liveCounts();
   document.getElementById('crmLede').innerHTML =
-    `<b>${meta.total||0} contacts.</b> ${meta.with_email||0} with an address.`;
+    `<b>${live.total} contacts.</b> ${live.with_email} with an address.`;
   document.getElementById('crmSub').textContent =
-    `${meta.with_candidates||0} still carry candidate addresses to accept or reject. `
+    `${live.with_candidates} still carry candidate addresses to accept or reject. `
+    + (live.added ? `${live.added} added by hand, in this browser only until `
+                  + `you export and apply. ` : '')
     + `Click any contact to open it. Edits are stored in this browser only.`;
 
   const q=(document.getElementById('q').value||'').trim().toLowerCase();
@@ -1489,12 +1522,11 @@ function renderCrm(){
   const shown=all.filter(c=>matchesQuery(c,q) && passesFilter(c,f)
                             && passesDiscipline(c,d));
 
-  const confirmed=all.filter(c=>c.confirmed && !ABSORBED.has(c.id)).length;
   document.getElementById('crmCount').textContent =
-    (shown.length===DATA.contacts.length
+    (shown.length===live.total
       ? `${shown.length} shown`
-      : `${shown.length} of ${DATA.contacts.length} shown`)
-    + ` · ${confirmed} confirmed`;
+      : `${shown.length} of ${live.total} shown`)
+    + ` · ${live.confirmed} confirmed`;
 
   shown.sort(sorter());
   visible = shown.map(c=>c.id);
@@ -1528,6 +1560,7 @@ function renderCrm(){
   if(box) box.checked = visible.length>0 && visible.every(v=>SELECTED.has(v));
   renderBulk();
   renderFollowUps();
+  renderTabs();
 }
 
 /* ---- selection and bulk confirm ----------------------------------------
@@ -2380,10 +2413,115 @@ function clearEdits(){
      {label:'Cancel', safe:true}]);
 }
 const IMPORT_URL='http://127.0.0.1:8765/crm/import-chats';
+const LINK_URL='http://127.0.0.1:8765/crm/link-chat';
 
 /* Re-runs the import, merge and page build on the machine. The page shows
    what each step said rather than a bare tick: the merge routinely
    declines a chat it cannot safely attribute, and that is worth reading. */
+/* ---- chat import review ------------------------------------------------
+   The matcher works from an export filename, so every match it makes is a
+   guess — a good one usually, and occasionally "Martin Michaelis" landing
+   on "Martin Cowork". This shows what it decided for every chat, not just
+   the ones it gave up on, and lets any of them be pointed somewhere else.
+
+   An assignment is written to whatsapp_links.json by the endpoint and
+   outranks the heuristics from then on, so it survives the next import
+   rather than being re-guessed.
+   ------------------------------------------------------------------------ */
+let REVIEW=[];
+
+/* contactLabel() falls back to "(unnamed contact)", which is fine on a row
+   that also shows the address and useless in a dropdown of 250 where a
+   hundred of them would read the same. Anything that identifies the person
+   is better than a placeholder repeated. */
+function pickerLabel(c){
+  const head=c.display_name || c.company || c.email || c.id;
+  const tail=[c.company, c.email].filter(v=>v && v!==head)[0];
+  return tail ? `${head} · ${tail}` : head;
+}
+
+function contactOptions(selected){
+  const gone=absorbed();
+  const list=baseContacts().map(merged)
+    .filter(c=>!DELETED.has(c.id) && !gone.has(c.id))
+    .sort((a,b)=>pickerLabel(a).toLowerCase()
+      .localeCompare(pickerLabel(b).toLowerCase()));
+  return `<option value="">— pick a contact —</option>`
+    + list.map(c=>`<option value="${esc(c.id)}"${c.id===selected?' selected':''}
+        >${esc(pickerLabel(c))}${c._added?'  (added here)':''}</option>`)
+      .join('');
+}
+
+function reviewBody(){
+  const open=REVIEW.filter(c=>!c.settled);
+  /* Indexed, not keyed by filename: "WhatsApp Chat - Daniele dell'Erba.zip"
+     is a real export here, and an apostrophe inside an inline onclick ends
+     the string early. esc() escapes markup, not JavaScript. */
+  const rows=c=>{
+    const i=REVIEW.indexOf(c);
+    /* An id the page knows but contacts.json does not: a contact added in
+       this browser. The link is stored either way, but nothing can attach
+       to it until the edits are exported and applied, so say so here
+       rather than letting it look like it worked. */
+    const pending=c.matched_how==='assigned, contact not saved yet';
+    const label=c.contact_labels[0];
+    return `<div class="ch${c.settled?'':' open'}">
+      <div class="ct">${esc(c.title)}</div>
+      <div class="cm">${c.messages} messages · ${esc((c.first||'').slice(0,10))}
+        → ${esc((c.last||'').slice(0,10))} · ${label
+          ? `<b>${esc(label)}</b> (${esc(c.matched_how)})`
+          : `<i>${esc(c.matched_how||'no match')}</i>`}</div>
+      <div class="pickrow">
+        <select id="lk_${i}">${
+          contactOptions(c.assigned_to||c.contact_ids[0]||'')}</select>
+        <button class="btn" onclick="linkChat(${i})">Assign</button>
+      </div>
+      ${pending?`<div class="note">Assigned to a contact that is still only
+        in this browser. Export your edits and run
+        <code class="path">apply_edits.py</code>, then import again and it
+        will attach.</div>`:''}</div>`;
+  };
+  return `<p>${REVIEW.length} chat${REVIEW.length===1?'':'s'} indexed.
+    ${open.length
+      ? `<b>${open.length} could not be matched to one contact.</b> Pick the
+         right person below — the choice is remembered.`
+      : `Every chat matched a single contact. Check them anyway: the matcher
+         only ever sees the export's filename.`}</p>
+    <div class="rev">${open.map(rows).join('')}
+      ${REVIEW.filter(c=>c.settled).map(rows).join('')}</div>`;
+}
+
+function showReview(){
+  document.getElementById('modal').classList.add('wide');
+  askModal('Which contact does each chat belong to?', reviewBody(),
+    [{label:'Reload the page', cls:'primary', fn:()=>location.reload()},
+     {label:'Done', safe:true, fn:()=>
+       document.getElementById('modal').classList.remove('wide')}]);
+}
+
+function linkChat(i){
+  const chat=REVIEW[i];
+  const sel=document.getElementById('lk_'+i);
+  if(!chat || !sel || !sel.value) return;
+  const file=chat.file, id=sel.value;
+  sel.disabled=true;
+  fetch(`${LINK_URL}?file=${encodeURIComponent(file)}`
+        + `&contact=${encodeURIComponent(id)}`, {cache:'no-store'})
+    .then(r=>r.json())
+    .then(d=>{
+      if(!d.ok) throw new Error('failed');
+      REVIEW=d.review||[];
+      showReview();
+    })
+    .catch(()=>{
+      sel.disabled=false;
+      askModal('Could not assign it',
+        'The endpoint did not accept the assignment. Check that '
+        + '<code class="path">serve.py</code> is running.',
+        [{label:'OK', safe:true, fn:showReview}]);
+    });
+}
+
 function importChats(){
   const button=document.getElementById('impBtn');
   if(button){ button.disabled=true; button.textContent='Importing…'; }
@@ -2396,14 +2534,21 @@ function importChats(){
           + (head.length?`<div class="hint">${esc(head.slice(0,6).join(' · '))}</div>`:'')
           + (st.error?`<div class="hint">${esc(st.error)}</div>`:'');
       }).join('<br>');
-      askModal(d.ok?'Chats imported':'Import failed',
-        lines + (d.ok
-          ? '<br><br>The page was rebuilt. <b>Reload</b> to see the new data.'
-          : ''),
-        d.ok
-          ? [{label:'Reload', cls:'primary', fn:()=>location.reload()},
-             {label:'Later', safe:true}]
-          : [{label:'OK', safe:true}]);
+      if(!d.ok){
+        askModal('Import failed', lines, [{label:'OK', safe:true}]);
+        return;
+      }
+      REVIEW=d.review||[];
+      const open=REVIEW.filter(c=>!c.settled).length;
+      askModal('Chats imported',
+        lines + '<br><br>' + (open
+          ? `<b>${open} chat${open===1?'':'s'} did not match a single `
+            + `contact.</b> Check where each one went before reloading.`
+          : 'Every chat matched a single contact.')
+        + ' The page was rebuilt; <b>reload</b> to see the new data.',
+        [{label:'Check the matches', cls:'primary', fn:showReview},
+         {label:'Reload', fn:()=>location.reload()},
+         {label:'Later', safe:true}]);
     })
     .catch(()=>{
       askModal('No local endpoint',
@@ -2427,6 +2572,7 @@ function setPref(key,value){
 /* ---- settings ---- */
 function renderSettings(){
   const s=DATA.stats, m=s.contacts||{}, f=s.files||{};
+  const lc=liveCounts();
   const age=fetchAgeHours();
   const edits=Object.keys(EDITS).length;
   const accounts=(s.accounts||[]);
@@ -2450,10 +2596,13 @@ function renderSettings(){
       <h3>Contact store</h3>
       <p>Imported ${esc(m.import||'—')}.</p>
       <dl class="kv">
-        <dt>Contacts</dt><dd>${m.total||0}</dd>
-        <dt>With an address</dt><dd>${m.with_email||0}</dd>
-        <dt>Confirmed</dt><dd>${m.confirmed||0}</dd>
-        <dt>With candidates</dt><dd>${m.with_candidates||0}</dd>
+        <dt>Contacts</dt><dd>${lc.total}${lc.total!==(m.total||0)
+          ? ` <span class="hint" style="display:inline">(${m.total||0} in
+            contacts.json, ${lc.added} added here, ${DELETED.size} deleted
+            here)</span>` : ''}</dd>
+        <dt>With an address</dt><dd>${lc.with_email}</dd>
+        <dt>Confirmed</dt><dd>${lc.confirmed}</dd>
+        <dt>With candidates</dt><dd>${lc.with_candidates}</dd>
         <dt>Met in person</dt><dd>${m.with_meetings||0} contacts,
           ${m.meetings_total||0} meetings</dd>
         <dt>Chat exports</dt><dd>${m.with_chat||0}</dd>

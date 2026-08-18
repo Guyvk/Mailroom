@@ -29,6 +29,7 @@ from mailroom.crm_lookup import normalise
 ROOT = os.path.dirname(os.path.abspath(__file__))
 OUT_FILE = os.path.join(ROOT, "whatsapp.json")
 CONTACTS_FILE = os.path.join(ROOT, "contacts.json")
+LINKS_FILE = os.path.join(ROOT, "whatsapp_links.json")
 
 DEFAULT_DIR = ("/Users/guyvk/Library/CloudStorage/Dropbox/Guy van Koolwijk/"
                "GvK/Freelance/Regen Org & AI/The Mailroom - app/Whatsapp chats")
@@ -159,6 +160,23 @@ def find_contacts(title, facts, index):
     return [], "no match"
 
 
+def load_links():
+    """Chat-to-contact assignments made by hand, keyed by export filename.
+
+    These outrank every heuristic below. A person looking at the chat knows
+    who it is; the matcher is only ever guessing from a filename. Keyed on
+    the filename rather than the title because the title is derived and the
+    filename is what the reader actually chose in WhatsApp.
+    """
+    if not os.path.exists(LINKS_FILE):
+        return {}
+    try:
+        with open(LINKS_FILE, encoding="utf-8") as handle:
+            return json.load(handle) or {}
+    except (OSError, ValueError):
+        return {}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--dir", default=DEFAULT_DIR,
@@ -173,6 +191,7 @@ def main():
         with open(CONTACTS_FILE) as handle:
             contacts = json.load(handle).get("contacts") or []
     index = build_index(contacts)
+    links = load_links()
     labels = {c["id"]: (c.get("display_name") or c.get("company") or c["id"])
               for c in contacts}
 
@@ -192,6 +211,18 @@ def main():
 
         matches, how = find_contacts(title, facts, index)
 
+        # A hand assignment wins outright — but only if the contact is
+        # actually in the store. One added in the page's CRM tab lives in
+        # the browser until apply_edits.py writes it, so the link is kept
+        # and reported as pending rather than silently matching nothing.
+        link = links.get(os.path.basename(path)) or {}
+        wanted = link.get("contact")
+        if wanted:
+            if wanted in labels:
+                matches, how = [wanted], "assigned by hand"
+            else:
+                matches, how = [], "assigned, contact not saved yet"
+
         chats.append({
             "title": title,
             "file": os.path.basename(path),
@@ -200,6 +231,7 @@ def main():
             "contact_ids": matches,
             "contact_labels": [labels.get(m, m) for m in matches],
             "matched_how": how,
+            "assigned_to": wanted or None,
         })
 
     chats.sort(key=lambda c: -c["facts"]["messages_total"])
