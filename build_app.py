@@ -242,6 +242,11 @@ def build():
             "redacted": clean.get("redacted") or {},
             "crm": crm_for(address),
             "bulk": bool(message.get("bulk")),
+            # Grouping key for the digest. Falls back to the message's own
+            # id so a message without a thread is a thread of one and the
+            # rendering has no special case.
+            "thread_id": message.get("thread_id")
+                         or message.get("message_id"),
         })
 
     # Two different denominators, kept apart deliberately. Coverage is a
@@ -518,11 +523,16 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
 /* ---- bucket filter pills ---- */
 .pills{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}
 .pill{display:flex;align-items:center;gap:9px;border:1px solid var(--border);
-  background:var(--surface);border-radius:9999px;padding:8px 15px;
-  cursor:pointer;font:400 14px/1 var(--font-body);color:var(--ink);
+  background:var(--surface);border-radius:9999px;padding:0 15px;
+  font:400 14px/1 var(--font-body);color:var(--ink);
   transition:border-color .12s,background .12s}
 .pill:hover{border-color:var(--border-strong);background:var(--surface-high)}
-.pill.off{opacity:.38}
+.pill.off{opacity:.5}
+.pill .lbl{background:none;border:0;color:inherit;font:inherit;cursor:pointer;
+  padding:9px 0;display:flex;align-items:center;gap:7px}
+.pill .dot{width:9px;height:9px;border-radius:50%;padding:0;flex:none;
+  border:1.5px solid;cursor:pointer;transition:background .12s}
+.pill .dot:hover{transform:scale(1.25)}
 .dot{width:7px;height:7px;border-radius:50%}
 .pill b{font-family:var(--font-mono);font-size:12px;font-weight:600;
   color:var(--muted)}
@@ -802,6 +812,24 @@ input[type=checkbox]:focus-visible{outline:none;
    that quietly stops leaves a page that looks fine and is days old, so
    staleness and partial fetches are stated at the top of every tab
    rather than left in a log nobody opens. */
+.thread{border:1px solid var(--border);border-radius:var(--r);
+  margin-bottom:var(--row-gap,10px);overflow:hidden;
+  background:var(--surface)}
+.thread.done{opacity:.42}
+.thread.done .thead .subj{text-decoration:line-through;
+  text-decoration-color:var(--muted)}
+.thead{display:flex;gap:14px;padding:var(--row-pad,15px) 17px;
+  align-items:flex-start;border-bottom:1px solid var(--border);
+  background:var(--surface-high)}
+.thead .subj{font-weight:600;margin-top:3px}
+.thead .acts{align-self:flex-start;flex-direction:row}
+.thead .when{font-family:var(--font-mono);font-size:11px;color:var(--muted);
+  text-align:right;flex:none;line-height:1.5}
+.tag.count{background:rgba(126,231,183,.10);color:var(--mint)}
+.tmsgs{padding:8px 10px 10px}
+.tmsgs .msg{margin-bottom:6px;background:transparent}
+.tmsgs .msg:last-child{margin-bottom:0}
+.tmsgs .msg .acts .crm{display:none}
 .msg.done{opacity:.42}
 .msg.done .subj{text-decoration:line-through;text-decoration-color:var(--muted)}
 .acts{display:flex;flex-direction:column;gap:6px;flex:none;
@@ -1107,6 +1135,8 @@ function msgHtml(r,i){
           title="${r.crm?'Open this contact in the CRM'
                        :'Add this sender to the CRM'}">${
           r.crm?'CRM':'+ CRM'}</button>
+        <button class="act mail" onclick="openInMail('${esc(r.id)}')"
+          title="Open this message in Mail">Mail</button>
         <button class="act tick${done?' on':''}" onclick="handle(${i})"
           title="${done?'Put it back':'Mark handled, and read in the mailbox'}"
           >${done?'&#10003; done':'Handled'}</button>
@@ -1164,11 +1194,18 @@ function render(){
         onchange="setPref('showHandled',this.checked)"> keep them in the
         list</label>`:''}`;
 
+  /* Click goes to the bucket. Hiding it is the dot, which is a separate
+     target — using one click for both meant the obvious gesture on a
+     heading did the one thing you did not want. */
   document.getElementById('pills').innerHTML = DATA.buckets.map(b=>{
     const n=live.filter(r=>r.bucket===b.id).length;
     if(!n) return '';
-    return `<button class="pill${off.has(b.id)?' off':''}" onclick="flip('${b.id}')">
-      <span class="dot" style="background:${b.color}"></span>${b.name} <b>${n}</b></button>`;
+    return `<span class="pill${off.has(b.id)?' off':''}">
+      <button class="dot" style="background:${off.has(b.id)?'transparent':b.color};
+        border-color:${b.color}" onclick="flip('${b.id}')"
+        title="${off.has(b.id)?'Show':'Hide'} ${b.name}"></button>
+      <button class="lbl" onclick="goBucket('${b.id}')"
+        title="Jump to ${b.name}">${b.name} <b>${n}</b></button></span>`;
   }).join('');
 
   document.getElementById('list').innerHTML = DATA.buckets.map(b=>{
@@ -1176,10 +1213,11 @@ function render(){
     const items=(PREFS.showHandled?DATA.rows:live)
       .filter(r=>r.bucket===b.id);
     if(!items.length) return '';
-    return `<section class="bucket">
+    const groups=threadGroups(items);
+    return `<section class="bucket" id="b-${b.id}">
       <div class="bhead"><h2>${b.name}</h2><span class="n">${items.length}</span></div>
       <div class="bnote">${b.note}</div>
-      ${items.map((r)=>msgHtml(r,DATA.rows.indexOf(r))).join('')}
+      ${groups.map(threadHtml).join('')}
     </section>`;
   }).join('') || `<p class="empty">${live.length
     ? 'Every bucket is hidden.'
@@ -1338,6 +1376,24 @@ const MARK_URL='http://127.0.0.1:8765/mail/mark-read';
 
 function saveHandled(){ saveJson(HANDLED_KEY,[...HANDLED]); }
 
+/* Open the real message in Mail.app.
+
+   message:// takes an RFC 822 Message-ID in angle brackets, percent-encoded.
+   No AppleScript and no automation permission: it is a URL, the OS hands it
+   to whichever client registered the scheme, and Mail opens the message it
+   already has indexed. If Mail has never seen the message — an account it
+   is not set up for — nothing happens, which is why the button says where
+   it is going rather than promising it arrived. */
+function openInMail(messageId){
+  const bare=String(messageId||'').replace(/^<|>$/g,'');
+  if(!bare) return;
+  /* encodeURI, not encodeURIComponent: a Message-ID is full of @ + / and =,
+     all legal here, and percent-encoding them relies on the receiver
+     decoding properly before matching. Only the angle brackets and genuinely
+     unsafe characters are escaped. */
+  window.location.href='message://%3C'+encodeURI(bare).replace(/#/g,'%23')+'%3E';
+}
+
 function handle(i){
   const row=DATA.rows[i];
   if(!row) return;
@@ -1412,14 +1468,19 @@ function crmFor(i){
      button is worse than either answer alone. */
   const matched=(row.crm && row.crm.id && byId[row.crm.id]) ? row.crm.id : null;
   const existing=matched ? merged(byId[matched]) : contactForAddress(row.email);
-  show('crm');
-  if(existing){ guardedOpen(existing.id); return; }
+  if(existing){ show('crm'); guardedOpen(existing.id); return; }
+
+  /* Ask first, switch tab second. Moving to the CRM before there is
+     anything to look at meant Cancel left you on an unrelated screen,
+     having to find your way back to the message you were reading. */
+  const back=view;
   askModal('Not in the CRM yet',
     `<b>${esc(row.from)}</b><div class="hint">${esc(row.email)}</div>`,
     [{label:'Add as a new contact', cls:'primary',
-      fn:()=>newContactFrom(row)},
-     {label:'Add this address to someone', fn:()=>attachAddress(row)},
-     {label:'Cancel', safe:true}]);
+      fn:()=>{ show('crm'); newContactFrom(row); }},
+     {label:'Add this address to someone',
+      fn:()=>{ show('crm'); attachAddress(row); }},
+     {label:'Cancel', safe:true, fn:()=>{ if(view!==back) show(back); }}]);
 }
 
 function contactForAddress(address){
@@ -1494,7 +1555,100 @@ function attachAddress(row){
      {label:'Cancel', safe:true}]);
 }
 
+/* ---- threads -----------------------------------------------------------
+   A thread is one thing to deal with, not four. Grouping them means one
+   Handled press clears the whole conversation instead of asking you to
+   agree with yourself once per reply.
+
+   Rows arrive newest first, so first appearance sets the group's position
+   and the group's own order is already right.
+   ------------------------------------------------------------------------ */
+function threadGroups(rows){
+  const byThread=new Map();
+  rows.forEach(r=>{
+    const key=r.thread_id||r.id;
+    if(!byThread.has(key)) byThread.set(key,[]);
+    byThread.get(key).push(r);
+  });
+  return [...byThread.values()];
+}
+
+function threadHtml(group){
+  const head=group[0];
+  if(group.length===1) return msgHtml(head, DATA.rows.indexOf(head));
+
+  const ids=group.map(r=>r.id);
+  const done=ids.every(id=>HANDLED.has(id));
+  const unread=group.filter(r=>r.unread).length;
+  const key=head.thread_id||head.id;
+  return `<div class="thread${done?' done':''}" id="t-${esc(key)}">
+    <div class="thead">
+      <div class="av">${esc(head.initials)}</div>
+      <div class="mid">
+        <div class="top">
+          <span class="who">${esc(threadWho(group))}</span>
+          <span class="tag count">${group.length} messages</span>
+          ${unread?`<span class="tag unread">${unread} unread</span>`:''}
+          ${head.thread?`<span class="tag">${esc(head.thread)}</span>`:''}
+        </div>
+        <div class="subj">${withMarks(head.subject)}</div>
+      </div>
+      <div class="when">${esc(group[group.length-1].date)}<br>&rarr;
+        ${esc(head.date)}</div>
+      <div class="acts" onclick="event.stopPropagation()">
+        <button class="act crm" onclick="crmFor(${DATA.rows.indexOf(head)})"
+          >${head.crm?'CRM':'+ CRM'}</button>
+        <button class="act tick${done?' on':''}"
+          onclick="handleThread('${esc(key)}')"
+          title="${done?'Put the whole thread back'
+                       :'Mark the whole thread handled'}"
+          >${done?'&#10003; done':`Handled &times;${group.length}`}</button>
+      </div>
+    </div>
+    <div class="tmsgs">
+      ${group.map(r=>msgHtml(r,DATA.rows.indexOf(r))).join('')}
+    </div>
+  </div>`;
+}
+
+/* Everyone in the thread except you, newest first, deduplicated. */
+function threadWho(group){
+  const names=[];
+  group.forEach(r=>{ if(names.indexOf(r.from)===-1) names.push(r.from); });
+  return names.length>2 ? `${names[0]} and ${names.length-1} others`
+                        : names.join(', ');
+}
+
+function handleThread(key){
+  const group=DATA.rows.filter(r=>(r.thread_id||r.id)===key);
+  if(!group.length) return;
+  const done=group.every(r=>HANDLED.has(r.id));
+  if(done){
+    group.forEach(r=>HANDLED.delete(r.id));
+    saveHandled(); render();
+    return;
+  }
+  group.forEach(r=>HANDLED.add(r.id));
+  saveHandled(); render();
+  const unread=group.filter(r=>r.unread).map(r=>r.id);
+  if(unread.length) markRead(unread);
+}
+
 function flip(id){ off.has(id)?off.delete(id):off.add(id); render(); }
+
+/* Jump to a bucket. Un-hides it first: asking to go somewhere and landing
+   nowhere because it was hidden is a dead end with no explanation. */
+function goBucket(id){
+  if(off.has(id)){ off.delete(id); render(); }
+  const target=document.getElementById('b-'+id);
+  if(!target) return;
+  const top=target.getBoundingClientRect().top + window.scrollY
+            - (document.querySelector('header').offsetHeight + 12);
+  /* The two-argument form, not {behavior:'smooth'}. Smooth scrolling is
+     silently a no-op here — the page stays exactly where it was, which
+     reads as a dead button rather than as a missing animation. */
+  window.scrollTo(0, Math.max(0, top));
+}
 function toggle(i){ document.getElementById('m'+i).classList.toggle('open'); }
 
 /* ==================================================================
