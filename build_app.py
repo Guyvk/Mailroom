@@ -846,6 +846,10 @@ ul.pbul li{margin-bottom:5px}
 .rev .pickrow{display:flex;gap:8px;margin-top:9px;align-items:center}
 .rev select{flex:1;min-width:0}
 .rev .note{color:var(--warn);font-size:12px;margin-top:7px}
+.rev .ch.staged{border-color:rgba(126,231,183,.5);
+  background:rgba(126,231,183,.06)}
+.rev .staged-note{color:var(--mint);font-size:12px;margin-top:7px}
+.rev .staged-note b{font-weight:600}
 .mfoot{display:flex;gap:9px;justify-content:flex-end;flex-wrap:wrap}
 .btn.danger{border-color:rgba(255,180,171,.4);color:var(--error)}
 .btn.danger:hover:not(:disabled){background:var(--error-fill);
@@ -2429,6 +2433,10 @@ const LINK_URL='http://127.0.0.1:8765/crm/link-chat';
    rather than being re-guessed.
    ------------------------------------------------------------------------ */
 let REVIEW=[];
+/* Choices made in the dropdowns but not yet sent, keyed by export filename.
+   The per-row Assign button applies one immediately; Confirm applies every
+   staged choice at once. Both paths end in the same sendLink(). */
+let STAGED={};
 
 /* contactLabel() falls back to "(unnamed contact)", which is fine on a row
    that also shows the address and useless in a dropdown of 250 where a
@@ -2465,17 +2473,22 @@ function reviewBody(){
        rather than letting it look like it worked. */
     const pending=c.matched_how==='assigned, contact not saved yet';
     const label=c.contact_labels[0];
-    return `<div class="ch${c.settled?'':' open'}">
+    const staged=STAGED[c.file];
+    return `<div class="ch${staged?' staged':(c.settled?'':' open')}">
       <div class="ct">${esc(c.title)}</div>
       <div class="cm">${c.messages} messages · ${esc((c.first||'').slice(0,10))}
         → ${esc((c.last||'').slice(0,10))} · ${label
           ? `<b>${esc(label)}</b> (${esc(c.matched_how)})`
           : `<i>${esc(c.matched_how||'no match')}</i>`}</div>
       <div class="pickrow">
-        <select id="lk_${i}">${
-          contactOptions(c.assigned_to||c.contact_ids[0]||'')}</select>
+        <select id="lk_${i}" onchange="stageChat(${i},this.value)">${
+          contactOptions(STAGED[c.file]||c.assigned_to||c.contact_ids[0]||'')
+        }</select>
         <button class="btn" onclick="linkChat(${i})">Assign</button>
       </div>
+      ${staged?`<div class="staged-note">Will be assigned to
+        <b>${esc(pickerLabel(byId[staged]||{id:staged}))}</b> when you
+        confirm.</div>`:''}
       ${pending?`<div class="note">Assigned to a contact that is still only
         in this browser. Export your edits and run
         <code class="path">apply_edits.py</code>, then import again and it
@@ -2493,31 +2506,115 @@ function reviewBody(){
 
 function showReview(){
   document.getElementById('modal').classList.add('wide');
-  askModal('Which contact does each chat belong to?', reviewBody(),
-    [{label:'Reload the page', cls:'primary', fn:()=>location.reload()},
-     {label:'Done', safe:true, fn:()=>
-       document.getElementById('modal').classList.remove('wide')}]);
+  askModal('Which contact does each chat belong to?', reviewBody(), []);
+  renderReviewFoot();
+}
+
+function stageChat(i,value){
+  const chat=REVIEW[i];
+  if(!chat) return;
+  const current=chat.assigned_to||chat.contact_ids[0]||'';
+  if(!value || value===current) delete STAGED[chat.file];
+  else STAGED[chat.file]=value;
+  redrawReview();
+}
+
+/* Re-render in place rather than reopening: askModal would reset the
+   scroll position, and the list is long enough that jumping to the top
+   after every choice makes staging several of them unusable. */
+function redrawReview(){
+  const box=document.querySelector('.rev');
+  const top=box?box.scrollTop:0;
+  document.getElementById('mBody').innerHTML=reviewBody();
+  const again=document.querySelector('.rev');
+  if(again) again.scrollTop=top;
+  renderReviewFoot();
+}
+
+function renderReviewFoot(){
+  const n=Object.keys(STAGED).length;
+  modalActions=[
+    ...(n?[{label:`Confirm ${n} assignment${n===1?'':'s'}`, cls:'primary',
+           fn:applyStaged}]:[]),
+    {label:'Reload the page', cls:n?'':'primary', fn:()=>location.reload()},
+    {label:'Done', safe:true, fn:closeReview},
+  ];
+  document.getElementById('mFoot').innerHTML=modalActions.map((a,i)=>
+    `<button class="btn ${a.cls||''}" onclick="modalPick(${i})">${esc(a.label)}</button>`
+  ).join('');
+}
+
+function closeReview(){
+  STAGED={};
+  document.getElementById('modal').classList.remove('wide');
+}
+
+/* One assignment. Carries the whole record when the contact was added in
+   this browser, because contacts.json has never seen it and the endpoint
+   cannot attach a chat to a contact that is not there. */
+function sendLink(file,id){
+  const record=ADDED.find(c=>c.id===id);
+  return fetch(LINK_URL,{
+    method:'POST', cache:'no-store',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({file:file, contact:id,
+      record:record?stripLocal(record):undefined}),
+  }).then(r=>r.json().then(d=>{
+    if(!r.ok || !d.ok) throw new Error(d.error||'the endpoint refused it');
+    return d;
+  }));
+}
+
+/* Page-only bookkeeping never goes to the store. */
+function stripLocal(record){
+  const out={};
+  Object.keys(record).forEach(k=>{ if(k[0]!=='_') out[k]=record[k]; });
+  return out;
+}
+
+function applyStaged(){
+  const jobs=Object.keys(STAGED).map(f=>[f,STAGED[f]]);
+  if(!jobs.length) return;
+  askModal('Assigning…', `Applying ${jobs.length} assignment${
+    jobs.length===1?'':'s'}. Each one re-runs the import.`, []);
+  /* Sequential, not parallel: every assignment re-runs the import, merge
+     and page build, and two of those writing whatsapp.json at once is a
+     race with a corrupted index at the end of it. */
+  (async()=>{
+    let last=null;
+    for(const [file,id] of jobs){
+      try{ last=await sendLink(file,id); }
+      catch(exc){
+        STAGED={};
+        askModal('Could not assign it', esc(String(exc.message||exc)),
+          [{label:'OK', safe:true, fn:()=>{ REVIEW=(last&&last.review)||REVIEW;
+                                            showReview(); }}]);
+        return;
+      }
+    }
+    STAGED={};
+    REVIEW=(last&&last.review)||REVIEW;
+    showReview();
+  })();
 }
 
 function linkChat(i){
   const chat=REVIEW[i];
   const sel=document.getElementById('lk_'+i);
   if(!chat || !sel || !sel.value) return;
-  const file=chat.file, id=sel.value;
   sel.disabled=true;
-  fetch(`${LINK_URL}?file=${encodeURIComponent(file)}`
-        + `&contact=${encodeURIComponent(id)}`, {cache:'no-store'})
-    .then(r=>r.json())
+  sendLink(chat.file, sel.value)
     .then(d=>{
-      if(!d.ok) throw new Error('failed');
+      delete STAGED[chat.file];
       REVIEW=d.review||[];
       showReview();
     })
-    .catch(()=>{
+    .catch(exc=>{
       sel.disabled=false;
       askModal('Could not assign it',
-        'The endpoint did not accept the assignment. Check that '
-        + '<code class="path">serve.py</code> is running.',
+        esc(String(exc.message||exc)) + '<div class="hint">If nothing '
+        + 'answered at all, check that <code class="path">serve.py</code> '
+        + 'is running.</div>',
         [{label:'OK', safe:true, fn:showReview}]);
     });
 }

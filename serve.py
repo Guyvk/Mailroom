@@ -14,12 +14,20 @@
     200  {"ok": true,  "steps": [...]}         re-imported and rebuilt
     500  {"ok": false, "steps": [...]}         a step failed, output included
 
-    GET /crm/link-chat?file=<export filename>&contact=<id>
+    POST /crm/link-chat      {"file": ..., "contact": ..., "record": {...}}
 
     200  {"ok": true, "steps": [...], "review": [...]}   assigned, re-imported
-    400  missing file or contact parameter
+    400  bad JSON, or file/contact missing
     404  no indexed chat with that filename
     500  a step of the re-import failed
+
+    POST, not GET, because a contact id is derived from a person's name and
+    query strings end up in logs and browser history. `record` is optional
+    and only read when the contact is not in contacts.json yet: a contact
+    added in the CRM tab lives in localStorage until the edits are
+    exported, so without it a chat assigned to a just-added person can
+    never attach. Creating it goes through apply_edits.py like every other
+    write, so the backup and the field validation still happen.
 
     GET /crm/summarise?contact=<id>
 
@@ -61,6 +69,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -101,6 +110,58 @@ _ADDR_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 def _scrub(text):
     """Strip query strings and bare addresses out of anything logged."""
     return _ADDR_RE.sub("[address]", _QUERY_RE.sub("?[redacted]", text))
+
+
+def stored_ids():
+    """Ids that contacts.json actually holds right now."""
+    try:
+        with open(summarise_chat.CONTACTS_FILE, encoding="utf-8") as handle:
+            return {c["id"] for c in json.load(handle).get("contacts") or []}
+    except (OSError, ValueError, KeyError):
+        return set()
+
+
+def create_contact(record, contact_id):
+    """Write one hand-added contact into the store. Returns an error, or None.
+
+    Deliberately routed through apply_edits.py rather than writing here:
+    that script backs the store up first, refuses fields the page cannot
+    edit, and refuses an id it does not recognise. Duplicating any of that
+    would mean two write paths into contacts.json with different rules,
+    which is how the careful one stops being the one that runs.
+
+    Only `hand-` ids are accepted. Those are the ones the CRM tab mints for
+    a contact typed in by hand; anything else naming an id the store does
+    not have is a stale page or a mistake, and inventing a record for it
+    would write a person into the store who was never added.
+    """
+    if not contact_id.startswith("hand-"):
+        return (f"refusing to create {contact_id!r}: not a hand-added id. "
+                f"Export your edits and run apply_edits.py instead.")
+    if record.get("id") != contact_id:
+        return "the record does not carry the id it was assigned to"
+
+    export = {"added": [record], "edits": {}, "merges": [], "deleted": []}
+    handle = tempfile.NamedTemporaryFile(
+        "w", suffix=".json", delete=False, encoding="utf-8")
+    try:
+        json.dump(export, handle, ensure_ascii=False)
+        handle.close()
+        os.chmod(handle.name, 0o600)
+        result = subprocess.run(
+            [sys.executable, os.path.join(ROOT, "apply_edits.py"),
+             handle.name, "--yes"],
+            cwd=ROOT, capture_output=True, text=True, timeout=120)
+    finally:
+        try:
+            os.unlink(handle.name)
+        except OSError:
+            pass
+
+    if result.returncode != 0:
+        return ("apply_edits.py refused the new contact: "
+                + ((result.stderr or result.stdout or "").strip()[-400:]))
+    return None
 
 
 def review():
@@ -169,10 +230,29 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(204)
         if origin_allowed(origin):
             self.send_header("Access-Control-Allow-Origin", origin)
-            self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
+            self.send_header("Access-Control-Allow-Methods",
+                             "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
             self.send_header("Access-Control-Max-Age", "600")
             self.send_header("Vary", "Origin")
         self.end_headers()
+
+    def do_POST(self):
+        origin = self.headers.get("Origin")
+        parsed = urlparse(self.path)
+        if parsed.path != LINK_ROUTE:
+            self._send(404, {"error": "not found"}, origin)
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length) or b"{}")
+        except (ValueError, OSError) as exc:
+            self._send(400, {"error": f"unreadable body: {exc}"}, origin)
+            return
+        if not isinstance(body, dict):
+            self._send(400, {"error": "body must be a JSON object"}, origin)
+            return
+        self._link_chat(body, origin)
 
     def do_GET(self):
         origin = self.headers.get("Origin")
@@ -183,7 +263,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == LINK_ROUTE:
-            self._link_chat(parse_qs(parsed.query), origin)
+            self._send(405, {"error": "POST a JSON body to this route"}, origin)
             return
 
         if parsed.path == SUMMARISE_ROUTE:
@@ -237,7 +317,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200 if ok else 500,
                    {"ok": ok, "steps": steps, "review": review()}, origin)
 
-    def _link_chat(self, query, origin):
+    def _link_chat(self, body, origin):
         """Assign one chat export to one contact, by hand.
 
         Written to whatsapp_links.json, which import_whatsapp.py treats as
@@ -246,10 +326,10 @@ class Handler(BaseHTTPRequestHandler):
         its backup, so there is one write path into contacts.json and not
         two.
         """
-        wanted_file = (query.get("file") or [""])[0].strip()
-        contact_id = (query.get("contact") or [""])[0].strip()
+        wanted_file = str(body.get("file") or "").strip()
+        contact_id = str(body.get("contact") or "").strip()
         if not wanted_file or not contact_id:
-            self._send(400, {"error": "file and contact parameters required"},
+            self._send(400, {"error": "file and contact are both required"},
                        origin)
             return
 
@@ -286,6 +366,17 @@ class Handler(BaseHTTPRequestHandler):
             self._send(500, {"error": f"cannot write the links file: {exc}"},
                        origin)
             return
+
+        # A contact that is not in the store yet cannot be attached to. If
+        # the page sent the record it holds, create it first — otherwise the
+        # assignment is stored and reported as pending, which is honest but
+        # is not what the reader asked for.
+        record = body.get("record")
+        if isinstance(record, dict) and contact_id not in stored_ids():
+            error = create_contact(record, contact_id)
+            if error:
+                self._send(500, {"error": error}, origin)
+                return
 
         self._import_chats(origin)
 
