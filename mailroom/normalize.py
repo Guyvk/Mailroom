@@ -9,7 +9,7 @@ from datetime import timezone
 from email.header import decode_header, make_header
 from email.utils import getaddresses, parsedate_to_datetime
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 # --- headers ---------------------------------------------------------------
@@ -223,6 +223,12 @@ def build_record(*, account, direction, message_id, thread_id, headers,
         # Original casing, for anything that hands the id back to a mail
         # client. Never use message_id for that.
         "message_id_raw": raw_message_id(headers.get("message-id")),
+        # Threading headers, kept verbatim. A reply that sets In-Reply-To
+        # and References lands in the conversation; one that does not starts
+        # a new thread, which reads to the recipient as though you ignored
+        # them and wrote separately about the same thing.
+        "in_reply_to": (headers.get("in-reply-to") or "").strip() or None,
+        "references": (headers.get("references") or "").strip() or None,
         "thread_id": thread_id,
         "source_id": source_id,
         "from": addr_list(headers.get("from")),

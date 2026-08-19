@@ -1,27 +1,27 @@
-"""Mark messages read. THE ONLY MODULE IN THIS REPO THAT WRITES TO A MAILBOX.
+"""Mark messages read.
 
-Everything else — every fetch, every route, every script — is read-only and
-must stay that way. This module exists because marking a message read is
-the one write that makes the digest a place you can work from rather than
-a second inbox to keep in your head.
+One of two modules that write to a mailbox; send_mail.py is the other.
+Everything else — every fetch, every route, every other script — is
+read-only and must stay that way.
 
 What it does, and nothing else:
 
   Gmail   removes the UNREAD label, via users().messages().batchModify.
   IMAP    sets \\Seen, via UID STORE +FLAGS.
 
-It cannot send, draft, delete, trash, archive, move or label. There is no
-code path here that does any of those, and adding one should be a separate
-and deliberate decision, not a small edit to this file.
+It cannot send, draft, delete, trash, archive, move or label. Sending
+lives in send_mail.py and nothing here reaches it. Neither module can
+delete anything, on any route.
 
 Two guarantees kept from the read-only design:
 
 1. The fetcher still cannot write. It authenticates with gmail.readonly and
    a token minted for that scope is structurally incapable of modifying
-   anything. This module uses a SEPARATE token file, token_write_<key>.json,
-   minted with gmail.modify. Two tokens rather than one widened scope, so
-   the archiver's guarantee survives intact and only this module holds a
-   credential that can change a mailbox.
+   anything. The write path uses a SEPARATE token file,
+   token_write_<key>.json, minted with gmail.modify + gmail.send. Two
+   tokens rather than one widened scope, so the archiver's guarantee
+   survives intact and deleting one file removes every write capability
+   without touching the archive.
 
 2. IMAP finds the message by Message-ID before it writes, rather than
    trusting the UID recorded at fetch time. UIDs are only meaningful within
@@ -32,10 +32,12 @@ Two guarantees kept from the read-only design:
 gmail.modify is broader than this module needs — it also permits trashing
 and labelling — but Google publishes no narrower scope that can clear
 UNREAD. gmail.labels manages label definitions, not their application to
-messages. The narrowness has to come from this file, so it does.
+messages. The narrowness has to come from these two files, so it does:
+between them they clear UNREAD, set \\Seen, and send. Nothing else.
 """
 
 import imaplib
+import json
 import os
 
 from google.auth.transport.requests import Request
@@ -46,7 +48,13 @@ from googleapiclient.errors import HttpError
 
 from .config import ROOT
 
-WRITE_SCOPES = ["https://www.googleapis.com/auth/gmail.modify"]
+# Two scopes, for two capabilities that are granted together because they
+# are granted in one consent screen, and separated nowhere else: modify to
+# clear UNREAD, send to send a reply. Neither permits permanent deletion.
+WRITE_SCOPES = [
+    "https://www.googleapis.com/auth/gmail.modify",
+    "https://www.googleapis.com/auth/gmail.send",
+]
 CREDENTIALS_FILE = os.path.join(ROOT, "credentials.json")
 
 # Gmail accepts up to 1000 ids per batchModify; stay well under it.
@@ -68,24 +76,59 @@ def write_token_path(key):
 
 
 def has_write_token(key):
-    return os.path.exists(write_token_path(key))
+    """A token that exists AND covers everything WRITE_SCOPES asks for.
+
+    Checked rather than assumed: a token minted before send was added
+    carries only gmail.modify, and loading it happily succeeds — the
+    failure arrives later as a 403 at the moment someone presses send on a
+    real reply. Better to notice here and ask for consent again.
+    """
+    path = write_token_path(key)
+    if not os.path.exists(path):
+        return False
+    try:
+        with open(path, encoding="utf-8") as handle:
+            granted = set((json.load(handle).get("scopes") or []))
+    except (OSError, ValueError):
+        return False
+    return set(WRITE_SCOPES).issubset(granted)
 
 
 def _service(account, interactive=False):
     path = write_token_path(account["key"])
+
+    # Check the scopes BEFORE touching the token. Refreshing a token that
+    # was minted for fewer scopes than we now ask for fails at Google with
+    # `invalid_scope`, and that error is not a MarkError, so it escapes
+    # every caller and kills the request. The fix is to never make the
+    # doomed call: an under-scoped token needs consent, not a refresh.
+    if not has_write_token(account["key"]) and not interactive:
+        raise MarkError(
+            f"{account['key']}: no write token, or it predates sending. "
+            f"Grant it with\n"
+            f"  ./venv/bin/python authorise_write.py --only {account['key']}")
+
     creds = None
-    if os.path.exists(path):
+    if os.path.exists(path) and has_write_token(account["key"]):
         creds = Credentials.from_authorized_user_file(path, WRITE_SCOPES)
     if not creds or not creds.valid:
         if creds and creds.expired and creds.refresh_token:
-            creds.refresh(Request())
+            try:
+                creds.refresh(Request())
+            except Exception as exc:            # RefreshError and friends
+                raise MarkError(
+                    f"{account['key']}: the saved permission is no longer "
+                    f"valid ({exc}). Grant it again with\n"
+                    f"  ./venv/bin/python authorise_write.py --only "
+                    f"{account['key']}")
         elif interactive:
             if not os.path.exists(CREDENTIALS_FILE):
                 raise MarkError(f"credentials.json not found at "
                                 f"{CREDENTIALS_FILE}")
             print(f"\n  Authorising WRITE access for {account['address']}.")
-            print("  This grants permission to mark messages read. Sign in "
-                  "as THAT account.")
+            print("  This grants permission to mark messages read AND to "
+                  "send mail.")
+            print("  Sign in as THAT account.")
             flow = InstalledAppFlow.from_client_secrets_file(
                 CREDENTIALS_FILE, WRITE_SCOPES)
             creds = flow.run_local_server(port=0)

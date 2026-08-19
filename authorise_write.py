@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Grant this machine permission to mark your Gmail messages read.
+"""Grant this machine permission to mark your Gmail mail read and send replies.
 
     ./venv/bin/python authorise_write.py --status
     ./venv/bin/python authorise_write.py
@@ -8,9 +8,14 @@
 
 Separate from fetch_mail.py on purpose. Fetching authorises with
 gmail.readonly and always will; a token minted for that scope cannot change
-anything in your mailbox. Marking read needs gmail.modify, which is a real
-widening, so it is granted here — once, knowingly — and stored in its own
-file that nothing else reads.
+anything in your mailbox. Marking read needs gmail.modify and replying needs
+gmail.send, both real widenings, so they are granted here — once,
+knowingly — and stored in their own file that nothing else reads.
+
+If you granted this before replies existed, your token carries only
+gmail.modify and --status will show it as not granted. That is deliberate:
+an under-scoped token loads fine and then fails with a 403 at the moment
+you press send on a real reply. Run this again to add the send scope.
 
 IMAP accounts need nothing. They authenticate with the password already in
 .env, and the mailbox is opened read-write only inside mark_read.py.
@@ -92,12 +97,14 @@ def main():
         print("no Gmail accounts to authorise (IMAP needs no grant)")
         return
 
-    print("This grants permission to MARK MESSAGES READ in these mailboxes:\n")
+    print("This grants permission to MARK MESSAGES READ and SEND MAIL "
+          "from these mailboxes:\n")
     for account in targets:
         print(f"  {account['address']}")
-    print("\nGoogle's narrowest scope that can clear UNREAD is gmail.modify,")
-    print("which also permits trashing and labelling. This code does neither —")
-    print("mark_read.py removes the UNREAD label and has no other write call.")
+    print("\nScopes: gmail.modify (to clear UNREAD) and gmail.send.")
+    print("modify also permits trashing and labelling; this code does neither.")
+    print("mark_read.py clears UNREAD, send_mail.py sends a message you wrote")
+    print("and pressed send on. Neither can delete anything.")
     print("\nA browser window will open for each account. Ctrl-C to stop.\n")
 
     for account in targets:
@@ -112,7 +119,7 @@ def main():
             sys.exit("\nstopped. nothing was granted for this account.")
         print(f"  {account['key']:10} granted")
 
-    print("\nDone. The Handled button in the digest will now mark mail read.")
+    print("\nDone. Handled now marks mail read, and Send now sends.")
     print("Take it away again with: ./venv/bin/python authorise_write.py "
           "--revoke")
 

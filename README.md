@@ -1,9 +1,10 @@
 # Mailroom
 
-Read-only archiver for four mail accounts across two protocols, merged into one
-normalised dataset.
+Archiver, digest and CRM for four mail accounts across two protocols, merged
+into one normalised dataset. The archive is read-only; two narrow writes —
+marking read and sending a reply — are listed below.
 
-## Read-only guarantees
+## Read-only guarantees (the fetcher)
 
 | Route | Guarantee |
 |---|---|
@@ -12,20 +13,24 @@ normalised dataset.
 
 Fetching never changes anything. `unread` is captured as data.
 
-## The one write
+## The two writes
 
-Marking a message read is the single exception, added on request so the
-digest can be worked through rather than re-read. It lives entirely in
-`mailroom/mark_read.py`:
+Marking read and sending a reply are the only exceptions, both added on
+request so the digest is somewhere to work rather than a second inbox to
+read. They live in `mailroom/mark_read.py` and `mailroom/send_mail.py`:
 
-| Route | What it does | Credential |
+| What | Where | Credential |
 |---|---|---|
-| Gmail | Removes the `UNREAD` label via `messages.batchModify`. | `token_write_<key>.json`, scope `gmail.modify` |
-| IMAP | Sets `\Seen` via `UID STORE +FLAGS`. The only read-write `SELECT` in the codebase. | the password already in `.env` |
+| Remove the Gmail `UNREAD` label | `mark_read.py` | `token_write_<key>.json`, `gmail.modify` |
+| Set IMAP `\Seen` — the only read-write `SELECT` in the codebase | `mark_read.py` | the password in `.env` |
+| Send a reply via `messages.send` | `send_mail.py` | `token_write_<key>.json`, `gmail.send` |
+| Send a reply over SMTP | `send_mail.py` | `.env` password + `MAILROOM_SMTP_<KEY>_HOST` |
 
-Nothing else in the repo can write to a mailbox, and no code path anywhere
-sends, drafts, deletes, trashes, moves or archives. Write access is granted
-once, knowingly:
+No code path anywhere drafts, deletes, trashes, moves, archives or labels.
+Sending has no bulk path and no scheduling: one reply, to one message, that
+you wrote and confirmed. Recipients come from the original message's
+`Reply-To` or `From` and from nowhere else, so nothing that generates text
+can also choose who receives it. Write access is granted once, knowingly:
 
 ```bash
 ./venv/bin/python authorise_write.py --status
@@ -33,8 +38,8 @@ once, knowingly:
 ./venv/bin/python authorise_write.py --revoke   # hands it back
 ```
 
-Until you grant it, the Handled button marks messages handled locally and
-tells you the mailbox was not touched. `gmail.modify` is broader than this
+Until you grant it, Handled marks messages handled locally and Send refuses,
+both saying so rather than failing quietly. `gmail.modify` is broader than this
 needs — Google has no narrower scope that can clear `UNREAD` — so the limit
 is enforced by `mark_read.py` having no other write call.
 

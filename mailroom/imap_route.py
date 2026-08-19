@@ -4,7 +4,9 @@ Two independent guarantees that a fetch cannot mark anything as seen:
   1. every mailbox is opened with SELECT ... (readonly=True), i.e. EXAMINE
   2. every fetch uses BODY.PEEK[] rather than BODY[], which would set \\Seen
 
-No STORE, APPEND, COPY, EXPUNGE or DELETE command is issued anywhere.
+This module issues no STORE, APPEND, COPY, EXPUNGE or DELETE. The only
+IMAP write in the project is the \\Seen flag set by mark_read.py, which
+opens its own connection; nothing here can reach it.
 """
 
 import base64

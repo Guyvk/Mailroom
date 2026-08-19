@@ -759,6 +759,14 @@ input[type=checkbox]:focus-visible{outline:none;
   transform:translateX(100%);transition:transform .2s cubic-bezier(.4,0,.2,1);
   display:flex;flex-direction:column}
 .drawer.on{transform:none}
+/* Docked: opened from a message, so the mail stays readable and clickable
+   beside it. No scrim — the point is working in both at once, and a scrim
+   that dims the thing you are replying to defeats it. */
+body.docked main{padding-right:min(480px,92vw)}
+body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
+@media (max-width:900px){
+  body.docked main{padding-right:0}
+}
 .dhead{padding:20px 24px;border-bottom:1px solid var(--border);
   display:flex;align-items:flex-start;gap:12px}
 .dhead h3{margin:0;font:600 20px/1.25 var(--font-display);
@@ -834,6 +842,21 @@ input[type=checkbox]:focus-visible{outline:none;
 .tmsgs .msg{margin-bottom:6px;background:transparent}
 .tmsgs .msg:last-child{margin-bottom:0}
 .tmsgs .msg .acts .crm{display:none}
+.reply{margin-top:12px;border-top:1px solid var(--border);padding-top:12px}
+.rlbl{font-family:var(--font-mono);font-size:11px;letter-spacing:.06em;
+  text-transform:uppercase;color:var(--muted);margin-bottom:8px}
+.rscaf{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:9px}
+.rlang{font-family:var(--font-mono);font-size:11px;color:var(--muted);
+  margin-left:auto}
+.rtext{width:100%;background:var(--surface);border:1px solid var(--border);
+  border-radius:var(--r-sm);color:var(--ink);padding:11px 13px;
+  font:400 14px/1.6 var(--font-body);resize:vertical;box-sizing:border-box}
+.rtext:focus{outline:none;border-color:var(--mint)}
+.ractions{display:flex;gap:6px;align-items:center;margin-top:9px;flex-wrap:wrap}
+.act.send{border-color:rgba(126,231,183,.45);color:var(--mint)}
+.act.send:hover{background:rgba(126,231,183,.10)}
+.rto{font-family:var(--font-mono);font-size:11px;color:var(--muted);
+  margin-left:auto}
 .msg.done{opacity:.42}
 .msg.done .subj{text-decoration:line-through;text-decoration-color:var(--muted)}
 .acts{display:flex;flex-direction:column;gap:6px;flex:none;
@@ -1153,8 +1176,116 @@ function msgHtml(r,i){
       <div class="meta">
         ${esc(r.email)} &middot; filed here because ${esc(r.reason)}
       </div>
+      ${replyBlock(r,i)}
     </div>
   </div>`;
+}
+
+/* ---- replying ----------------------------------------------------------
+   Scaffolds, not drafts. Four openings that cover most of what a short
+   reply actually is, in the language the message arrived in, filled in
+   with the name and your sign-off. They are a starting point to edit, and
+   the box is empty until you pick one — nothing is written for you.
+
+   Sign-offs and greetings are the ones you actually use: Hi/Thanks in
+   English, Hallo/Groet in Dutch, from 2,233 sent messages.
+   ------------------------------------------------------------------------ */
+const SCAFFOLDS=[
+  {id:'ack',  label:'Acknowledge',
+   en:'Thanks for this — received and noted.',
+   nl:'Dank je, ontvangen en genoteerd.'},
+  {id:'yes',  label:'Yes, will do',
+   en:"Yes, will do. I'll come back to you on this.",
+   nl:'Ja, doe ik. Ik kom hierop terug.'},
+  {id:'more', label:'Need more',
+   en:'Could you send me a bit more detail before I pick this up?',
+   nl:'Kun je me hier wat meer details over sturen voordat ik dit oppak?'},
+  {id:'no',   label:'Not now',
+   en:'Thanks for thinking of me. Not something I can take on right now.',
+   nl:'Dank voor het denken aan mij. Dit kan ik nu even niet oppakken.'},
+];
+
+/* Crude on purpose: a handful of Dutch function words decide the greeting
+   and sign-off. Getting it wrong costs one edit; building a language
+   detector for a four-line reply costs more than it returns. */
+const NL_RE=/\b(het|een|van|niet|graag|even|hoi|hallo|bedankt|groet|je|jij|wij)\b/i;
+
+function replyLang(r){
+  return NL_RE.test(`${r.snippet||''} ${r.body||''}`) ? 'nl' : 'en';
+}
+
+function firstName(r){
+  const raw=(r.from||'').trim();
+  if(!raw || raw.indexOf('@')>-1) return '';
+  const first=raw.split(/[\s,]+/)[0];
+  return /^[A-Za-zÀ-ÿ'\-]{2,}$/.test(first) ? first : '';
+}
+
+function scaffoldText(r,which){
+  const lang=replyLang(r);
+  const s=SCAFFOLDS.find(x=>x.id===which);
+  if(!s) return '';
+  const name=firstName(r);
+  const greet=lang==='nl' ? (name?`Hallo ${name},`:'Hallo,')
+                          : (name?`Hi ${name},`:'Hi,');
+  const sign=lang==='nl' ? 'Groet,\nGuy' : 'Thanks,\nGuy';
+  return `${greet}\n\n${s[lang]}\n\n${sign}`;
+}
+
+function replyBlock(r,i){
+  return `<div class="reply" onclick="event.stopPropagation()">
+    <div class="rlbl">Your reply</div>
+    <div class="rscaf">
+      ${SCAFFOLDS.map(s=>`<button class="act" onclick="useScaffold(${i},'${s.id}')"
+        >${esc(s.label)}</button>`).join('')}
+      <span class="rlang">${replyLang(r)==='nl'?'Dutch':'English'}</span>
+    </div>
+    <textarea class="rtext" id="rt-${i}" rows="6" spellcheck="true"
+      placeholder="Write a reply, or pick an opening above."></textarea>
+    <div class="ractions">
+      <button class="act send" onclick="sendReply(${i})">Send</button>
+      <button class="act" onclick="copyReply(${i})">Copy</button>
+      <button class="act" onclick="openInMail('${esc(r.mail_id||r.id)}')"
+        >Open in Mail</button>
+      <span class="rto">to ${esc(r.email||'')}</span>
+    </div>
+  </div>`;
+}
+
+function useScaffold(i,which){
+  const box=document.getElementById('rt-'+i);
+  const row=DATA.rows[i];
+  if(!box||!row) return;
+  const text=scaffoldText(row,which);
+  /* Replace only an untouched box. Overwriting something you typed because
+     you brushed a button is the kind of loss there is no undo for here. */
+  if(box.value.trim() && box.value.trim()!==box.dataset.scaffold){
+    askModal('Replace what you have written?',
+      'The reply box already has text in it that you typed.',
+      [{label:'Replace it', cls:'danger', fn:()=>{
+          box.value=text; box.dataset.scaffold=text.trim(); box.focus(); }},
+       {label:'Keep it', safe:true}]);
+    return;
+  }
+  box.value=text; box.dataset.scaffold=text.trim(); box.focus();
+}
+
+function copyReply(i){
+  const box=document.getElementById('rt-'+i);
+  if(!box||!box.value.trim()) return;
+  navigator.clipboard.writeText(box.value).then(
+    ()=>flashAct(i,'Copied'),
+    ()=>askModal('Could not copy',
+      'This browser refused clipboard access. Select the text and copy it '
+      + 'by hand.',[{label:'OK', safe:true}]));
+}
+
+function flashAct(i,word){
+  const box=document.getElementById('rt-'+i);
+  const btn=box&&box.parentElement.querySelector('.ractions .act');
+  if(!btn) return;
+  const was=btn.textContent; btn.textContent=word;
+  setTimeout(()=>{ btn.textContent=was; }, 1200);
 }
 
 function render(){
@@ -1189,6 +1320,7 @@ function render(){
     + 'Unlabelled secrets can pass through.';
 
   document.getElementById('triage').innerHTML = `
+    <button class="btn" onclick="fetchNow()" id="fetchBtn">Fetch new mail</button>
     <button class="btn" onclick="handleAllShown()"${
       shown.length?'':' disabled'}>Mark everything showing handled</button>
     ${doneCount?`<span>${doneCount} handled</span>
@@ -1377,6 +1509,70 @@ function goToContact(id){
    a network call failed would be the wrong way round.
    ------------------------------------------------------------------------ */
 const MARK_URL='http://127.0.0.1:8765/mail/mark-read';
+const SEND_URL='http://127.0.0.1:8765/mail/send';
+
+/* Sending is the one thing this page does that cannot be undone. So it
+   asks first, and the question shows the whole message — who it goes to,
+   which account it leaves from, the subject and every word of the body.
+   A confirmation that only says "send this?" is not a confirmation. */
+function sendReply(i){
+  const row=DATA.rows[i];
+  const box=document.getElementById('rt-'+i);
+  if(!row||!box) return;
+  const text=box.value.trim();
+  if(!text){
+    askModal('Nothing to send', 'The reply is empty.',
+      [{label:'OK', safe:true}]);
+    return;
+  }
+  const subject=/^re:/i.test(row.subject||'') ? row.subject : 'Re: '+(row.subject||'');
+  askModal('Send this reply?',
+    `<dl class="kv" style="margin-bottom:12px">
+       <dt>to</dt><dd>${esc(row.email||'')}</dd>
+       <dt>from</dt><dd>${esc(row.account||'')}</dd>
+       <dt>subject</dt><dd>${esc(subject)}</dd>
+     </dl>
+     <div style="white-space:pre-wrap;max-height:220px;overflow:auto;
+       border:1px solid var(--border);border-radius:var(--r-sm);
+       padding:10px 12px;font-size:13px">${esc(text)}</div>
+     <div class="hint">This leaves your mailbox immediately and cannot be
+       taken back.</div>`,
+    [{label:'Send it', cls:'primary', fn:()=>doSend(i,row,text)},
+     {label:'Cancel', safe:true}]);
+}
+
+function doSend(i,row,text){
+  askModal('Sending…', 'Handing it to the mail server.', []);
+  fetch(SEND_URL,{
+    method:'POST', cache:'no-store',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({message_id:row.id, body:text, confirm:true}),
+  }).then(r=>r.json().then(d=>{
+    if(!r.ok || !d.ok) throw new Error(d.error||'the mail server refused it');
+    return d;
+  })).then(d=>{
+    /* Sent mail is handled mail. Marking read too, because a message you
+       have answered is not one you still need to look at. */
+    HANDLED.add(row.id); saveHandled();
+    if(row.unread) markRead([row.id]);
+    render();
+    askModal('Sent',
+      `<dl class="kv"><dt>to</dt><dd>${esc((d.to||[]).join(', '))}</dd>
+        <dt>from</dt><dd>${esc(d.from||'')}</dd>
+        <dt>subject</dt><dd>${esc(d.subject||'')}</dd></dl>
+       <div class="hint">Marked handled. It will show in the thread after the
+         next fetch.</div>`,
+      [{label:'Good', safe:true}]);
+  }).catch(exc=>{
+    const msg=String(exc.message||exc);
+    askModal('Not sent', esc(msg) + `<div class="hint">${
+      /write token|SMTP/.test(msg)
+        ? `Grant sending once with <code class="path">./venv/bin/python
+           authorise_write.py</code>, or add the SMTP settings it names.`
+        : `Your reply is still in the box. Nothing was sent.`}</div>`,
+      [{label:'OK', safe:true}]);
+  });
+}
 
 function saveHandled(){ saveJson(HANDLED_KEY,[...HANDLED]); }
 
@@ -1438,6 +1634,27 @@ function markRead(ids){
   });
 }
 
+/* The scheduler fetches four times a day. This is for the times you are
+   looking at the page and know something has arrived. */
+function fetchNow(){
+  const btn=document.getElementById('fetchBtn');
+  if(btn){ btn.disabled=true; btn.textContent='Fetching…'; }
+  fetch('http://127.0.0.1:8765/mail/refresh',{cache:'no-store'})
+    .then(r=>r.json())
+    .then(d=>{
+      if(!d.ok) throw new Error(d.error||d.output||'the fetch failed');
+      askModal('Fetched', 'New mail is in and the page has been rebuilt.',
+        [{label:'Reload', cls:'primary', fn:()=>location.reload()},
+         {label:'Later', safe:true}]);
+    })
+    .catch(exc=>askModal('Could not fetch',
+      esc(String(exc.message||exc)) + `<div class="hint">If nothing answered,
+        check that <code class="path">serve.py</code> is running.</div>`,
+      [{label:'OK', safe:true}]))
+    .finally(()=>{ if(btn){ btn.disabled=false;
+      btn.textContent='Fetch new mail'; } });
+}
+
 function handleAllShown(){
   const shown=DATA.rows.filter(r=>!off.has(r.bucket) && !HANDLED.has(r.id));
   if(!shown.length) return;
@@ -1477,7 +1694,10 @@ function crmFor(i){
      button is worse than either answer alone. */
   const matched=(row.crm && row.crm.id && byId[row.crm.id]) ? row.crm.id : null;
   const existing=matched ? merged(byId[matched]) : contactForAddress(row.email);
-  if(existing){ show('crm'); guardedOpen(existing.id); return; }
+  /* Stays on the digest. The drawer is already fixed-position, so the only
+     thing that ever moved you to the CRM tab was this call switching it —
+     which split the work in two every time you looked someone up mid-thread. */
+  if(existing){ guardedOpen(existing.id); return; }
 
   /* Ask first, switch tab second. Moving to the CRM before there is
      anything to look at meant Cancel left you on an unrelated screen,
@@ -1486,9 +1706,8 @@ function crmFor(i){
   askModal('Not in the CRM yet',
     `<b>${esc(row.from)}</b><div class="hint">${esc(row.email)}</div>`,
     [{label:'Add as a new contact', cls:'primary',
-      fn:()=>{ show('crm'); newContactFrom(row); }},
-     {label:'Add this address to someone',
-      fn:()=>{ show('crm'); attachAddress(row); }},
+      fn:()=>newContactFrom(row)},
+     {label:'Add this address to someone', fn:()=>attachAddress(row)},
      {label:'Cancel', safe:true, fn:()=>{ if(view!==back) show(back); }}]);
 }
 
@@ -1528,8 +1747,7 @@ function newContactFrom(row){
     current=NEW_ID; draft={display_name:byId[NEW_ID].display_name,
                            email:row.email};
     drawContact();
-    document.getElementById('drawer').classList.add('on');
-    document.getElementById('scrim').classList.add('on');
+    openDrawer();
     const name=document.getElementById('f_display_name');
     if(name) name.focus();
   });
@@ -2268,9 +2486,18 @@ function openContact(id){
   if(!base) return;
   Object.assign(draft, EDITS[id]||{});
   drawContact();
-  document.getElementById('drawer').classList.add('on');
-  document.getElementById('scrim').classList.add('on');
+  openDrawer();
   renderCrm();
+}
+
+/* On the CRM tab the drawer is the task, so it gets a scrim. Anywhere else
+   it is a reference you opened while doing something else, so it docks
+   beside the page and leaves that something else usable. */
+function openDrawer(){
+  const docked = view!=='crm';
+  document.getElementById('drawer').classList.add('on');
+  document.body.classList.toggle('docked', docked);
+  document.getElementById('scrim').classList.toggle('on', !docked);
 }
 
 /* ---- chat-derived profile ----------------------------------------------
@@ -2617,8 +2844,7 @@ function newContact(){
     byId[NEW_ID]=blankContact();
     current=NEW_ID; draft={};
     drawContact();
-    document.getElementById('drawer').classList.add('on');
-    document.getElementById('scrim').classList.add('on');
+    openDrawer();
     const name=document.getElementById('f_display_name');
     if(name) name.focus();
   });
@@ -2716,6 +2942,7 @@ function closeContact(){
   current=null; draft={};
   document.getElementById('drawer').classList.remove('on');
   document.getElementById('scrim').classList.remove('on');
+  document.body.classList.remove('docked');
   renderCrm();
 }
 

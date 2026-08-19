@@ -14,6 +14,20 @@
     200  {"ok": true,  "steps": [...]}         re-imported and rebuilt
     500  {"ok": false, "steps": [...]}         a step failed, output included
 
+    POST /mail/send          {"message_id": "<id>", "body": "...", "confirm": true}
+
+    200  {"ok": true, "sent_id": ..., "to": [...], "account": ...}
+    400  bad JSON, missing body, or confirm not set
+    404  no such message in the archive
+    424  no send credential — run authorise_write.py, or set SMTP in .env
+    500  the mail server refused it
+
+    The only route that puts mail into the world. Recipients are taken from
+    the archived original, never from the request: a caller can choose what
+    to say and which message to answer, and cannot choose who receives it.
+    `confirm` must be exactly true, so a malformed or half-built request
+    cannot send by falling through a default.
+
     POST /mail/mark-read     {"message_ids": ["<id>", ...]}
 
     200  {"ok": true, "marked": 3, "accounts": {...}, "skipped": [...]}
@@ -88,7 +102,7 @@ from urllib.parse import parse_qs, urlparse
 from datetime import datetime, timezone
 
 import summarise_chat
-from mailroom import config, crm_lookup, mark_read, redact
+from mailroom import config, crm_lookup, mark_read, redact, send_mail
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -97,6 +111,8 @@ SUMMARISE_ROUTE = "/crm/summarise"
 IMPORT_ROUTE = "/crm/import-chats"
 LINK_ROUTE = "/crm/link-chat"
 MARK_ROUTE = "/mail/mark-read"
+SEND_ROUTE = "/mail/send"
+REFRESH_ROUTE = "/mail/refresh"
 MESSAGES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                              "data", "messages.json")
 LINKS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -125,6 +141,60 @@ _ADDR_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 def _scrub(text):
     """Strip query strings and bare addresses out of anything logged."""
     return _ADDR_RE.sub("[address]", _QUERY_RE.sub("?[redacted]", text))
+
+
+def find_original(message_id):
+    """The archived message, and the account roster entry that received it.
+
+    Replying from the account it arrived on is not a nicety: answering a
+    business address from a personal Gmail is a real mistake and an
+    invisible one, because the sender sees it and you do not.
+    """
+    try:
+        with open(MESSAGES_FILE, encoding="utf-8") as handle:
+            archive = json.load(handle)
+    except (OSError, ValueError) as exc:
+        raise send_mail.SendError(f"cannot read the archive: {exc}")
+
+    original = next((m for m in archive.get("messages") or []
+                     if m.get("message_id") == message_id
+                     and m.get("direction") == "inbox"), None)
+    if not original:
+        raise send_mail.SendError("no inbox message with that id")
+
+    config.load_dotenv()
+    roster = {a["key"]: a for a in config.load_roster()}
+    account = roster.get(original.get("account_key"))
+    if not account:
+        raise send_mail.SendError(
+            f"the account that received this ({original.get('account_key')}) "
+            f"is no longer in accounts.yaml")
+    return original, account
+
+
+def deliver(original, account, text):
+    """Build and send. Returns what was sent, for the page to show back."""
+    from_address = account["address"]
+    message = send_mail.build_reply(
+        original, text,
+        from_name=os.environ.get("MAILROOM_FROM_NAME") or "",
+        from_address=from_address)
+
+    if account.get("route") == "gmail":
+        sent_id = send_mail.send_gmail(account, message)
+    else:
+        creds = config.imap_credentials(account)
+        settings = send_mail.smtp_settings(account, os.environ)
+        sent_id = send_mail.send_smtp(account, creds, settings, message)
+
+    return {
+        "sent_id": sent_id,
+        "to": [a.strip() for a in (message["To"] or "").split(",")],
+        "subject": message["Subject"],
+        "account": account["key"],
+        "from": from_address,
+        "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
 
 
 def mark_read_ids(message_ids):
@@ -304,7 +374,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         origin = self.headers.get("Origin")
         parsed = urlparse(self.path)
-        if parsed.path not in (LINK_ROUTE, MARK_ROUTE):
+        if parsed.path not in (LINK_ROUTE, MARK_ROUTE, SEND_ROUTE):
             self._send(404, {"error": "not found"}, origin)
             return
         try:
@@ -319,7 +389,40 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == MARK_ROUTE:
             self._mark_read(body, origin)
             return
+        if parsed.path == SEND_ROUTE:
+            self._send_reply(body, origin)
+            return
         self._link_chat(body, origin)
+
+    def _send_reply(self, body, origin):
+        """Send one reply to one message. Nothing bulk, nothing scheduled."""
+        message_id = str(body.get("message_id") or "").strip()
+        text = body.get("body")
+        if not message_id or not isinstance(text, str) or not text.strip():
+            self._send(400, {"error": "message_id and a non-empty body are "
+                                      "both required"}, origin)
+            return
+        if body.get("confirm") is not True:
+            self._send(400, {"error": "refusing to send without confirm:true"},
+                       origin)
+            return
+
+        try:
+            original, account = find_original(message_id)
+        except send_mail.SendError as exc:
+            self._send(404, {"error": str(exc)}, origin)
+            return
+
+        try:
+            result = deliver(original, account, text)
+        except send_mail.SendError as exc:
+            message = str(exc)
+            code = 424 if ("no write token" in message
+                           or "no SMTP server" in message) else 500
+            self._send(code, {"error": message}, origin)
+            return
+
+        self._send(200, dict(result, ok=True), origin)
 
     def _mark_read(self, body, origin):
         """Mark these messages read in every mailbox they were seen in.
@@ -354,6 +457,10 @@ class Handler(BaseHTTPRequestHandler):
             self._import_chats(origin)
             return
 
+        if parsed.path == REFRESH_ROUTE:
+            self._refresh(origin)
+            return
+
         if parsed.path == LINK_ROUTE:
             self._send(405, {"error": "POST a JSON body to this route"}, origin)
             return
@@ -379,6 +486,23 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         self._send(200, {"found": record is not None, "record": record}, origin)
+
+    def _refresh(self, origin):
+        """Fetch new mail now, then rebuild the page.
+
+        The scheduler already does this four times a day; this is for when
+        you are sitting in front of it and do not want to wait for the next
+        slot. Same script, same read-only fetch — refresh.py holds the lock
+        so this cannot collide with a scheduled run.
+        """
+        result = subprocess.run(
+            [sys.executable, os.path.join(ROOT, "refresh.py")],
+            cwd=ROOT, capture_output=True, text=True, timeout=900)
+        self._send(200 if result.returncode == 0 else 500, {
+            "ok": result.returncode == 0,
+            "output": (result.stdout or "").strip()[-1500:],
+            "error": (result.stderr or "").strip()[-500:],
+        }, origin)
 
     def _import_chats(self, origin, created=()):
         """Re-run the WhatsApp import, merge and page build.
