@@ -164,7 +164,14 @@ def find_original(message_id):
 
     config.load_dotenv()
     roster = {a["key"]: a for a in config.load_roster()}
-    account = roster.get(original.get("account_key"))
+    # The account that RECEIVED it, from seen_in — not the record's own
+    # account_key, which after deduplication is whichever copy had the
+    # fuller body. For a message you also hold a Sent copy of, that is the
+    # sending account, and replying from it would answer from the wrong
+    # address without anything looking wrong on this side.
+    arrived = next((s["account_key"] for s in original.get("seen_in") or []
+                    if s.get("direction") == "inbox"), None)
+    account = roster.get(arrived or original.get("account_key"))
     if not account:
         raise send_mail.SendError(
             f"the account that received this ({original.get('account_key')}) "

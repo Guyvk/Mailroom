@@ -101,6 +101,27 @@ def sender_of(message):
     return (first.get("name") or "").strip(), (first.get("email") or "").lower()
 
 
+def account_labels(messages):
+    """account_key -> human label, gathered from the archive itself."""
+    return {m["account_key"]: (m.get("account_label") or m["account_key"])
+            for m in messages if m.get("account_key")}
+
+
+def received_by(message, labels):
+    """The account a message ARRIVED at, and its label.
+
+    Not message["account_key"]: after deduplication that is whichever copy
+    had the fuller body, which for anything you also hold a Sent copy of is
+    the sending account. Showing that as the account would name the wrong
+    address in the send confirmation — the one place a wrong answer is
+    expensive.
+    """
+    key = next((s["account_key"] for s in message.get("seen_in") or []
+                if s.get("direction") == "inbox"),
+               message.get("account_key"))
+    return key, labels.get(key, key)
+
+
 def correspondents(messages):
     """Addresses you have written to, and how many times.
 
@@ -209,6 +230,7 @@ def build():
         archive = json.load(handle)
 
     classify_mod.set_correspondents(correspondents(archive["messages"]))
+    labels = account_labels(archive["messages"])
 
     inbox = [m for m in archive["messages"] if m["direction"] == "inbox"]
     inbox.sort(key=lambda m: m.get("date") or "", reverse=True)
@@ -231,8 +253,7 @@ def build():
             "from": name or address,
             "email": address,
             "initials": initials(name, address),
-            "account": message.get("account_label")
-                       or message.get("account_key"),
+            "account": received_by(message, labels)[1],
             "date": (message.get("date") or "")[:10],
             "time": (message.get("date") or "")[11:16],
             "unread": bool(message.get("unread")),

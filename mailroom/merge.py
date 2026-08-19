@@ -31,11 +31,25 @@ def dedupe(all_records):
         occurrences = seen_in[mid]
         out["seen_in"] = occurrences
         out["duplicate_count"] = len(occurrences)
-        # A message is unread only if unread everywhere it was found.
-        out["unread"] = all(o["unread"] for o in occurrences)
         # A message sent from one of your accounts to another is both.
         directions = {o["direction"] for o in occurrences}
         out["is_self_mail"] = len(directions) > 1
+
+        if "inbox" in directions:
+            # It arrived somewhere, so it is inbox mail — whatever the copy
+            # that won on richness happened to be. Without this, mail you
+            # send to another of your own addresses is filed as `sent` and
+            # vanishes from the digest, because the surviving record is
+            # whichever copy had the fuller body and a Sent copy usually
+            # does. The message is really there; only the label was wrong.
+            out["direction"] = "inbox"
+            inbox_seen = [o for o in occurrences if o["direction"] == "inbox"]
+            # Unread everywhere it ARRIVED. Counting the Sent copy here
+            # would mark every self-addressed message read on arrival: a
+            # copy in your own Sent folder is read by definition.
+            out["unread"] = all(o["unread"] for o in inbox_seen)
+        else:
+            out["unread"] = all(o["unread"] for o in occurrences)
         merged.append(out)
 
     merged.sort(key=lambda r: r["date"] or "", reverse=True)
