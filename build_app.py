@@ -863,6 +863,43 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 .tmsgs .msg{margin-bottom:6px;background:transparent}
 .tmsgs .msg:last-child{margin-bottom:0}
 .tmsgs .msg .acts .crm{display:none}
+/* ---- notifications ----
+   Top left, out of the way of the reading column, and self-dismissing.
+   These replaced modal dialogs for everything that is only telling you
+   something: a dialog for "sent" makes you acknowledge a thing you already
+   knew, in the middle of the next thing you were doing. */
+.toasts{position:fixed;top:74px;left:18px;z-index:60;display:flex;
+  flex-direction:column;gap:9px;width:min(340px,calc(100vw - 36px));
+  pointer-events:none}
+.toast{pointer-events:auto;background:rgba(23,23,23,.94);
+  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+  border:1px solid var(--border-strong);border-radius:var(--r);
+  padding:12px 14px;box-shadow:0 8px 28px rgba(0,0,0,.42);
+  animation:toastin .16s cubic-bezier(.4,0,.2,1)}
+.toast.out{opacity:0;transform:translateX(-8px);transition:opacity .18s,
+  transform .18s}
+@keyframes toastin{from{opacity:0;transform:translateX(-10px)}
+  to{opacity:1;transform:none}}
+.toast .tt{font-weight:600;font-size:14px;color:var(--ink);
+  display:flex;align-items:center;gap:8px}
+.toast .tx{font-size:13px;color:var(--muted);margin-top:4px;line-height:1.5;
+  white-space:pre-wrap;max-height:150px;overflow:auto}
+.toast .tx code{background:rgba(0,0,0,.3);padding:1px 5px;
+  border-radius:var(--r-sm);font-size:12px}
+.toast.ok{border-color:rgba(126,231,183,.42)}
+.toast.ok .tt{color:var(--mint)}
+.toast.bad{border-color:rgba(255,180,171,.42)}
+.toast.bad .tt{color:var(--error)}
+.toast .tclose{margin-left:auto;background:none;border:0;color:var(--muted);
+  cursor:pointer;font-size:16px;line-height:1;padding:0 2px}
+.toast .tclose:hover{color:var(--ink)}
+.toast .tact{margin-top:9px;display:flex;gap:7px;align-items:center}
+.toast .tbtn{background:transparent;border:1px solid var(--border-strong);
+  color:var(--ink);border-radius:var(--r-sm);padding:5px 11px;font:inherit;
+  font-size:12px;cursor:pointer}
+.toast .tbtn:hover{border-color:var(--mint);color:var(--mint)}
+.toast .tcount{font-family:var(--font-mono);font-size:11px;color:var(--muted)}
+
 .reply{margin-top:12px;border-top:1px solid var(--border);padding-top:12px}
 .rlbl{font-family:var(--font-mono);font-size:11px;letter-spacing:.06em;
   text-transform:uppercase;color:var(--muted);margin-bottom:8px}
@@ -1072,6 +1109,7 @@ ul.pbul li{margin-bottom:5px}
 
 <footer id="foot"></footer>
 
+<div class="toasts" id="toasts"></div>
 <div class="scrim" id="scrim" onclick="guardedClose()"></div>
 
 <div class="mscrim" id="mscrim"></div>
@@ -1103,6 +1141,63 @@ const off = new Set();
 
 function esc(t){return String(t==null?'':t).replace(/[&<>"]/g,
   c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+
+/* ---- notifications -----------------------------------------------------
+   Everything that only reports a result goes here instead of into a modal.
+   A dialog is for a decision; being told "sent" is not a decision, and
+   making someone dismiss one interrupts whatever they moved on to.
+
+   Dialogs are kept for the things that still are decisions: the send
+   confirmation, unsaved changes, deletions, and the chat-import review.
+   ------------------------------------------------------------------------ */
+const TOAST_MS=30000;
+let toastSeq=0;
+
+function notify(title, text, opts){
+  opts=opts||{};
+  const id='toast-'+(++toastSeq);
+  const el=document.createElement('div');
+  el.className='toast'+(opts.kind?' '+opts.kind:'');
+  el.id=id;
+  el.innerHTML=`<div class="tt">${esc(title)}
+      <button class="tclose" onclick="dropToast('${id}')"
+        aria-label="Dismiss">&times;</button></div>
+    ${text?`<div class="tx">${opts.html?text:esc(text)}</div>`:''}
+    ${opts.action?`<div class="tact">
+      <button class="tbtn" id="${id}-btn">${esc(opts.action.label)}</button>
+      ${opts.countdown?`<span class="tcount" id="${id}-c"></span>`:''}
+    </div>`:''}`;
+  document.getElementById('toasts').appendChild(el);
+
+  if(opts.action){
+    document.getElementById(id+'-btn').onclick=()=>opts.action.fn(id);
+  }
+
+  /* A countdown that is also the dismissal: the banner is the undo window,
+     so it must not outlive it or vanish before it. */
+  const ms=opts.ms||TOAST_MS;
+  if(opts.countdown){
+    const until=Date.now()+ms;
+    const tick=()=>{
+      const left=Math.ceil((until-Date.now())/1000);
+      const c=document.getElementById(id+'-c');
+      if(!c) return;
+      if(left<=0){ dropToast(id); return; }
+      c.textContent=left+'s';
+      setTimeout(tick, 250);
+    };
+    tick();
+  }
+  if(!opts.sticky) setTimeout(()=>dropToast(id), ms);
+  return id;
+}
+
+function dropToast(id){
+  const el=document.getElementById(id);
+  if(!el) return;
+  el.classList.add('out');
+  setTimeout(()=>{ if(el.parentNode) el.parentNode.removeChild(el); }, 200);
+}
 
 /* Redaction markers are the one thing rendered as markup rather than
    text, so a removed credential is visible at a glance instead of
@@ -1295,10 +1390,11 @@ function copyReply(i){
   const box=document.getElementById('rt-'+i);
   if(!box||!box.value.trim()) return;
   navigator.clipboard.writeText(box.value).then(
-    ()=>flashAct(i,'Copied'),
-    ()=>askModal('Could not copy',
+    ()=>notify('Copied', 'The reply is on your clipboard.', {kind:'ok',
+                                                             ms:6000}),
+    ()=>notify('Could not copy',
       'This browser refused clipboard access. Select the text and copy it '
-      + 'by hand.',[{label:'OK', safe:true}]));
+      + 'by hand.', {kind:'bad'}));
 }
 
 function flashAct(i,word){
@@ -1531,6 +1627,7 @@ function goToContact(id){
    ------------------------------------------------------------------------ */
 const MARK_URL='http://127.0.0.1:8765/mail/mark-read';
 const SEND_URL='http://127.0.0.1:8765/mail/send';
+const CANCEL_URL='http://127.0.0.1:8765/mail/cancel-send';
 
 /* Sending is the one thing this page does that cannot be undone. So it
    asks first, and the question shows the whole message — who it goes to,
@@ -1563,7 +1660,7 @@ function sendReply(i){
 }
 
 function doSend(i,row,text){
-  askModal('Sending…', 'Handing it to the mail server.', []);
+  closeModal();
   fetch(SEND_URL,{
     method:'POST', cache:'no-store',
     headers:{'Content-Type':'application/json'},
@@ -1572,26 +1669,46 @@ function doSend(i,row,text){
     if(!r.ok || !d.ok) throw new Error(d.error||'the mail server refused it');
     return d;
   })).then(d=>{
-    /* Sent mail is handled mail. Marking read too, because a message you
-       have answered is not one you still need to look at. */
+    /* Handled straight away rather than after the window closes: the reply
+       is written and confirmed, and if you undo it you get the message back
+       along with the text. Leaving it sitting in the digest for thirty
+       seconds would just look like the press did nothing. */
     HANDLED.add(row.id); saveHandled();
     if(row.unread) markRead([row.id]);
     render();
-    askModal('Sent',
-      `<dl class="kv"><dt>to</dt><dd>${esc((d.to||[]).join(', '))}</dd>
-        <dt>from</dt><dd>${esc(d.from||'')}</dd>
-        <dt>subject</dt><dd>${esc(d.subject||'')}</dd></dl>
-       <div class="hint">Marked handled. It will show in the thread after the
-         next fetch.</div>`,
-      [{label:'Good', safe:true}]);
+    const ms=(d.delay||30)*1000;
+    notify('Sending to '+((d.to||[])[0]||''),
+      `From ${d.from||''}\n${d.subject||''}`,
+      {kind:'ok', ms:ms, countdown:true,
+       action:{label:'Undo send', fn:id=>undoSend(id, d, row, text, i)}});
   }).catch(exc=>{
     const msg=String(exc.message||exc);
-    askModal('Not sent', esc(msg) + `<div class="hint">${
-      /write token|SMTP/.test(msg)
-        ? `Grant sending once with <code class="path">./venv/bin/python
-           authorise_write.py</code>, or add the SMTP settings it names.`
-        : `Your reply is still in the box. Nothing was sent.`}</div>`,
-      [{label:'OK', safe:true}]);
+    notify('Not sent', msg + (/write token|SMTP/.test(msg)
+        ? '' : '\n\nYour reply is still in the box.'), {kind:'bad'});
+  });
+}
+
+function undoSend(toastId, queued, row, text, i){
+  fetch(CANCEL_URL,{
+    method:'POST', cache:'no-store',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({queued_id:queued.queued_id}),
+  }).then(r=>r.json().then(d=>{
+    if(!r.ok || !d.ok) throw new Error(d.error||'could not stop it');
+    return d;
+  })).then(()=>{
+    dropToast(toastId);
+    /* Give the message and the words back, so undo means undo rather than
+       "stopped, and your reply is gone". */
+    HANDLED.delete(row.id); saveHandled();
+    render();
+    const box=document.getElementById('rt-'+i);
+    if(box) box.value=text;
+    notify('Not sent', 'Pulled back. Your reply is in the box again.',
+      {kind:'ok'});
+  }).catch(exc=>{
+    dropToast(toastId);
+    notify('Too late', String(exc.message||exc), {kind:'bad'});
   });
 }
 
@@ -1644,14 +1761,8 @@ function markRead(ids){
     return d;
   })).catch(exc=>{
     const msg=String(exc.message||exc);
-    askModal('Marked handled here, but not in the mailbox',
-      esc(msg) + `<div class="hint">The message is still marked handled in
-        this browser. ${/write token/.test(msg)
-          ? `Grant write access once with <code class="path">./venv/bin/python
-             authorise_write.py</code>.`
-          : `If nothing answered, check that <code class="path">serve.py</code>
-             is running.`}</div>`,
-      [{label:'OK', safe:true}]);
+    notify('Handled here, but not in the mailbox',
+      msg + '\n\nStill marked handled in this browser.', {kind:'bad'});
   });
 }
 
@@ -1664,14 +1775,14 @@ function fetchNow(){
     .then(r=>r.json())
     .then(d=>{
       if(!d.ok) throw new Error(d.error||d.output||'the fetch failed');
-      askModal('Fetched', 'New mail is in and the page has been rebuilt.',
-        [{label:'Reload', cls:'primary', fn:()=>location.reload()},
-         {label:'Later', safe:true}]);
+      notify('Fetched', 'New mail is in and the page was rebuilt.',
+        {kind:'ok', sticky:true,
+         action:{label:'Reload', fn:()=>location.reload()}});
     })
-    .catch(exc=>askModal('Could not fetch',
-      esc(String(exc.message||exc)) + `<div class="hint">If nothing answered,
-        check that <code class="path">serve.py</code> is running.</div>`,
-      [{label:'OK', safe:true}]))
+    .catch(exc=>notify('Could not fetch',
+      String(exc.message||exc)
+      + '\n\nIf nothing answered, check that serve.py is running.',
+      {kind:'bad'}))
     .finally(()=>{ if(btn){ btn.disabled=false;
       btn.textContent='Fetch new mail'; } });
 }
@@ -2927,10 +3038,9 @@ function saveContact(){
   draft={};
   drawContact();
   renderCrm();
-  if(!ok) askModal('Could not save',
+  if(!ok) notify('Could not save',
     'This browser refused to write to localStorage, so the change is in '
-    + 'memory only and will be lost on reload. Private browsing or a full '
-    + 'storage quota are the usual causes.',[{label:'OK', safe:true}]);
+    + 'memory only and will be lost on reload.', {kind:'bad'});
 }
 
 function revertContact(){

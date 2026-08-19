@@ -96,6 +96,8 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -112,6 +114,10 @@ IMPORT_ROUTE = "/crm/import-chats"
 LINK_ROUTE = "/crm/link-chat"
 MARK_ROUTE = "/mail/mark-read"
 SEND_ROUTE = "/mail/send"
+CANCEL_ROUTE = "/mail/cancel-send"
+SEND_DELAY = 30          # seconds you have to change your mind
+OUTBOX_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           "data", "outbox.json")
 REFRESH_ROUTE = "/mail/refresh"
 MESSAGES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                              "data", "messages.json")
@@ -141,6 +147,98 @@ _ADDR_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 def _scrub(text):
     """Strip query strings and bare addresses out of anything logged."""
     return _ADDR_RE.sub("[address]", _QUERY_RE.sub("?[redacted]", text))
+
+
+# Replies waiting out their undo window. In memory on purpose: if this
+# process dies during the window the reply is NOT sent, and that is the
+# safe direction to fail — nothing goes out that someone might have pulled
+# back. The journal on disk records what happened either way, so a send
+# that never left is visible rather than silent.
+_PENDING = {}
+_PENDING_LOCK = threading.Lock()
+
+
+def preflight(account):
+    """Raise if this account could not send, before anything is queued."""
+    if account.get("route") == "gmail":
+        if not mark_read.has_write_token(account["key"]):
+            raise send_mail.SendError(
+                f"{account['key']}: no write token, or it predates sending. "
+                f"Grant it with\n"
+                f"  ./venv/bin/python authorise_write.py --only "
+                f"{account['key']}")
+    else:
+        config.imap_credentials(account)
+        send_mail.smtp_settings(account, os.environ)
+
+
+def journal(entry):
+    """Append one line of what happened. No message body is written here.
+
+    The archive already holds mail; a second copy of outgoing text on disk
+    would be a new place to leak from for no benefit. Recipient, subject
+    and status are enough to answer 'did that go?'.
+    """
+    try:
+        os.makedirs(os.path.dirname(OUTBOX_FILE), exist_ok=True)
+        try:
+            with open(OUTBOX_FILE, encoding="utf-8") as handle:
+                log = json.load(handle)
+        except (OSError, ValueError):
+            log = []
+        log.append(entry)
+        with open(OUTBOX_FILE, "w", encoding="utf-8") as handle:
+            json.dump(log[-500:], handle, indent=2, ensure_ascii=False)
+        os.chmod(OUTBOX_FILE, 0o600)
+    except OSError:
+        pass          # a journal that cannot be written must not block a send
+
+
+def queue_send(original, account, text):
+    """Hold the reply for SEND_DELAY seconds, then send it."""
+    queued_id = uuid.uuid4().hex[:12]
+    to = send_mail.reply_recipients(original)
+    subject = send_mail.reply_subject(original)
+
+    def fire():
+        with _PENDING_LOCK:
+            if _PENDING.pop(queued_id, None) is None:
+                return              # cancelled between firing and the lock
+        stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        try:
+            result = deliver(original, account, text)
+            journal({"id": queued_id, "status": "sent", "to": to,
+                     "subject": subject, "account": account["key"],
+                     "at": stamp})
+        except Exception as exc:                # noqa: BLE001 — journal it
+            journal({"id": queued_id, "status": "failed", "to": to,
+                     "subject": subject, "account": account["key"],
+                     "at": stamp, "error": str(exc)})
+
+    timer = threading.Timer(SEND_DELAY, fire)
+    timer.daemon = True
+    with _PENDING_LOCK:
+        _PENDING[queued_id] = timer
+    timer.start()
+
+    journal({"id": queued_id, "status": "queued", "to": to,
+             "subject": subject, "account": account["key"],
+             "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+    return {"queued_id": queued_id, "delay": SEND_DELAY, "to": to,
+            "subject": subject, "account": account["key"],
+            "from": account["address"]}
+
+
+def cancel_send(queued_id):
+    """True if it was still waiting and has now been stopped."""
+    with _PENDING_LOCK:
+        timer = _PENDING.pop(queued_id, None)
+    if timer is None:
+        return False
+    timer.cancel()
+    journal({"id": queued_id, "status": "cancelled",
+             "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+    return True
 
 
 def find_original(message_id):
@@ -381,7 +479,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         origin = self.headers.get("Origin")
         parsed = urlparse(self.path)
-        if parsed.path not in (LINK_ROUTE, MARK_ROUTE, SEND_ROUTE):
+        if parsed.path not in (LINK_ROUTE, MARK_ROUTE, SEND_ROUTE,
+                               CANCEL_ROUTE):
             self._send(404, {"error": "not found"}, origin)
             return
         try:
@@ -398,6 +497,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == SEND_ROUTE:
             self._send_reply(body, origin)
+            return
+        if parsed.path == CANCEL_ROUTE:
+            self._cancel_send(body, origin)
             return
         self._link_chat(body, origin)
 
@@ -420,8 +522,11 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": str(exc)}, origin)
             return
 
+        # Everything that can be known before the delay is checked before
+        # it. A missing credential surfacing thirty seconds after you pressed
+        # send, once the banner has gone, is the worst moment to learn it.
         try:
-            result = deliver(original, account, text)
+            preflight(account)
         except send_mail.SendError as exc:
             message = str(exc)
             code = 424 if ("no write token" in message
@@ -429,7 +534,20 @@ class Handler(BaseHTTPRequestHandler):
             self._send(code, {"error": message}, origin)
             return
 
-        self._send(200, dict(result, ok=True), origin)
+        queued = queue_send(original, account, text)
+        self._send(200, dict(queued, ok=True), origin)
+
+    def _cancel_send(self, body, origin):
+        """Pull a queued reply back before its timer fires."""
+        queued_id = str(body.get("queued_id") or "").strip()
+        if not queued_id:
+            self._send(400, {"error": "queued_id is required"}, origin)
+            return
+        if cancel_send(queued_id):
+            self._send(200, {"ok": True, "cancelled": queued_id}, origin)
+        else:
+            self._send(409, {"error": "too late — it has already gone"},
+                       origin)
 
     def _mark_read(self, body, origin):
         """Mark these messages read in every mailbox they were seen in.
