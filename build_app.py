@@ -247,6 +247,10 @@ def build():
             # rendering has no special case.
             "thread_id": message.get("thread_id")
                          or message.get("message_id"),
+            # Original casing, for the Mail link only. message_id is
+            # lowercased for deduplication and Mail will not match it.
+            "mail_id": message.get("message_id_raw")
+                       or message.get("message_id"),
         })
 
     # Two different denominators, kept apart deliberately. Coverage is a
@@ -1135,7 +1139,7 @@ function msgHtml(r,i){
           title="${r.crm?'Open this contact in the CRM'
                        :'Add this sender to the CRM'}">${
           r.crm?'CRM':'+ CRM'}</button>
-        <button class="act mail" onclick="openInMail('${esc(r.id)}')"
+        <button class="act mail" onclick="openInMail('${esc(r.mail_id||r.id)}')"
           title="Open this message in Mail">Mail</button>
         <button class="act tick${done?' on':''}" onclick="handle(${i})"
           title="${done?'Put it back':'Mark handled, and read in the mailbox'}"
@@ -1378,7 +1382,7 @@ function saveHandled(){ saveJson(HANDLED_KEY,[...HANDLED]); }
 
 /* Open the real message in Mail.app.
 
-   message:// takes an RFC 822 Message-ID in angle brackets, percent-encoded.
+   message: takes an RFC 822 Message-ID in angle brackets, percent-encoded.
    No AppleScript and no automation permission: it is a URL, the OS hands it
    to whichever client registered the scheme, and Mail opens the message it
    already has indexed. If Mail has never seen the message — an account it
@@ -1387,11 +1391,16 @@ function saveHandled(){ saveJson(HANDLED_KEY,[...HANDLED]); }
 function openInMail(messageId){
   const bare=String(messageId||'').replace(/^<|>$/g,'');
   if(!bare) return;
-  /* encodeURI, not encodeURIComponent: a Message-ID is full of @ + / and =,
+  /* message: with no slashes. "message://" makes everything after it the
+     URL's authority component, and Mail cannot resolve that — it answers
+     MCMailErrorDomain 1030, which reads as "no such message" when in fact
+     the message is sitting in the mailbox.
+
+     encodeURI, not encodeURIComponent: a Message-ID is full of @ + / and =,
      all legal here, and percent-encoding them relies on the receiver
      decoding properly before matching. Only the angle brackets and genuinely
      unsafe characters are escaped. */
-  window.location.href='message://%3C'+encodeURI(bare).replace(/#/g,'%23')+'%3E';
+  window.location.href='message:%3C'+encodeURI(bare).replace(/#/g,'%23')+'%3E';
 }
 
 function handle(i){

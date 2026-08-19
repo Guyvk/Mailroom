@@ -9,7 +9,7 @@ from datetime import timezone
 from email.header import decode_header, make_header
 from email.utils import getaddresses, parsedate_to_datetime
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 # --- headers ---------------------------------------------------------------
@@ -50,8 +50,33 @@ def to_iso_utc(value):
     return dt.astimezone(timezone.utc).isoformat()
 
 
+def raw_message_id(value):
+    """The Message-ID exactly as the sender wrote it, minus the angle brackets.
+
+    Message-IDs are case-sensitive: RFC 5322 defines the left half as a
+    dot-atom, and mail clients compare them byte for byte. clean_message_id
+    lowercases for deduplication, which is the right call for a key we only
+    ever compare against itself — but a lowercased id handed back to Mail.app
+    matches nothing, and the message:// link fails with an error that looks
+    like the message is missing when it is sitting right there.
+
+    So: lowercase to deduplicate, original to address the outside world.
+    """
+    if not value:
+        return None
+    value = value.strip()
+    match = re.search(r"<([^>]+)>", value)
+    if match:
+        value = match.group(1)
+    return value.strip().strip("<>") or None
+
+
 def clean_message_id(value):
-    """Normalise a Message-ID for cross-account deduplication."""
+    """Normalise a Message-ID for cross-account deduplication.
+
+    Lowercased on purpose — see raw_message_id for why that is safe here and
+    not safe for a link.
+    """
     if not value:
         return None
     value = value.strip()
@@ -195,6 +220,9 @@ def build_record(*, account, direction, message_id, thread_id, headers,
         "route": account["route"],
         "direction": direction,
         "message_id": message_id,
+        # Original casing, for anything that hands the id back to a mail
+        # client. Never use message_id for that.
+        "message_id_raw": raw_message_id(headers.get("message-id")),
         "thread_id": thread_id,
         "source_id": source_id,
         "from": addr_list(headers.get("from")),
