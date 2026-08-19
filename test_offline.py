@@ -171,7 +171,26 @@ dup = next(m for m in merged if m["message_id"] == "dup@x")
 check("dedupe keeps richest body", dup["body_text"], "the full body here")
 check("dedupe records both sightings", dup["duplicate_count"], 2)
 check("dedupe flags self-mail", dup["is_self_mail"], True)
-check("unread only if unread everywhere", dup["unread"], False)
+
+# The sent copy is richest, so it wins the body — but it must not drag the
+# message out of the inbox with it. This assertion used to read "unread only
+# if unread everywhere", which counted the Sent copy and therefore marked
+# every self-addressed message read on arrival. A copy in your own Sent
+# folder is read by definition; it says nothing about whether you have read
+# the one that arrived.
+check("self-mail stays inbox mail", dup["direction"], "inbox")
+check("unread where it arrived", dup["unread"], True)
+
+# Two inboxes, read in one: still the old rule, unchanged.
+two_inboxes = merge.dedupe([
+    rec("personal", "inbox", "both@x", "body", unread=True),
+    rec("business", "inbox", "both@x", "body", unread=False),
+])[0]
+check("read in one inbox is read", two_inboxes["unread"], False)
+
+# Nothing arrived: a genuinely sent-only message stays sent.
+sent_only = merge.dedupe([rec("personal", "sent", "out@x", "body")])[0]
+check("sent-only stays sent", sent_only["direction"], "sent")
 check("non-duplicate not flagged",
       next(m for m in merged if m["message_id"] == "unique@x")["is_self_mail"],
       False)
