@@ -151,9 +151,9 @@ def initials(name, address):
     return "".join(p[0] for p in parts[:2]).upper() or "?"
 
 
-EDITABLE_FIELDS = ("display_name", "email", "company", "discipline", "kind",
-                   "stage", "notes", "phone", "links", "confirmed", "profile",
-                   "follow_up")
+EDITABLE_FIELDS = ("display_name", "job_title", "email", "company",
+                   "discipline", "kind", "stage", "notes", "phone", "links",
+                   "confirmed", "profile", "follow_up")
 
 
 def load_contacts():
@@ -783,10 +783,15 @@ input[type=checkbox]:focus-visible{outline:none;
 /* Docked: opened from a message, so the mail stays readable and clickable
    beside it. No scrim — the point is working in both at once, and a scrim
    that dims the thing you are replying to defeats it. */
-body.docked main{padding-right:min(480px,92vw)}
+/* margin, not padding. Padding came out of main's 1100px content box, so
+   opening the panel squeezed the message column from 1044px to 564px —
+   every block reflowed and the text re-wrapped. A margin takes the space
+   from outside the box instead, so the column keeps its width wherever the
+   viewport has room for both, and only narrows when it genuinely cannot. */
+body.docked main{margin-right:min(480px,92vw)}
 body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 @media (max-width:900px){
-  body.docked main{padding-right:0}
+  body.docked main{margin-right:0}
 }
 .dhead{padding:20px 24px;border-bottom:1px solid var(--border);
   display:flex;align-items:flex-start;gap:12px}
@@ -809,6 +814,40 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 /* Mint glow marks an unsaved local change — an "active" state. */
 .f.changed input,.f.changed textarea,.f.changed select{
   border-color:var(--mint);box-shadow:0 0 0 3px rgba(0,229,153,.1)}
+/* ---- view mode ---------------------------------------------------------
+   The panel opens showing the contact, not a form. Reading is what you do
+   most; a screen of input boxes makes you parse widgets to find a phone
+   number, and it invites edits you did not come to make.
+   ------------------------------------------------------------------------ */
+.vsub{color:var(--muted-bright);font-size:14px;margin:-6px 0 18px}
+.vsub .at{color:var(--muted)}
+.vrow{display:grid;grid-template-columns:104px 1fr;gap:4px 14px;
+  padding:7px 0;border-bottom:1px solid rgba(255,255,255,.045);
+  font-size:13.5px;align-items:baseline}
+.vrow:last-of-type{border-bottom:0}
+.vrow dt{color:var(--muted);font-family:var(--font-mono);font-size:11px;
+  letter-spacing:.06em;text-transform:uppercase}
+.vrow dd{margin:0;color:var(--ink);word-break:break-word}
+.vrow dd a{color:var(--mint);text-decoration:none}
+.vrow dd a:hover{text-decoration:underline}
+.vrow.multi dd div+div{margin-top:3px}
+.vempty{color:var(--muted);font-size:13px;font-style:italic;margin:14px 0 4px}
+.vtag{display:inline-block;border:1px solid var(--border);border-radius:999px;
+  padding:1px 9px;font-size:12px;color:var(--muted-bright);margin-right:5px}
+.vtag.on{border-color:rgba(0,229,153,.4);color:var(--mint)}
+/* Edit, in the header rather than the footer: it changes what the panel is,
+   which is a different kind of act from the buttons that change the data. */
+.dedit{border:1px solid var(--border);background:none;border-radius:var(--r);
+  color:var(--muted-bright);font:500 13px/1 var(--font-body);
+  padding:7px 13px;cursor:pointer;transition:border-color .12s,color .12s}
+.dedit:hover{border-color:var(--primary);color:var(--ink)}
+/* ---- form sections ----------------------------------------------------- */
+.fsec{font-family:var(--font-mono);font-size:10.5px;letter-spacing:.1em;
+  text-transform:uppercase;color:var(--muted);margin:24px 0 12px;
+  padding-bottom:7px;border-bottom:1px solid var(--border)}
+.fsec:first-child{margin-top:4px}
+.frow{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}
+@media (max-width:520px){ .frow{grid-template-columns:1fr} }
 .ro{border-top:1px solid var(--border);margin-top:22px;padding-top:18px;
   font-size:13px;color:var(--muted)}
 .ro b{color:var(--ink)}
@@ -1122,6 +1161,7 @@ ul.pbul li{margin-bottom:5px}
 <aside class="drawer" id="drawer" aria-label="Contact detail">
   <div class="dhead">
     <h3 id="dTitle"></h3>
+    <button class="dedit" id="dEdit" onclick="enterEdit()">Edit</button>
     <button class="x" onclick="guardedClose()" title="Close">&times;</button>
   </div>
   <div class="dbody" id="dBody"></div>
@@ -2035,6 +2075,10 @@ const DEL_KEY='mailroom.deleted.v1';
 const HANDLED_KEY='mailroom.handled.v1';
 const ADD_KEY='mailroom.added.v1';
 const MERGE_KEY='mailroom.merges.v1';
+/* Which generation of the pending set this browser last saw. See hydrate():
+   without it, applying edits does not stick — the browser pushes its copy
+   of the same proposals straight back. */
+const GEN_KEY='mailroom.pending_gen.v1';
 
 function loadJson(key,fallback){
   try{ return JSON.parse(localStorage.getItem(key)) || fallback; }
@@ -2212,6 +2256,23 @@ function hydrate(){
     .then(r=>r.ok?r.json():Promise.reject(new Error('HTTP '+r.status)))
     .then(j=>{
       const p=(j&&j.pending)||{};
+
+      /* The generation advances when apply_edits.py folds the pending set
+         into contacts.json and clears it. If the server is ahead of this
+         browser, everything this browser is holding as a proposal has
+         already been applied: keeping it would push it all back, and after
+         an apply those proposals name contacts that no longer exist, which
+         stops the applier working at all.
+
+         Handled is not touched. It is not a proposal against contacts.json
+         and apply_edits.py does not clear it. */
+      const serverGen=p.generation||0;
+      const seenGen=loadJson(GEN_KEY,0)||0;
+      if(serverGen>seenGen){
+        EDITS={}; DELETED=new Set(); ADDED=[]; MERGES=[];
+        saveJson(GEN_KEY,serverGen);
+      }
+
       const server={edit:p.edits||{},deleted:{},added:{},merge:{},handled:{}};
       for(const id of (p.deleted||[])) server.deleted[id]=true;
       for(const id of (p.handled||[])) server.handled[id]=true;
@@ -2230,6 +2291,7 @@ function hydrate(){
 
       SYNCED=frozen(server);
       pruneAdded();
+      saveJson(GEN_KEY,serverGen);
       saveJson(EDIT_KEY,EDITS);
       saveJson(DEL_KEY,[...DELETED]);
       saveJson(ADD_KEY,ADDED);
@@ -2781,10 +2843,113 @@ function bulkConfirm(value){
 let current=null;
 let draft={};
 
-function field(key,label,value,hint,type){
+/* ---- phone numbers -----------------------------------------------------
+   They arrive as whatever was typed: "+351 910 892 792", "+351966031024",
+   "06-12345678". One shape means they sort, dedupe and dial, and that two
+   records holding the same number look like it.
+
+   Reformatted when you leave the box, not as you type. Rewriting the field
+   under someone mid-number is how you end up unable to type at all.
+
+   A number with no country code is tidied and otherwise left alone. This
+   dataset spans NL and PT, so guessing one would be wrong about half the
+   time, and a wrong country code is worse than an unformatted number.
+   ------------------------------------------------------------------------ */
+/* Dutch numbers are not one shape. Mobiles are 06 plus eight digits and
+   read 6 12 34 56 78; landlines are a two- or three-digit area code plus
+   the rest, and read 20 123 4567. Grouping the whole country one way gets
+   one of them visibly wrong, so the grouping is chosen per number. */
+const NL_AREA2=new Set(['10','13','15','20','23','24','26','30','33','35',
+                        '36','38','40','43','45','46','50','53','55','58',
+                        '70','71','72','73','74','75','76','77','78','79']);
+const PHONE_GROUPS={
+  '351':()=>[3,3,3],
+  '31': n=>n[0]==='6' ? [1,2,2,2,2]
+         : (NL_AREA2.has(n.slice(0,2)) ? [2,3,4] : [3,3,3]),
+  '44': ()=>[4,3,3],
+  '49': ()=>[3,3,4],
+  '32': ()=>[3,2,2,2],
+  '33': ()=>[1,2,2,2,2],
+  '34': ()=>[3,3,3],
+  '1':  ()=>[3,3,4],
+};
+/* Longest first, so +351 is not read as +35 or +3. */
+const PHONE_CC=['351','44','49','31','32','33','34','1'];
+
+function formatPhone(raw){
+  const s=String(raw==null?'':raw).trim();
+  if(!s) return '';
+  /* An extension is not part of the number and must not be regrouped. */
+  const m=s.match(/(?:\s|^)(?:ext|x|toestel)\.?\s*(\d{1,6})\s*$/i);
+  const extension=m?m[1]:'';
+  let d=(m?s.slice(0,m.index):s).replace(/[^\d+]/g,'');
+  if(d.slice(0,2)==='00') d='+'+d.slice(2);
+  d = d[0]==='+' ? '+'+d.slice(1).replace(/\+/g,'') : d.replace(/\+/g,'');
+  if(!d.replace(/\+/g,'')) return s;          /* nothing numeric: leave it */
+
+  let out;
+  if(d[0]==='+'){
+    const rest=d.slice(1);
+    const cc=PHONE_CC.find(c=>rest.startsWith(c));
+    if(cc){
+      /* A trunk 0 after a country code is always wrong: +31 06... is not
+         a number anyone can dial. */
+      const n=rest.slice(cc.length).replace(/^0+/,'');
+      const shape=PHONE_GROUPS[cc];
+      const parts=[]; let i=0;
+      for(const g of (shape?shape(n):[])){
+        if(i>=n.length) break;
+        parts.push(n.slice(i,i+g)); i+=g;
+      }
+      if(i<n.length) parts.push(n.slice(i));
+      out='+'+cc+' '+parts.filter(Boolean).join(' ');
+    } else {
+      out='+'+rest.replace(/(\d{3})(?=\d)/g,'$1 ');
+    }
+  } else {
+    out=d.replace(/^(0\d)(\d+)$/,'$1 $2').replace(/^(\d{3,4})(\d+)$/,'$1 $2');
+  }
+  return (out.replace(/\s+/g,' ').trim()+(extension?' ext '+extension:''));
+}
+
+/* The box holds a comma-separated list, so each entry is formatted on its
+   own and the list is rebuilt. */
+function normalisePhone(el){
+  const cleaned=String(el.value||'').split(',')
+    .map(v=>formatPhone(v)).filter(Boolean);
+  el.value=cleaned.join(', ');
+  edit('phone',el.value);
+}
+
+/* ---- the panel has two modes -------------------------------------------
+   'view' shows the contact. 'edit' shows the form. Opening a contact is
+   nearly always to read one, and a panel that opens as a form makes you
+   pick fields out of input boxes to do it — and invites a change you did
+   not come to make.
+
+   A new contact starts in 'edit', because there is nothing to read yet.
+   ------------------------------------------------------------------------ */
+let panelMode='view';
+
+function enterEdit(){
+  panelMode='edit';
+  drawContact();
+  const first=document.getElementById('f_display_name');
+  if(first) first.focus();
+}
+
+/* Back to view. Anything typed is kept: saveContact() has already run, or
+   the caller decided there was nothing to save. */
+function leaveEdit(){
+  panelMode='view';
+  drawContact();
+}
+
+function field(key,label,value,hint,type,extra){
   const changed = draft[key]!==undefined;
   const v = changed ? draft[key] : (value==null?'':value);
-  const common=`id="f_${key}" oninput="edit('${key}',this.value)"`;
+  const common=`id="f_${key}" oninput="edit('${key}',this.value)"${
+    extra?' '+extra:''}`;
   const input = type==='textarea'
     ? `<textarea ${common}>${esc(v)}</textarea>`
     : `<input ${common} value="${esc(v)}">`;
@@ -2796,6 +2961,7 @@ function openContact(id){
   current=id; draft={};
   const base=byId[id];
   if(!base) return;
+  panelMode='view';
   Object.assign(draft, EDITS[id]||{});
   drawContact();
   openDrawer();
@@ -2953,6 +3119,117 @@ function runSummarise(id){
     });
 }
 
+/* Fields in the order you would ask them, not the order the schema
+   happens to list them: who they are, how to reach them, how you file
+   them, what you are doing about them. Grouped under headings so the
+   panel reads as four short questions rather than one long column. */
+function editFields(c,isNew,listField){
+  const sel=(key,label,options,value)=>
+    `<div class="f${draft[key]!==undefined?' changed':''}">
+       <label for="f_${key}">${label}</label>
+       <select id="f_${key}" onchange="edit('${key}',this.value)">
+         ${options.map(v=>`<option value="${v}"${(value||'')===v?' selected':''}>${
+           v||'—'}</option>`).join('')}
+       </select></div>`;
+
+  let h='<div class="fsec">Who</div>';
+  h+=field('display_name','Name',c.display_name);
+  h+='<div class="frow">';
+  h+=field('job_title','Job title',c.job_title);
+  h+=field('company','Company',c.company);
+  h+='</div><div class="frow">';
+  h+=sel('kind','Kind',['person','organisation','unknown'],c.kind);
+  h+=sel('discipline','Discipline',[''].concat(DISCIPLINES),c.discipline);
+  h+='</div>';
+
+  h+='<div class="fsec">How to reach them</div>';
+  h+=field('email','Primary address',c.email,
+    c.email ? ''
+      : (isNew ? 'Optional, but then give it a name.'
+         : ((c.candidates||[]).length
+            ? 'Empty. Accept a candidate below, or type one.'
+            : 'Empty. Type one if you know it.')));
+  h+=listField('phone','Phone',
+    'Comma separated. Reformatted when you leave the box.',
+    'onblur="normalisePhone(this)"');
+  h+=listField('links','Links','Comma separated.');
+
+  h+='<div class="fsec">Filing</div>';
+  h+=field('stage','Stage',c.stage,
+    'Free text from the sheet. Nothing branches on it.');
+  h+=`<div class="f${draft.follow_up!==undefined?' changed':''}">
+    <label for="f_follow_up">Follow up on</label>
+    <input type="date" id="f_follow_up" value="${esc(c.follow_up||'')}"
+      onchange="edit('follow_up',this.value)">
+    <div class="hint">${followHint(c.follow_up)}</div></div>`;
+  h+=`<div class="f"><label>Confirmed</label>
+    <div class="opt"><input type="checkbox" id="f_confirmed"
+      ${c.confirmed?'checked':''} onchange="edit('confirmed',this.checked)">
+      <span class="t">A human has verified this contact
+      <span class="d">Set by you, never by the matcher.</span></span></div></div>`;
+
+  h+='<div class="fsec">Notes</div>';
+  h+=field('notes','Notes',c.notes,null,'textarea');
+  return h;
+}
+
+/* Reading. Empty fields are left out entirely rather than shown as blanks
+   — a column of dashes is noise, and the Edit button is where you go to
+   fill one in. */
+function viewFields(c){
+  const rows=[];
+  const row=(label,value,cls)=>rows.push(
+    `<div class="vrow${cls?' '+cls:''}"><dt>${label}</dt><dd>${value}</dd></div>`);
+  const list=v=>(Array.isArray(v)?v:[v]).filter(Boolean);
+
+  let h='';
+  /* Title and company belong together under the name, the way they would
+     be written on a card. */
+  const sub=[c.job_title,c.company].filter(Boolean);
+  if(sub.length) h+=`<div class="vsub">${esc(c.job_title||'')}${
+    c.job_title&&c.company?' <span class="at">at</span> ':''}${
+    esc(c.company||'')}</div>`;
+
+  if(c.email) row('Email',
+    `<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>`);
+  const alts=list(c.alternate_emails);
+  if(alts.length) row('Also', alts.map(a=>
+    `<div><a href="mailto:${esc(a)}">${esc(a)}</a></div>`).join(''),'multi');
+  const phones=list(c.phone);
+  if(phones.length) row('Phone', phones.map(v=>
+    `<div><a href="tel:${esc(String(v).replace(/[^\d+]/g,''))}">${
+      esc(v)}</a></div>`).join(''),'multi');
+  const links=list(c.links);
+  if(links.length) row('Links', links.map(v=>
+    `<div><a href="${esc(v)}" target="_blank" rel="noopener">${
+      esc(String(v).replace(/^https?:\/\//,''))}</a></div>`).join(''),'multi');
+
+  const tags=[];
+  if(c.discipline) tags.push(`<span class="vtag">${esc(c.discipline)}</span>`);
+  if(c.kind&&c.kind!=='unknown')
+    tags.push(`<span class="vtag">${esc(c.kind)}</span>`);
+  if(c.stage) tags.push(`<span class="vtag">${esc(c.stage)}</span>`);
+  if(c.confirmed) tags.push('<span class="vtag on">confirmed</span>');
+  if(tags.length) row('Filed', tags.join(''));
+
+  if(c.follow_up) row('Follow up',
+    `${esc(c.follow_up)} <span class="at">${followHint(c.follow_up)}</span>`);
+  if(c.notes) row('Notes', esc(c.notes).replace(/\n/g,'<br>'),'multi');
+
+  h += rows.length ? `<dl style="margin:0">${rows.join('')}</dl>`
+    : '<div class="vempty">Nothing recorded yet beyond the name. '
+      + 'Press Edit to fill it in.</div>';
+
+  /* Candidate addresses are an edit, so the button lives in edit mode; say
+     they are there rather than hiding the fact. */
+  const cands=(c.candidates||[]).length;
+  if(cands && !c.email)
+    h+=`<div class="vempty">${cands} candidate
+      ${cands===1?'address':'addresses'} waiting — press Edit to accept one.
+      </div>`;
+  return h;
+}
+
 function drawContact(){
   const base=byId[current];
   if(!base) return;
@@ -2961,8 +3238,8 @@ function drawContact(){
   document.getElementById('dTitle').textContent =
     isNew ? 'New contact' : contactLabel(c);
 
-  const listField=(k,label,hint)=>field(k,label,
-    (Array.isArray(c[k])?c[k].join(', '):c[k]),hint);
+  const listField=(k,label,hint,extra)=>field(k,label,
+    (Array.isArray(c[k])?c[k].join(', '):c[k]),hint,null,extra);
 
   let html='';
 
@@ -2973,42 +3250,10 @@ function drawContact(){
   if(!isNew) html+=profileBlock(c);
   if(!isNew && c.whatsapp) html+=chatBlock(c);
 
-  html+=field('display_name','Name',c.display_name);
-  html+=field('email','Primary address',c.email,
-    c.email ? ''
-      : (isNew ? 'Optional, but then give it a name.'
-         : ((c.candidates||[]).length
-            ? 'Empty. Accept a candidate below, or type one.'
-            : 'Empty. Type one if you know it.')));
-  html+=field('company','Company',c.company);
-  html+=`<div class="f"><label for="f_discipline">Discipline</label>
-    <select id="f_discipline" onchange="edit('discipline',this.value)">
-      ${[''].concat(DISCIPLINES).map(v=>
-        `<option value="${v}"${(c.discipline||'')===v?' selected':''}>${v||'—'}</option>`
-      ).join('')}
-    </select></div>`;
-  html+=`<div class="f"><label for="f_kind">Kind</label>
-    <select id="f_kind" onchange="edit('kind',this.value)">
-      ${['person','organisation','unknown'].map(v=>
-        `<option value="${v}"${(c.kind||'')===v?' selected':''}>${v}</option>`
-      ).join('')}
-    </select></div>`;
-  html+=field('stage','Stage',c.stage,'Free text from the sheet. Nothing branches on it.');
-  html+=`<div class="f${draft.follow_up!==undefined?' changed':''}">
-    <label for="f_follow_up">Follow up on</label>
-    <input type="date" id="f_follow_up" value="${esc(c.follow_up||'')}"
-      onchange="edit('follow_up',this.value)">
-    <div class="hint">${followHint(c.follow_up)}</div></div>`;
-  html+=listField('phone','Phone','Comma separated.');
-  html+=listField('links','Links','Comma separated.');
-  html+=field('notes','Notes',c.notes,null,'textarea');
-  html+=`<div class="f"><label>Confirmed</label>
-    <div class="opt"><input type="checkbox" id="f_confirmed"
-      ${c.confirmed?'checked':''} onchange="edit('confirmed',this.checked)">
-      <span class="t">A human has verified this contact
-      <span class="d">Set by you, never by the matcher.</span></span></div></div>`;
+  html += (panelMode==='edit'||isNew) ? editFields(c,isNew,listField)
+                                      : viewFields(c);
 
-  if((c.candidates||[]).length){
+  if((c.candidates||[]).length && (panelMode==='edit'||isNew)){
     html+=`<div class="ro"><b>${c.candidates.length} candidate
       ${c.candidates.length===1?'address':'addresses'}</b>
       <p style="margin:4px 0 10px;font-size:13px">Accepting one sets the primary
@@ -3125,14 +3370,28 @@ function acceptCandidate(address){
 function updateDrawerState(){
   const n=Object.keys(draft).length;
   const isNew=current===NEW_ID;
+  const editing=panelMode==='edit'||isNew;
   const save=document.getElementById('dSave');
+  const revert=document.getElementById('dRevert');
+  const editBtn=document.getElementById('dEdit');
+
+  /* Edit is the way into the form, so it is not offered while you are in
+     it. A new contact has no view mode to go back to. */
+  editBtn.style.display = editing ? 'none' : '';
+
+  save.style.display   = editing ? '' : 'none';
+  revert.style.display = editing ? '' : 'none';
   save.disabled = isNew ? false : n===0;
   save.textContent = isNew ? 'Create contact' : 'Save';
-  document.getElementById('dRevert').textContent = isNew ? 'Cancel' : 'Revert';
+  revert.textContent = isNew ? 'Cancel'
+    : (n ? 'Discard changes' : 'Revert to stored');
+
   document.getElementById('dState').textContent = isNew
     ? 'not created yet'
-    : (n ? `${n} unsaved ${n===1?'change':'changes'}`
-         : (isEdited(byId[current]) ? 'saved locally' : 'no local edits'));
+    : editing
+      ? (n ? `${n} unsaved ${n===1?'change':'changes'}` : 'no changes yet')
+      : (isEdited(byId[current]) ? 'edited locally, not yet applied'
+                                 : 'as imported');
 }
 
 /* ---- adding a contact by hand -----------------------------------------
@@ -3142,7 +3401,7 @@ function updateDrawerState(){
    later diff.
    ---------------------------------------------------------------------- */
 function blankContact(){
-  return {id:NEW_ID, _added:true, display_name:'', email:'',
+  return {id:NEW_ID, _added:true, display_name:'', job_title:'', email:'',
     alternate_emails:[], company:'', kind:'person', discipline:'', stage:'',
     follow_up:'',
     notes:'', phone:[], links:[], confirmed:false, confirmed_at:null,
@@ -3155,6 +3414,7 @@ function newContact(){
   guard(()=>{
     byId[NEW_ID]=blankContact();
     current=NEW_ID; draft={};
+    panelMode='edit';      /* nothing to read yet */
     drawContact();
     openDrawer();
     const name=document.getElementById('f_display_name');
@@ -3192,6 +3452,7 @@ function createContact(){
   reindex();
   delete byId[NEW_ID];
   current=c.id; draft={};
+  panelMode='view';        /* there is something to read now */
   drawContact(); renderCrm();
   if(!ok) askModal('Could not save',
     'This browser refused to write to localStorage, so the new contact is '
@@ -3207,7 +3468,7 @@ function saveContact(){
   if(existing){
     Object.assign(existing, draft);
     const okAdd=saveJson(ADD_KEY,ADDED);
-    reindex(); draft={}; drawContact(); renderCrm();
+    reindex(); draft={}; panelMode='view'; drawContact(); renderCrm();
     if(!okAdd) askModal('Could not save',
       'This browser refused to write to localStorage.',
       [{label:'OK', safe:true}]);
@@ -3216,6 +3477,9 @@ function saveContact(){
   EDITS[current]=Object.assign({}, EDITS[current]||{}, draft);
   const ok=saveJson(EDIT_KEY,EDITS);
   draft={};
+  /* Saving is finishing, so the panel goes back to showing the contact
+     rather than leaving you in a form you are done with. */
+  panelMode='view';
   drawContact();
   renderCrm();
   if(!ok) notify('Could not save',
@@ -3245,12 +3509,13 @@ function revertContact(){
   }
   delete EDITS[current];
   saveJson(EDIT_KEY,EDITS);
+  panelMode='view';
   drawContact();
   renderCrm();
 }
 
 function closeContact(){
-  current=null; draft={};
+  current=null; draft={}; panelMode='view';
   document.getElementById('drawer').classList.remove('on');
   document.getElementById('scrim').classList.remove('on');
   document.body.classList.remove('docked');
@@ -3353,7 +3618,23 @@ document.addEventListener('keydown',e=>{
     modalPick(safe>-1?safe:modalActions.length-1);
     return;
   }
-  if(current) guardedClose();
+  if(!current) return;
+  /* One step at a time: Escape out of the form first, out of the panel
+     second. Closing straight from the form would throw away the reading
+     position along with it. */
+  if(panelMode==='edit' && current!==NEW_ID) guard(leaveEdit);
+  else guardedClose();
+});
+
+/* e to edit, from the keyboard, when the panel is showing a contact and
+   the focus is not in a box where "e" is a letter. */
+document.addEventListener('keydown',e=>{
+  if(e.key!=='e'||e.metaKey||e.ctrlKey||e.altKey) return;
+  if(!current||panelMode==='edit') return;
+  const t=e.target.tagName;
+  if(t==='INPUT'||t==='TEXTAREA'||t==='SELECT'||e.target.isContentEditable) return;
+  e.preventDefault();
+  enterEdit();
 });
 
 /* ---- export ---- */

@@ -144,6 +144,34 @@ check("apply clears proposals", (after["deleted"], after["added"], after["merges
       ([], [], []))
 check("apply leaves handled alone", after["handled"], ["<m@example.org>"])
 
+# --- generation ------------------------------------------------------------
+# A browser keeps its own copy of the proposals. Clearing the table is not
+# enough on its own: the next sync pushes the same proposals back, and after
+# an apply they name contacts that no longer exist, which jams the applier.
+# The counter is how a browser tells "not synced yet" from "already applied".
+db, _ = fresh()
+check("a new store starts at generation 0", store.generation(db), 0)
+
+store.save_pending(db, "edit", "c-1", {"notes": "n"})
+check("saving does not advance it", store.generation(db), 0)
+check("load_pending reports it", store.load_pending(db)["generation"], 0)
+
+store.clear_pending(db)
+check("applying advances it", store.generation(db), 1)
+store.save_pending(db, "edit", "c-2", {"notes": "n"})
+store.clear_pending(db)
+check("and again", store.generation(db), 2)
+
+# The clear and the bump are one transaction, so a reader can never see a
+# cleared table still reporting the old generation.
+store.save_pending(db, "edit", "c-3", {"notes": "n"})
+before = store.generation(db)
+store.clear_pending(db)
+after = store.load_pending(db)
+ok("the clear and the bump are not separable",
+   after["generation"] == before + 1 and after["edits"] == {},
+   f"generation {after['generation']}, edits {after['edits']}")
+
 # --- history ---------------------------------------------------------------
 db, _ = fresh()
 store.put_contact(db, FIXTURE)

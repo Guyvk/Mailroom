@@ -64,9 +64,9 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 CONTACTS_FILE = crm_store.CONTACTS_FILE
 
 # Must match EDITABLE_FIELDS in build_app.py.
-EDITABLE = {"display_name", "email", "company", "discipline", "kind",
-            "stage", "notes", "phone", "links", "confirmed", "profile",
-            "follow_up"}
+EDITABLE = {"display_name", "job_title", "email", "company", "discipline",
+            "kind", "stage", "notes", "phone", "links", "confirmed",
+            "profile", "follow_up"}
 
 FIELD_MAP = {"first_seen": "first_seen_iso", "last_seen": "last_seen_iso"}
 
@@ -392,7 +392,8 @@ def main():
     print(f"{len(contacts)} contacts now. backup at {os.path.basename(backup)}")
     print("contacts.json regenerated from the store.")
     if not args.export:
-        print("the page's pending set is cleared — reload it to catch up.")
+        print("the page's pending set is cleared. Any open tab drops its "
+              "copy on reload — it does not need clearing by hand.")
     print("re-run build_app.py to regenerate the page.")
 
 

@@ -56,6 +56,7 @@ SCHEMA_VERSION = 1
 # that speaks SQL. Everything here is a plain value in contacts.json.
 SCALARS = (
     ("display_name", "TEXT"),
+    ("job_title", "TEXT"),
     ("email", "TEXT"),
     ("company", "TEXT"),
     ("discipline", "TEXT"),
@@ -162,12 +163,39 @@ def open_db(path=DB_FILE, create=True):
     db.execute("PRAGMA synchronous=FULL")
     db.execute("PRAGMA foreign_keys=ON")
     db.executescript(DDL)
+    add_missing_columns(db)
     db.execute("INSERT OR IGNORE INTO meta VALUES ('schema_version', ?)",
                (str(SCHEMA_VERSION),))
     db.commit()
     if not memory:
         os.chmod(path, 0o600)
     return db
+
+
+def add_missing_columns(db):
+    """Add columns this version knows about that the file does not have.
+
+    `CREATE TABLE IF NOT EXISTS` does nothing to a table that already
+    exists, so a field added to SCALARS or BLOBS after the database was
+    created would otherwise fail on the next write with "no such column".
+    Adding a nullable column is the one schema change SQLite does cheaply
+    and without rewriting the table.
+
+    Only ever adds. Removing or retyping a column is a migration someone
+    should write deliberately, not something that happens on open.
+    """
+    have = {row["name"] for row in db.execute("PRAGMA table_info(contacts)")}
+    wanted = ([(name, kind) for name, kind in SCALARS]
+              + [(name, "TEXT") for name in BLOBS])
+    added = []
+    for name, kind in wanted:
+        if name not in have:
+            db.execute(f"ALTER TABLE contacts ADD COLUMN {name} {kind}")
+            added.append(name)
+    if added:
+        log(db, "store", "add_columns", None, {"columns": added})
+        db.commit()
+    return added
 
 
 def log(db, actor, action, key=None, payload=None):
@@ -304,6 +332,22 @@ def drop_pending(db, kind, key, actor="page"):
                    (kind, key))
 
 
+def generation(db):
+    """How many times the pending set has been applied and cleared.
+
+    A browser holds its own copy of the proposals. Clearing the table is
+    therefore not enough: the next time that browser syncs it pushes the
+    same proposals back, and after an apply they name contacts that no
+    longer exist, which jams the applier for everyone.
+
+    The counter is how a browser can tell "the server has not seen my work
+    yet" from "my work was applied and this copy is stale".
+    """
+    row = db.execute("SELECT value FROM meta WHERE key = 'pending_generation'"
+                     ).fetchone()
+    return json.loads(row["value"]) if row else 0
+
+
 def load_pending(db):
     """Everything the page is holding, shaped like an "Export edits" file.
 
@@ -312,6 +356,7 @@ def load_pending(db):
     applies them.
     """
     out = {"version": 1, "exported_at": now(),
+           "generation": generation(db),
            "edits": {}, "deleted": [], "added": [], "merges": [],
            "handled": []}
     for row in db.execute("SELECT kind, key, payload FROM pending"):
@@ -336,9 +381,15 @@ def clear_pending(db, kinds=("edit", "deleted", "added", "merge"),
     with, and applying edits should not clear it.
     """
     with db:
-        log(db, actor, "pending:clear_all", None, {"kinds": list(kinds)})
+        bumped = generation(db) + 1
+        log(db, actor, "pending:clear_all", None,
+            {"kinds": list(kinds), "generation": bumped})
         db.executemany("DELETE FROM pending WHERE kind = ?",
                        [(k,) for k in kinds])
+        # Bumped in the same transaction as the clear, so a browser can
+        # never see one without the other.
+        db.execute("INSERT OR REPLACE INTO meta VALUES "
+                   "('pending_generation', ?)", (json.dumps(bumped),))
 
 
 # --- the generated file ----------------------------------------------------
