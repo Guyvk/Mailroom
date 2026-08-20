@@ -56,6 +56,13 @@ FIXTURE = {
     "same_company_others": [],
     "unconfirmed_candidates": [],
     "meetings": {"source": "cal", "count": 2, "dates": ["2026-02-01"]},
+    # summarise_chat.py writes this as a dict of lists, not a string. It is
+    # absent from a fresh import, so nothing showed its shape until the
+    # first summary was applied — and a scalar column silently accepting a
+    # dict is not a failure mode worth having twice.
+    "profile": {"profile": ["Plays trumpet.", "Based near Lisbon."],
+                "company": None, "topics": ["gigs", "mixing"],
+                "_meta": {"source": "whatsapp", "messages_read": 12}},
     "a_field_from_an_older_import": ["kept verbatim"],
 }
 
@@ -77,6 +84,19 @@ check("an unknown field survives", got["a_field_from_an_older_import"],
 check("an empty list stays a list, not null", got["phone"], [])
 check("an explicit null stays null", got["discipline"], None)
 check("a nested dict survives", got["meetings"]["dates"], ["2026-02-01"])
+check("a dict-valued profile survives", got["profile"]["topics"],
+      ["gigs", "mixing"])
+check("nested metadata inside it survives",
+      got["profile"]["_meta"]["messages_read"], 12)
+
+# A scalar column handed a dict must say which field and why, not surface
+# as sqlite's "Error binding parameter 17".
+try:
+    store.put_contact(db, {"id": "bad-1", "notes": {"not": "a string"}})
+    failures.append("put_contact should refuse a dict in a scalar column")
+except TypeError as exc:
+    ok("a dict in a scalar column names the field",
+       "notes" in str(exc) and "BLOBS" in str(exc), str(exc))
 
 # Absence is meaningful: meetings is on some contacts and not others, and
 # emitting it as null everywhere would change a file the pipeline reads.

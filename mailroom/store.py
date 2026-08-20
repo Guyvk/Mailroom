@@ -68,7 +68,6 @@ SCALARS = (
     ("message_count", "INTEGER"),
     ("first_seen_iso", "TEXT"),
     ("last_seen_iso", "TEXT"),
-    ("profile", "TEXT"),
     ("follow_up", "TEXT"),
 )
 
@@ -79,6 +78,10 @@ BLOBS = (
     "alternate_emails", "phone", "links", "match_evidence",
     "same_company_others", "unconfirmed_candidates", "source",
     "meetings", "whatsapp", "merged_from",
+    # The chat summary summarise_chat.py writes: a dict of lists, not a
+    # string. It is absent from every contact in the first import, so
+    # nothing revealed its shape until the first summary was applied.
+    "profile",
 )
 
 SCALAR_NAMES = tuple(name for name, _ in SCALARS)
@@ -209,6 +212,14 @@ def _contact_to_row(contact):
         value = contact.get(name)
         if name == "confirmed":
             value = 1 if value else 0
+        # A dict or list here means the field belongs in BLOBS and was
+        # put in SCALARS. sqlite3 reports that as "Error binding
+        # parameter 17", which says nothing about which field or why.
+        if isinstance(value, (dict, list)):
+            raise TypeError(
+                f"contact {contact.get('id')}: {name!r} is a "
+                f"{type(value).__name__}, but the schema has it as a scalar "
+                f"column. Move it to BLOBS in mailroom/store.py.")
         row[name] = value
     for name in BLOBS:
         value = contact.get(name)
