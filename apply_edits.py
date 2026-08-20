@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
-"""Fold changes exported from the CRM tab back into contacts.json.
+"""Fold changes made in the CRM tab into the contact store.
 
-    ./venv/bin/python apply_edits.py mailroom-edits.json --dry-run
-    ./venv/bin/python apply_edits.py mailroom-edits.json
+    ./venv/bin/python apply_edits.py --dry-run     # what the page is holding
+    ./venv/bin/python apply_edits.py
+    ./venv/bin/python apply_edits.py mailroom-edits.json    # a file instead
 
-The page cannot write to contacts.json — it opens from a file:// URL with
-no server — so changes accumulate in localStorage and leave via "Export
-edits". This is the other half of that loop.
+With no argument this reads the pending set from data/mailroom.db, which
+is where the page now writes every change as it is made. A downloaded
+mailroom-edits.json still works and is read through the same code path —
+the two are the same shape on purpose, so there is one applier and not
+two.
+
+The store is the database. contacts.json is regenerated from it at the end
+of a run and is what build_app.py and crm_lookup.py read; nothing that
+consumes it had to change when the store moved.
 
 Four kinds of change, applied in this order:
 
@@ -32,7 +39,10 @@ writes to a store the pipeline also generates:
 - Anything that removes a record — a merge or a deletion — requires
   typing "delete" (or --yes). An edit can be edited back; a removed
   record only exists in the backup.
-- Nothing here touches data/, the calendar store, or any mailbox.
+- Nothing here touches any mailbox.
+- The whole pre-change record of anything removed goes to the `history`
+  table before it goes, so a mistaken delete is recoverable from the
+  database itself and not only from the .bak beside it.
 
 The merge rules mirror unionInto() in build_app.py, which computes the
 same union for display. This side is authoritative.
@@ -45,8 +55,13 @@ import shutil
 import sys
 from datetime import datetime
 
+# `store` is taken as a local name in main(), for the loaded contact set.
+from mailroom import store as crm_store
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
-CONTACTS_FILE = os.path.join(ROOT, "contacts.json")
+# One definition of where the generated file lives, so a test pointing the
+# store somewhere else moves the backup with it.
+CONTACTS_FILE = crm_store.CONTACTS_FILE
 
 # Must match EDITABLE_FIELDS in build_app.py.
 EDITABLE = {"display_name", "email", "company", "discipline", "kind",
@@ -186,27 +201,31 @@ def union_into(primary, others):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("export", help="mailroom-edits.json from the CRM tab")
+    parser.add_argument("export", nargs="?",
+                        help="a mailroom-edits.json export. Omit to apply "
+                             "what the page has already written to the store.")
     parser.add_argument("--dry-run", action="store_true",
                         help="show the diff and exit without writing")
     parser.add_argument("--yes", action="store_true",
                         help="skip the typed confirmation for removals")
     args = parser.parse_args()
 
-    payload = load(args.export)
+    db = crm_store.open_db()
+    source = args.export or os.path.relpath(crm_store.DB_FILE, ROOT)
+    payload = load(args.export) if args.export else crm_store.load_pending(db)
+
     edits = payload.get("edits")
     if not isinstance(edits, dict):
-        sys.exit(f"{args.export} has no 'edits' object — is it an export?")
+        sys.exit(f"{source} has no 'edits' object — is it an export?")
     deleted = payload.get("deleted") or []
     added = payload.get("added") or []
     merges = payload.get("merges") or []
     for name, value in (("deleted", deleted), ("added", added),
                         ("merges", merges)):
         if not isinstance(value, list):
-            sys.exit(f"{args.export}: '{name}' is not a list")
+            sys.exit(f"{source}: '{name}' is not a list")
 
-    store = load(CONTACTS_FILE)
-    contacts = store.get("contacts") or []
+    contacts = crm_store.all_contacts(db)
     by_id = {c.get("id"): c for c in contacts}
 
     # --- additions, first, so later stages can reference them ------------
@@ -349,16 +368,32 @@ def main():
     if gone:
         contacts = [c for c in contacts if c.get("id") not in gone]
 
-    store["contacts"] = contacts
-    with open(CONTACTS_FILE, "w", encoding="utf-8") as handle:
-        json.dump(store, handle, indent=2, ensure_ascii=False)
-    os.chmod(CONTACTS_FILE, 0o600)
+    # One transaction: a failure here leaves the previous contact set
+    # whole rather than half-replaced. The removals are recorded in
+    # `history` before they happen, so nothing is gone for good.
+    for contact_id in gone:
+        crm_store.delete_contact(db, contact_id, actor="apply_edits")
+    crm_store.log(db, "apply_edits", "apply", None,
+                  {"added": len(new_records), "edits": len(changes),
+                   "merges": len(merges), "removed": len(gone),
+                   "source": source})
+    crm_store.replace_all(db, contacts, actor="apply_edits")
+    crm_store.export_json(db)
+
+    # Only once the store has taken them. Clearing first would lose the
+    # proposals if the write failed, which is the one outcome this file
+    # is careful about everywhere else.
+    if not args.export:
+        crm_store.clear_pending(db)
+    db.close()
 
     print(f"\napplied. {len(new_records)} added, {len(changes)} field "
           f"change(s), {len(merges)} merge(s), {len(gone)} record(s) removed.")
     print(f"{len(contacts)} contacts now. backup at {os.path.basename(backup)}")
-    print("re-run build_app.py to regenerate the page, then use "
-          "'Discard all' in Settings to clear the local copies.")
+    print("contacts.json regenerated from the store.")
+    if not args.export:
+        print("the page's pending set is cleared — reload it to catch up.")
+    print("re-run build_app.py to regenerate the page.")
 
 
 if __name__ == "__main__":

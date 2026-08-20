@@ -51,6 +51,62 @@ schema.
   key appears in it. `.env`, `credentials.json` and `token_*.json` are
   gitignored — verify with `git check-ignore -v` after touching `.gitignore`.
 
+## The contact store
+
+`data/mailroom.db` (SQLite) is the CRM store. **`contacts.json` is generated
+from it** by `store.export_json()` and is what `build_app.py`,
+`crm_lookup.py` and `export_review_csv.py` read. Do not write it directly —
+anything written there is silently discarded by the next export. Four
+scripts write the store, all through `mailroom/store.py`:
+`apply_edits.py`, `merge_whatsapp.py`, `merge_meetings.py` and
+`populate_contacts.py` (which refuses to run against a store holding
+confirmed or annotated contacts unless `--force`).
+
+The page writes through on every change. `POST /crm/save` puts it in the
+`pending` table before answering; `GET /crm/pending` gives it back on load,
+so the browser that shows the work need not be the one that typed it.
+localStorage is a cache now, not the store. When the server is unreachable
+the page says so in a sticky banner and keeps going — it must never fall
+back to localStorage silently, which is the failure this replaced.
+
+`pending` holds proposals, exactly as localStorage did. `apply_edits.py` is
+still what folds them into contacts, with its diff and its typed
+confirmation, and it clears `pending` only after the store has taken them.
+
+`history` is append-only and nothing deletes from it. Every writer records
+what it is about to do, and a removed contact's whole record goes there
+before it goes, so a bad merge is recoverable from the database itself.
+
+Tests use `MAILROOM_DB` and `MAILROOM_CONTACTS` to point at scratch files.
+Any test touching the store must set both, or it writes into real contacts.
+
+## Backups
+
+`backup.py` writes two encrypted files — the CRM (~0.1 MB) and the mail
+archive (~14 MB) — into the Dropbox folder. Separate because they change at
+completely different rates and one combined file would re-upload the whole
+archive because you edited a note.
+
+- **Never sync the live database.** Dropbox copying a SQLite file mid-write,
+  with a WAL beside it, produces one that will not open. `store.snapshot()`
+  uses SQLite's own backup API. It refuses a connection that has an open
+  transaction, because the backup call deadlocks in that case rather than
+  failing.
+- **Encrypted before it is written**, AES-256-GCM with a scrypt-derived key.
+  This is what makes a backup exempt from the redaction TODO below: nothing
+  readable leaves the machine, so the archive stays complete and truthful.
+  GCM authenticates, so a damaged or altered backup refuses to restore
+  rather than restoring quietly wrong data.
+- **`.env`, `credentials.json` and `token_*.json` are never backed up.**
+  `token_write_*` can send mail. The file list is an allowlist and `NEVER`
+  is checked again on the way into the tar and on the way out, so a secret
+  added to the project later is excluded by default. Credentials are
+  re-minted on a new machine with `authorise_write.py`; that is the only
+  correct way to move them.
+- The passphrase lives in the macOS Keychain (`mailroom-backup`), not in
+  `.env` — a key stored next to what it protects is not protecting it.
+  Without one, `refresh.py` logs a skip rather than failing four times a day.
+
 ## TODO: redact secrets before any message text reaches an API
 
 **Not built yet. Required before message bodies are sent to the Anthropic API

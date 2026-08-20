@@ -40,6 +40,8 @@ import os
 import re
 import shutil
 import sys
+
+from mailroom import store as crm_store
 import unicodedata
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -47,7 +49,7 @@ from datetime import datetime, timezone
 from mailroom.crm_lookup import normalise
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-CONTACTS_FILE = os.path.join(ROOT, "contacts.json")
+CONTACTS_FILE = crm_store.CONTACTS_FILE
 MEETINGS_FILE = os.path.join(ROOT, "meetings.json")
 REPORT_FILE = os.path.join(ROOT, "meetings_review.md")
 
@@ -125,8 +127,11 @@ def main():
     args = parser.parse_args()
 
     people = load(MEETINGS_FILE)["people"]
-    store = load(CONTACTS_FILE)
-    contacts = store.get("contacts") or []
+    db = crm_store.open_db()
+    contacts = crm_store.all_contacts(db)
+    meta = {r["key"]: json.loads(r["value"])
+            for r in db.execute("SELECT key, value FROM meta")
+            if r["key"] in ("import", "imports")}
     by_id = {c["id"]: c for c in contacts}
 
     resolved_owner = defaultdict(list)
@@ -192,15 +197,18 @@ def main():
     shutil.copy2(CONTACTS_FILE, backup)
     os.chmod(backup, 0o600)
 
-    store["contacts"] = contacts + created
-    store["imports"] = sorted(set(store.get("imports", [])
-                                  + [store.get("import"), IMPORT_TAG])
-                              - {None})
-    with open(CONTACTS_FILE, "w", encoding="utf-8") as handle:
-        json.dump(store, handle, indent=2, ensure_ascii=False)
-    os.chmod(CONTACTS_FILE, 0o600)
+    crm_store.set_meta(db, "imports",
+                       sorted(set((meta.get("imports") or [])
+                                  + [meta.get("import"), IMPORT_TAG])
+                              - {None}))
+    crm_store.log(db, "merge_meetings", "merge", None,
+                  {"created": len(created), "contacts": len(contacts)})
+    crm_store.replace_all(db, contacts + created, actor="merge_meetings")
+    crm_store.export_json(db)
+    db.close()
 
-    print(f"\nwrote contacts.json  ({len(contacts) + len(created)} contacts)")
+    print(f"\nwrote the store  ({len(contacts) + len(created)} contacts), "
+          f"and contacts.json from it")
     print(f"backup at {os.path.basename(backup)}")
     print(f"review file: {os.path.basename(REPORT_FILE)}")
     print("re-run build_app.py to see them in the CRM tab.")

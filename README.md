@@ -81,6 +81,8 @@ data/
   music_i.json
   messages.json      merged + deduplicated
   cache/             per account+direction, makes re-runs incremental
+  mailroom.db        the CRM store — contacts, pending edits, history
+contacts.json        generated from mailroom.db; what the page reads
 ```
 
 Each message:
@@ -106,6 +108,65 @@ Each message:
 
 Deduplication is on `Message-ID`. The copy with the richest body wins; every
 sighting is kept in `seen_in`. A message is `unread` only if unread everywhere.
+
+## The contact store
+
+`data/mailroom.db` is the CRM. `contacts.json` is generated from it and is
+what the page reads — do not edit it by hand, the next export overwrites it.
+
+The CRM tab writes through on every change: an edit goes to `serve.py`,
+which puts it in the database before answering, and comes back from there
+the next time any browser loads the page. Nothing waits in localStorage for
+someone to press "Export edits". If the server is not running the page says
+so in a banner and holds the work locally until it is.
+
+Edits are still proposals. `apply_edits.py` is what makes them real:
+
+```bash
+./venv/bin/python apply_edits.py --dry-run    # what the page is holding
+./venv/bin/python apply_edits.py              # apply it
+```
+
+Nothing is lost on the way. Every writer records what it did in the
+append-only `history` table, and a deleted contact's whole record goes there
+first, so a mistake is recoverable from the database and not only from the
+`.bak` beside it.
+
+It is an ordinary SQLite file — open it in DB Browser for SQLite, Datasette,
+TablePlus, `sqlite3`, or pandas:
+
+```bash
+sqlite3 data/mailroom.db "SELECT display_name, company FROM v_contacts LIMIT 5"
+```
+
+## Backups
+
+Two encrypted files in Dropbox: the CRM, which is small and changes as you
+type, and the mail archive, which is large and changes when the fetch runs.
+
+```bash
+security add-generic-password -a "$USER" -s mailroom-backup -w   # once
+./venv/bin/python backup.py --all
+./venv/bin/python backup.py --list
+./venv/bin/python backup.py --verify <file>
+./venv/bin/python backup.py --restore <file> --into /tmp/check
+```
+
+AES-256-GCM with a scrypt-derived key, encrypted before anything is written,
+so nothing readable reaches Dropbox. The passphrase is in the Keychain, not
+in `.env` — a key kept next to what it protects is not protecting it. Lose
+it and the backups are gone, so put it in your password manager too.
+
+`refresh.py` writes one after each fetch, and skips with a note in the log if
+no passphrase is set. The archive is only re-sealed when a fetch actually
+brought something in.
+
+Credentials are never in a backup — not `.env`, not `credentials.json`, not
+`token_*.json`. They are re-minted on a new machine with `authorise_write.py`.
+
+`--verify` decrypts, unpacks and opens the database, checking `integrity_check`
+and that no credential-shaped file crept in. Run it now and again: a backup
+nobody has restored is not yet a backup.
 
 ## Notes
 

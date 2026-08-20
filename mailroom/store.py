@@ -1,0 +1,391 @@
+#!/usr/bin/env python3
+"""The CRM store, in SQLite.
+
+    from mailroom import store
+    db = store.open_db()
+    contacts = store.all_contacts(db)
+
+Why a database and not the JSON file it replaces:
+
+- Work done in the CRM tab used to live in this browser's localStorage
+  until someone pressed "Export edits". A cleared cache, a second browser
+  profile or a new laptop lost it, and no backup could reach it because it
+  was never in a file. `pending` is where that work lands now, on every
+  change, through serve.py.
+- A JSON store is rewritten whole on every write. A crash halfway through
+  truncates it. SQLite writes in a transaction, so a store is either the
+  old one or the new one and never a half-written one.
+- `history` is append-only. Every change any writer makes is recorded
+  before it is applied, so a bad merge or a mistaken delete is recoverable
+  without depending on the .bak rotation sitting on the same disk.
+- It opens in DB Browser for SQLite, Datasette, TablePlus, the `sqlite3`
+  CLI that ships with macOS, or pandas. Scalars are real columns for that
+  reason; only genuinely nested values are JSON.
+
+`sqlite3` is in the standard library, so this adds no dependency — which
+matters in a project where `cryptography` is pinned because a wheel will
+not build here.
+
+contacts.json is still written, by `export_json()`, and is still what
+build_app.py and crm_lookup.py read. It is a generated artefact now
+rather than a store: the database is authoritative and the file is what
+the rest of the pipeline consumes. Nothing that reads it had to change.
+
+The live database is not safe to put in a synced folder — Dropbox copying
+a file mid-write, with WAL alongside it, is a known way to corrupt one.
+`snapshot()` exists for that: it uses SQLite's own backup API, which is
+consistent even while the database is being written.
+"""
+
+import json
+import os
+import sqlite3
+from datetime import datetime
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# MAILROOM_DB points this at a scratch file. Tests use it so a test
+# run cannot write into the store holding real contacts.
+DB_FILE = os.environ.get("MAILROOM_DB") or os.path.join(
+    ROOT, "data", "mailroom.db")
+CONTACTS_FILE = os.environ.get("MAILROOM_CONTACTS") or os.path.join(
+    ROOT, "contacts.json")
+
+SCHEMA_VERSION = 1
+
+# Scalars get real columns so the database is worth opening in something
+# that speaks SQL. Everything here is a plain value in contacts.json.
+SCALARS = (
+    ("display_name", "TEXT"),
+    ("email", "TEXT"),
+    ("company", "TEXT"),
+    ("discipline", "TEXT"),
+    ("kind", "TEXT"),
+    ("stage", "TEXT"),
+    ("notes", "TEXT"),
+    ("match_confidence", "TEXT"),
+    ("confirmed", "INTEGER"),
+    ("confirmed_at", "TEXT"),
+    ("message_count", "INTEGER"),
+    ("first_seen_iso", "TEXT"),
+    ("last_seen_iso", "TEXT"),
+    ("profile", "TEXT"),
+    ("follow_up", "TEXT"),
+)
+
+# Lists and dicts. Normalising `source.rows` or `meetings.dates` into
+# their own tables would buy nothing and would make the round-trip lossy,
+# which is the one thing this must not be.
+BLOBS = (
+    "alternate_emails", "phone", "links", "match_evidence",
+    "same_company_others", "unconfirmed_candidates", "source",
+    "meetings", "whatsapp", "merged_from",
+)
+
+SCALAR_NAMES = tuple(name for name, _ in SCALARS)
+KNOWN = set(SCALAR_NAMES) | set(BLOBS) | {"id"}
+
+DDL = f"""
+CREATE TABLE IF NOT EXISTS contacts (
+  id TEXT PRIMARY KEY,
+  {', '.join(f'{n} {t}' for n, t in SCALARS)},
+  {', '.join(f'{n} TEXT' for n in BLOBS)},
+  -- Fields no version of this schema knew about, kept verbatim so an
+  -- export is never lossy. One contact in the current store carries
+  -- `candidates` and `source_rows` from an older import.
+  extra_json TEXT,
+  -- Exactly which keys the record had, in order. Absence is meaningful:
+  -- `meetings` is on 94 of 251 contacts and merge_meetings.py is what
+  -- puts it there. Emitting it as null everywhere would quietly change
+  -- a file the rest of the pipeline reads.
+  present_json TEXT,
+  updated_at TEXT NOT NULL
+);
+
+-- Browser-originated work, written through on every change. This is a
+-- proposal against `contacts`, exactly as localStorage was: apply_edits.py
+-- is still what folds it in, with its diff and its confirmation. The
+-- difference is that it is on disk from the moment it is typed.
+CREATE TABLE IF NOT EXISTS pending (
+  kind TEXT NOT NULL,          -- edit | added | deleted | merge | handled
+  key TEXT NOT NULL,           -- contact id, message id, or merge id
+  payload TEXT NOT NULL,       -- JSON
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (kind, key)
+);
+
+-- Append-only. Nothing here is ever updated or deleted by this module.
+CREATE TABLE IF NOT EXISTS history (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT NOT NULL,
+  actor TEXT NOT NULL,         -- page | apply_edits | merge_whatsapp | ...
+  action TEXT NOT NULL,
+  key TEXT,
+  payload TEXT
+);
+
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+
+CREATE INDEX IF NOT EXISTS contacts_email ON contacts(email);
+CREATE INDEX IF NOT EXISTS contacts_company ON contacts(company);
+CREATE INDEX IF NOT EXISTS history_at ON history(at);
+
+-- For anything opening this file to browse rather than to query.
+CREATE VIEW IF NOT EXISTS v_contacts AS
+  SELECT id, display_name, email, company, discipline, kind, stage,
+         confirmed, message_count, first_seen_iso, last_seen_iso, notes
+  FROM contacts ORDER BY display_name;
+"""
+
+
+def now():
+    return datetime.now().astimezone().isoformat()
+
+
+def open_db(path=DB_FILE, create=True):
+    """Open the store, creating the schema when it is not there yet.
+
+    WAL because a read (serve.py answering /crm/lookup) must not block on
+    a write (the page saving a note), and `synchronous=FULL` because the
+    whole point is that a change survives whatever happens next.
+    """
+    memory = path == ":memory:"
+    if not create and not memory and not os.path.exists(path):
+        raise FileNotFoundError(path)
+    if not memory and os.path.dirname(path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+    db = sqlite3.connect(path, timeout=10.0)
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute("PRAGMA synchronous=FULL")
+    db.execute("PRAGMA foreign_keys=ON")
+    db.executescript(DDL)
+    db.execute("INSERT OR IGNORE INTO meta VALUES ('schema_version', ?)",
+               (str(SCHEMA_VERSION),))
+    db.commit()
+    if not memory:
+        os.chmod(path, 0o600)
+    return db
+
+
+def log(db, actor, action, key=None, payload=None):
+    """Record what is about to happen. Callers commit."""
+    db.execute(
+        "INSERT INTO history (at, actor, action, key, payload) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (now(), actor, action, key,
+         json.dumps(payload, ensure_ascii=False) if payload is not None
+         else None))
+
+
+# --- contacts --------------------------------------------------------------
+
+def _row_to_contact(row):
+    """Rebuild the record exactly as it went in."""
+    extra = json.loads(row["extra_json"] or "{}")
+    present = json.loads(row["present_json"] or "null")
+
+    values = {"id": row["id"]}
+    for name in SCALAR_NAMES:
+        value = row[name]
+        if name == "confirmed":
+            value = bool(value) if value is not None else False
+        values[name] = value
+    for name in BLOBS:
+        raw = row[name]
+        values[name] = json.loads(raw) if raw is not None else None
+    values.update(extra)
+
+    if present is None:
+        return {k: v for k, v in values.items() if v is not None}
+    # Key order is the record's own, so a regenerated contacts.json diffs
+    # cleanly against the one it replaced.
+    return {k: values.get(k) for k in present}
+
+
+def _contact_to_row(contact):
+    row = {"id": contact["id"], "updated_at": now(),
+           "present_json": json.dumps(list(contact), ensure_ascii=False)}
+    for name in SCALAR_NAMES:
+        value = contact.get(name)
+        if name == "confirmed":
+            value = 1 if value else 0
+        row[name] = value
+    for name in BLOBS:
+        value = contact.get(name)
+        row[name] = (json.dumps(value, ensure_ascii=False)
+                     if value is not None else None)
+    extra = {k: v for k, v in contact.items() if k not in KNOWN}
+    row["extra_json"] = json.dumps(extra, ensure_ascii=False) if extra else None
+    return row
+
+
+def put_contact(db, contact):
+    row = _contact_to_row(contact)
+    columns = list(row)
+    db.execute(
+        f"INSERT OR REPLACE INTO contacts ({', '.join(columns)}) "
+        f"VALUES ({', '.join('?' for _ in columns)})",
+        [row[c] for c in columns])
+
+
+def get_contact(db, contact_id):
+    row = db.execute("SELECT * FROM contacts WHERE id = ?",
+                     (contact_id,)).fetchone()
+    return _row_to_contact(row) if row else None
+
+
+def all_contacts(db):
+    return [_row_to_contact(r) for r in
+            db.execute("SELECT * FROM contacts ORDER BY rowid")]
+
+
+def delete_contact(db, contact_id, actor="unknown"):
+    """Remove a contact, keeping the whole record in `history` first.
+
+    apply_edits.py calls a removal irreversible outside its backup. With
+    this it is recoverable from the database itself, which is the point of
+    the table.
+    """
+    existing = get_contact(db, contact_id)
+    if existing is None:
+        return False
+    log(db, actor, "delete_contact", contact_id, existing)
+    db.execute("DELETE FROM contacts WHERE id = ?", (contact_id,))
+    return True
+
+
+def replace_all(db, contacts, actor="unknown"):
+    """Swap the whole contact set in one transaction.
+
+    populate_contacts.py rebuilds from the CRM import and needs this. It
+    is a single transaction so a failure leaves the previous set intact
+    rather than a half-replaced one.
+    """
+    with db:
+        log(db, actor, "replace_all", None, {"count": len(contacts)})
+        db.execute("DELETE FROM contacts")
+        for contact in contacts:
+            put_contact(db, contact)
+
+
+# --- pending (the write-through target) ------------------------------------
+
+def save_pending(db, kind, key, payload, actor="page"):
+    """Persist one piece of browser-side work.
+
+    Called on every change the page makes, so it has to be cheap and it
+    has to be complete: the payload is the whole value for that key, not a
+    delta, because a delta that arrives out of order is worse than a
+    slightly larger write.
+    """
+    with db:
+        log(db, actor, f"pending:{kind}", key, payload)
+        db.execute(
+            "INSERT OR REPLACE INTO pending (kind, key, payload, updated_at) "
+            "VALUES (?, ?, ?, ?)",
+            (kind, key, json.dumps(payload, ensure_ascii=False), now()))
+
+
+def drop_pending(db, kind, key, actor="page"):
+    with db:
+        log(db, actor, f"pending:{kind}:clear", key)
+        db.execute("DELETE FROM pending WHERE kind = ? AND key = ?",
+                   (kind, key))
+
+
+def load_pending(db):
+    """Everything the page is holding, shaped like an "Export edits" file.
+
+    apply_edits.py reads exactly this, so the pending set and a downloaded
+    mailroom-edits.json are the same thing and there is one code path that
+    applies them.
+    """
+    out = {"version": 1, "exported_at": now(),
+           "edits": {}, "deleted": [], "added": [], "merges": [],
+           "handled": []}
+    for row in db.execute("SELECT kind, key, payload FROM pending"):
+        payload = json.loads(row["payload"])
+        if row["kind"] == "edit":
+            out["edits"][row["key"]] = payload
+        elif row["kind"] == "deleted":
+            out["deleted"].append(row["key"])
+        elif row["kind"] == "handled":
+            out["handled"].append(row["key"])
+        elif row["kind"] in ("added", "merge"):
+            out["added" if row["kind"] == "added" else "merges"].append(payload)
+    return out
+
+
+def clear_pending(db, kinds=("edit", "deleted", "added", "merge"),
+                  actor="apply_edits"):
+    """Drop the proposals that have just been folded into the store.
+
+    `handled` is deliberately not in the default set: it is not a proposal
+    against contacts.json, it is a record of which messages you have dealt
+    with, and applying edits should not clear it.
+    """
+    with db:
+        log(db, actor, "pending:clear_all", None, {"kinds": list(kinds)})
+        db.executemany("DELETE FROM pending WHERE kind = ?",
+                       [(k,) for k in kinds])
+
+
+# --- the generated file ----------------------------------------------------
+
+def export_json(db, path=CONTACTS_FILE):
+    """Write contacts.json from the database.
+
+    Written to a temporary file and renamed, so a reader never sees a
+    partial one. The metadata block is carried in `meta` so a regenerated
+    file matches the one it replaces field for field.
+    """
+    meta = {r["key"]: r["value"] for r in db.execute("SELECT * FROM meta")}
+    store = {}
+    for key in ("version", "built_at", "import"):
+        if key in meta:
+            store[key] = json.loads(meta[key])
+    store["contacts"] = all_contacts(db)
+    if "imports" in meta:
+        store["imports"] = json.loads(meta["imports"])
+
+    tmp = f"{path}.tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump(store, handle, indent=2, ensure_ascii=False)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+    return len(store["contacts"])
+
+
+def set_meta(db, key, value):
+    db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)",
+               (key, json.dumps(value, ensure_ascii=False)))
+
+
+# --- backup ----------------------------------------------------------------
+
+def snapshot(db, path):
+    """Write a consistent copy, safe to take while the store is in use.
+
+    SQLite's own backup API rather than copying the file: a plain copy of
+    a live WAL database can land mid-transaction and produce something
+    that will not open. This is what may go to Dropbox; the file in
+    data/ must not.
+    """
+    # SQLite's backup blocks forever if the connection it is reading from
+    # is itself holding an uncommitted write — the source waits for a lock
+    # only the source could release. Nothing in this project calls it that
+    # way, and a caller that starts to would otherwise hang with no clue
+    # why, in a backup script that is meant to run unattended.
+    if db.in_transaction:
+        raise sqlite3.OperationalError(
+            "snapshot() needs a connection with no open transaction — "
+            "commit or roll back first")
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    target = sqlite3.connect(path)
+    try:
+        with target:
+            db.backup(target)
+    finally:
+        target.close()
+    os.chmod(path, 0o600)
+    return os.path.getsize(path)

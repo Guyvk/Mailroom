@@ -2040,9 +2040,19 @@ function loadJson(key,fallback){
   try{ return JSON.parse(localStorage.getItem(key)) || fallback; }
   catch(e){ return fallback; }
 }
+/* Stores that are work, and are mirrored to serve.py. Preferences are
+   not in this set: a density setting is not work, and losing it costs a
+   click. */
+const SYNCED_KEYS=new Set([EDIT_KEY,DEL_KEY,ADD_KEY,MERGE_KEY,HANDLED_KEY]);
+
 function saveJson(key,value){
-  try{ localStorage.setItem(key,JSON.stringify(value)); return true; }
-  catch(e){ return false; }   /* private mode, or quota */
+  let ok=true;
+  try{ localStorage.setItem(key,JSON.stringify(value)); }
+  catch(e){ ok=false; }      /* private mode, or quota */
+  /* Scheduled whether or not localStorage took it. A browser that refuses
+     to store is exactly when the copy in the database matters most. */
+  if(SYNCED_KEYS.has(key)) scheduleSync();
+  return ok;
 }
 
 let EDITS = loadJson(EDIT_KEY,{});
@@ -2061,6 +2071,176 @@ let ADDED = loadJson(ADD_KEY,[]);
    still not dealt with, which is most of what makes an inbox feel full. */
 let HANDLED = new Set(loadJson(HANDLED_KEY,[]));
 let MERGES = loadJson(MERGE_KEY,[]);
+
+/* ==================================================================
+   WRITE-THROUGH
+
+   localStorage is a cache now, not the store. Every change also goes to
+   serve.py, which writes it into data/mailroom.db before it answers.
+
+   That is the whole difference between work that survives and work that
+   does not. Edits used to live only in this browser until someone pressed
+   "Export edits", so a cleared cache, a second profile or a new laptop
+   lost them — and no backup could reach them, because they had never been
+   in a file.
+
+   Two halves, and the second matters as much as the first. hydrate()
+   pulls the stored work back on load, so the browser showing it does not
+   have to be the browser that typed it.
+
+   These are still proposals against contacts.json, exactly as
+   localStorage was. apply_edits.py is what makes them real, with its diff
+   and its typed confirmation. Only the place the work waits has changed.
+   ================================================================== */
+const SAVE_URL='http://127.0.0.1:8765/crm/save';
+const PENDING_URL='http://127.0.0.1:8765/crm/pending';
+const SYNC_MS=800;
+
+/* kind -> {key: JSON of what the server has confirmed}. Written only from
+   a reply, never from a request: recording a change as stored before the
+   server said so would make a failed write look like a saved one, which
+   is the failure this whole path exists to remove. */
+let SYNCED={};
+let syncTimer=null, syncing=false, syncDirty=false, syncBanner=null;
+
+/* Each store as a flat key->payload map, which is what the server files
+   things under. Built fresh rather than tracked incrementally so an undo
+   is as visible as an edit: a merge removed here becomes a key missing
+   here, and the diff turns that into a clear. */
+function syncMaps(){
+  const m={edit:{},deleted:{},added:{},merge:{},handled:{}};
+  for(const id of Object.keys(EDITS)) m.edit[id]=EDITS[id];
+  for(const id of DELETED) m.deleted[id]=true;
+  for(const c of ADDED) if(c&&c.id) m.added[c.id]=c;
+  for(const g of MERGES) if(g&&g.into) m.merge[g.into]=g;
+  for(const id of HANDLED) m.handled[id]=true;
+  return m;
+}
+
+function frozen(maps){
+  const out={};
+  for(const kind of Object.keys(maps)){
+    out[kind]={};
+    for(const k of Object.keys(maps[kind]))
+      out[kind][k]=JSON.stringify(maps[kind][k]);
+  }
+  return out;
+}
+
+function syncChanges(maps){
+  const out=[];
+  for(const kind of Object.keys(maps)){
+    const was=SYNCED[kind]||{}, now=maps[kind];
+    for(const key of Object.keys(now)){
+      if(was[key]!==JSON.stringify(now[key]))
+        out.push({kind,key,payload:now[key]});
+    }
+    for(const key of Object.keys(was))
+      if(!(key in now)) out.push({kind,key,clear:true});
+  }
+  return out;
+}
+
+function scheduleSync(){
+  if(syncTimer) clearTimeout(syncTimer);
+  syncTimer=setTimeout(flushSync,SYNC_MS);
+}
+
+function flushSync(){
+  syncTimer=null;
+  if(syncing){ syncDirty=true; return; }   /* one request at a time */
+  const maps=syncMaps(), changes=syncChanges(maps);
+  if(!changes.length) return;
+  const sent=frozen(maps);
+  syncing=true;
+  fetch(SAVE_URL,{method:'POST',
+                  headers:{'Content-Type':'application/json'},
+                  body:JSON.stringify({changes})})
+    .then(r=>r.json().catch(()=>({})).then(j=>{
+      if(!r.ok) throw new Error(j.error||('HTTP '+r.status));
+      return j;
+    }))
+    .then(()=>{
+      /* `sent`, not the live maps: anything typed while the request was
+         in flight is not stored yet and must stay in the next diff. */
+      SYNCED=sent;
+      syncRecovered();
+    })
+    .catch(err=>syncFailed(err))
+    .then(()=>{
+      syncing=false;
+      if(syncDirty){ syncDirty=false; scheduleSync(); }
+    });
+}
+
+/* One banner, sticky, until it is true again. Not a toast per keystroke,
+   and never a silent fallback to localStorage — that would rebuild the
+   problem this replaces and hide it somewhere less visible. */
+function syncFailed(err){
+  if(syncBanner) return;
+  syncBanner=notify('Not saved',
+    'Changes are in this browser only — nothing is answering on '
+    + '<code>127.0.0.1:8765</code>. Start it with '
+    + '<code>./venv/bin/python serve.py</code> and they will be stored. '
+    + 'Until then, do not clear this browser.',
+    {kind:'bad',sticky:true,html:true});
+}
+
+function syncRecovered(){
+  if(!syncBanner) return;
+  dropToast(syncBanner); syncBanner=null;
+  notify('Saved','Everything typed while the store was unreachable is '
+    + 'stored now.',{kind:'ok'});
+}
+
+/* The last debounce window is the one most likely to hold a half-typed
+   note. sendBeacon survives the page going away, which fetch does not. */
+window.addEventListener('beforeunload',()=>{
+  const changes=syncChanges(syncMaps());
+  if(!changes.length) return;
+  try{
+    navigator.sendBeacon(SAVE_URL,
+      new Blob([JSON.stringify({changes})],{type:'application/json'}));
+  }catch(e){}
+});
+
+/* Pull back whatever the store is holding. Server first and this browser
+   second, so a collision is won by the local copy — that is the one not
+   yet written anywhere, and the next flush sends it. */
+function hydrate(){
+  return fetch(PENDING_URL,{cache:'no-store'})
+    .then(r=>r.ok?r.json():Promise.reject(new Error('HTTP '+r.status)))
+    .then(j=>{
+      const p=(j&&j.pending)||{};
+      const server={edit:p.edits||{},deleted:{},added:{},merge:{},handled:{}};
+      for(const id of (p.deleted||[])) server.deleted[id]=true;
+      for(const id of (p.handled||[])) server.handled[id]=true;
+      for(const c of (p.added||[])) if(c&&c.id) server.added[c.id]=c;
+      for(const g of (p.merges||[])) if(g&&g.into) server.merge[g.into]=g;
+
+      EDITS=Object.assign({},server.edit,EDITS);
+      for(const id of Object.keys(server.deleted)) DELETED.add(id);
+      for(const id of Object.keys(server.handled)) HANDLED.add(id);
+      const haveAdded=new Set(ADDED.map(c=>c&&c.id));
+      for(const id of Object.keys(server.added))
+        if(!haveAdded.has(id)) ADDED.push(server.added[id]);
+      const haveMerges=new Set(MERGES.map(g=>g&&g.into));
+      for(const id of Object.keys(server.merge))
+        if(!haveMerges.has(id)) MERGES.push(server.merge[id]);
+
+      SYNCED=frozen(server);
+      pruneAdded();
+      saveJson(EDIT_KEY,EDITS);
+      saveJson(DEL_KEY,[...DELETED]);
+      saveJson(ADD_KEY,ADDED);
+      saveJson(MERGE_KEY,MERGES);
+      saveJson(HANDLED_KEY,[...HANDLED]);
+      render();
+      renderHealth();
+      renderFollowUps();
+    })
+    .catch(err=>syncFailed(err));
+}
 
 const NEW_ID='__new__';
 let ABSORBED=new Set();
@@ -3623,6 +3803,9 @@ syncHeaderOffset();
 document.body.style.setProperty('--row-pad',
   PREFS.density==='compact'?'8px':'15px');
 render();
+/* Last, and after the first paint: the page is usable from the build
+   immediately, and stored work folds in when the store answers. */
+hydrate();
 </script>
 </body>
 </html>

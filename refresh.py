@@ -4,7 +4,8 @@
     ./venv/bin/python refresh.py
     ./venv/bin/python refresh.py --chats     # also re-import WhatsApp
 
-Runs fetch_mail.py then build_app.py, logging both to data/refresh.log.
+Runs fetch_mail.py, then build_app.py, then backup.py, logging all three
+to data/refresh.log.
 Designed to be run unattended by launchd, so it is careful about the ways
 an unattended run differs from one you are watching:
 
@@ -24,6 +25,10 @@ an unattended run differs from one you are watching:
   that anything went wrong.
 
 - The log is trimmed, so an hourly job cannot fill the disk over a year.
+
+- The backup runs last, on a finished state. The 122 MB archive is only
+  re-sealed when a fetch actually brought something in; a run that just
+  rebuilt the page backs up the CRM alone, which is small.
 
 Exit code is 0 only if every step succeeded, so the scheduler's own
 records show failures.
@@ -121,11 +126,30 @@ def run(label, args, timeout):
     return True, result.stdout or ""
 
 
+def backup_passphrase_available():
+    """True if a backup could run unattended, without prompting.
+
+    Checked here rather than letting backup.py exit non-zero, so "not set
+    up" and "set up and broken" stay distinguishable in the log.
+    """
+    if os.environ.get("MAILROOM_BACKUP_PASSPHRASE"):
+        return True
+    try:
+        return subprocess.run(
+            ["security", "find-generic-password", "-a",
+             os.environ.get("USER", ""), "-s", "mailroom-backup", "-w"],
+            capture_output=True, text=True, timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--chats", action="store_true",
                         help="also re-import WhatsApp exports")
     parser.add_argument("--skip-mail", action="store_true")
+    parser.add_argument("--no-backup", action="store_true",
+                        help="rebuild without writing a backup")
     args = parser.parse_args()
 
     if not take_lock():
@@ -133,12 +157,14 @@ def main():
         return 0
 
     ok = True
+    fetched_anything = False
     try:
         log("=== refresh ===")
         if not args.skip_mail:
             # Never --auth here: see the module docstring.
             fetched, _ = run("fetch mail", ["fetch_mail.py", "--no-auth"], 1800)
             ok = fetched and ok
+            fetched_anything = fetched
             if not fetched:
                 log("continuing to rebuild anyway; the page will show the "
                     "fetch date and whether it was complete")
@@ -153,6 +179,22 @@ def main():
 
         built, _ = run("build page", ["build_app.py"], 600)
         ok = built and ok
+
+        # After the rebuild, so a backup is of a finished state rather than
+        # a half-fetched one. Skipped, not failed, when no passphrase is
+        # set: a machine that has not been given one has not opted into
+        # backups, and a scheduler mailing a failure four times a day for
+        # that would train you to ignore it.
+        if not args.no_backup:
+            if backup_passphrase_available():
+                kinds = ["--all"] if fetched_anything else ["--crm"]
+                saved, _ = run("backup", ["backup.py"] + kinds, 900)
+                ok = saved and ok
+            else:
+                log("backup: skipped, no passphrase in the Keychain "
+                    "(security add-generic-password -a \"$USER\" "
+                    "-s mailroom-backup -w)")
+
         log(f"=== done, {'ok' if ok else 'WITH FAILURES'} ===")
     finally:
         release_lock()

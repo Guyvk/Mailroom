@@ -25,10 +25,12 @@ import os
 import re
 import shutil
 import sys
+
+from mailroom import store as crm_store
 from datetime import datetime
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-CONTACTS_FILE = os.path.join(ROOT, "contacts.json")
+CONTACTS_FILE = crm_store.CONTACTS_FILE
 WHATSAPP_FILE = os.path.join(ROOT, "whatsapp.json")
 REPORT_FILE = os.path.join(ROOT, "whatsapp_review.md")
 
@@ -108,8 +110,8 @@ def main():
     args = parser.parse_args()
 
     chats = load(WHATSAPP_FILE)["chats"]
-    store = load(CONTACTS_FILE)
-    contacts = store.get("contacts") or []
+    db = crm_store.open_db()
+    contacts = crm_store.all_contacts(db)
     by_id = {c["id"]: c for c in contacts}
 
     applied, review, phones = [], [], []
@@ -190,12 +192,14 @@ def main():
     for contact, phone in phones:
         contact.setdefault("phone", []).append(phone)
 
-    store["contacts"] = contacts
-    with open(CONTACTS_FILE, "w", encoding="utf-8") as handle:
-        json.dump(store, handle, indent=2, ensure_ascii=False)
-    os.chmod(CONTACTS_FILE, 0o600)
+    crm_store.log(db, "merge_whatsapp", "merge", None,
+                  {"chats": len(applied), "phones": len(phones)})
+    crm_store.replace_all(db, contacts, actor="merge_whatsapp")
+    crm_store.export_json(db)
+    db.close()
 
-    print(f"\nwrote contacts.json. backup at {os.path.basename(backup)}")
+    print(f"\nwrote the store, and contacts.json from it. "
+          f"backup at {os.path.basename(backup)}")
     print(f"review file: {os.path.basename(REPORT_FILE)}")
     print("re-run build_app.py to see it in the CRM tab.")
 

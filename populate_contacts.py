@@ -12,18 +12,22 @@ matcher never sets it.
 No pipeline logic. `stage` is copied through and nothing reads it.
 """
 
+import argparse
 import hashlib
 import json
 import os
 import re
+import sys
 import unicodedata
 from collections import defaultdict
 from datetime import datetime, timezone
 
+from mailroom import store as crm_store
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
 MERGED_FILE = os.path.join(ROOT, "contacts_merged.json")
 MATCHES_FILE = os.path.join(ROOT, "crm_matches.json")
-OUT_FILE = os.path.join(ROOT, "contacts.json")
+OUT_FILE = crm_store.CONTACTS_FILE
 
 IMPORT_TAG = "gvk-crm-sheet-2026-08"
 
@@ -60,7 +64,7 @@ def kind_for(match):
     return "unknown"
 
 
-def main():
+def main(force=False):
     with open(MERGED_FILE) as f:
         merged = {tuple((s["source_tab"], s["source_row"]) for s in r["sources"]): r
                   for r in json.load(f)["records"]}
@@ -127,14 +131,34 @@ def main():
             contact["same_company_others"] = [
                 other["id"] for other in group if other["id"] != contact["id"]]
 
-    with open(OUT_FILE, "w") as f:
-        json.dump({
-            "version": 1,
-            "built_at": datetime.now(timezone.utc).isoformat(),
-            "import": IMPORT_TAG,
-            "contacts": contacts,
-        }, f, indent=2, ensure_ascii=False)
-    os.chmod(OUT_FILE, 0o600)
+    db = crm_store.open_db()
+
+    # This rebuilds the whole set from the import, so running it against a
+    # store someone has worked in throws that work away. It is a first-run
+    # script; anything else is almost certainly a mistake worth stopping
+    # for. The count is of contacts a human has touched — confirmed, or
+    # carrying notes the importer never writes.
+    worked = db.execute(
+        "SELECT count(*) c FROM contacts "
+        "WHERE confirmed = 1 OR (notes IS NOT NULL AND notes != '')"
+    ).fetchone()["c"]
+    if worked and not force:
+        db.close()
+        sys.exit(
+            f"refusing to rebuild: {worked} contact(s) in the store are "
+            f"confirmed or carry notes.\n"
+            f"  This script replaces every record from the import, so that "
+            f"work would be lost.\n"
+            f"  --force if that is really what you want. The previous set "
+            f"stays in the history table either way.")
+
+    crm_store.set_meta(db, "version", 1)
+    crm_store.set_meta(db, "built_at",
+                       datetime.now(timezone.utc).isoformat())
+    crm_store.set_meta(db, "import", IMPORT_TAG)
+    crm_store.replace_all(db, contacts, actor="populate_contacts")
+    crm_store.export_json(db)
+    db.close()
 
     report(contacts)
 
@@ -161,4 +185,7 @@ def report(contacts):
 
 
 if __name__ == "__main__":
-    main()
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--force", action="store_true",
+                    help="rebuild even if the store holds hand-curated work")
+    main(force=ap.parse_args().force)

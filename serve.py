@@ -40,6 +40,24 @@
     sets \Seen (IMAP) for the given Message-IDs and does nothing else —
     see mailroom/mark_read.py, which holds the only write credential.
 
+    POST /crm/save           {"changes": [{"kind": ..., "key": ...,
+                                            "payload": ...}]}
+
+    200  {"ok": true, "saved": 3}
+    400  unknown kind, missing key, or an unreadable body
+    503  the store could not be opened
+
+    Called by the CRM tab on every change, debounced. `kind` is one of
+    edit, added, deleted, merge or handled. `clear: true` instead of a
+    payload removes that key.
+
+    GET /crm/pending
+
+    200  {"ok": true, "pending": {"edits": {...}, "added": [...], ...}}
+
+    Shaped exactly like a downloaded mailroom-edits.json, so apply_edits.py
+    reads the two through one code path.
+
     POST /crm/link-chat      {"file": ..., "contact": ..., "record": {...}}
 
     200  {"ok": true, "steps": [...], "review": [...], "created": [...]}
@@ -68,13 +86,21 @@ Scope, deliberately narrow:
 
 - Binds 127.0.0.1 only. Never 0.0.0.0 — contact data must not leave this
   machine, and a bind to all interfaces would expose the CRM to the network.
-- Three routes. No directory listing, no static files, no PUT/POST/DELETE.
-- This file writes nothing itself. /crm/lookup reads the JSON stores;
-  /crm/summarise reads one chat export and returns what the model said,
-  which the page holds as a local edit for apply_edits.py to persist.
-  /crm/import-chats does change files, but only by running
-  import_whatsapp.py, merge_whatsapp.py and build_app.py — each with its
-  own safeguards, including a backup of contacts.json before the merge.
+- No directory listing and no static files. GET reads; POST writes only to
+  the places listed below.
+- The only store this file writes to directly is the `pending` table, via
+  /crm/save. That table holds proposals — the same ones localStorage used
+  to hold — and nothing reads it as fact. Folding a proposal into
+  contacts.json is still apply_edits.py's job, with its diff and its typed
+  confirmation.
+- /crm/lookup and /crm/pending read. /crm/summarise reads one chat export
+  and returns what the model said. /crm/import-chats does change files, but
+  only by running import_whatsapp.py, merge_whatsapp.py and build_app.py —
+  each with its own safeguards, including a backup of contacts.json before
+  the merge.
+- The two mailbox writes are unchanged and unaffected: /mail/mark-read and
+  /mail/send, each confined to its own module. Nothing added here touches a
+  mailbox, and /crm/save cannot reach one.
 
 One exception to "nothing leaves this machine", and it is opt-in per
 request: /crm/summarise sends one redacted chat transcript to the Anthropic
@@ -93,6 +119,7 @@ import argparse
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -104,7 +131,7 @@ from urllib.parse import parse_qs, urlparse
 from datetime import datetime, timezone
 
 import summarise_chat
-from mailroom import config, crm_lookup, mark_read, redact, send_mail
+from mailroom import config, crm_lookup, mark_read, redact, send_mail, store
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -112,6 +139,8 @@ ROUTE = "/crm/lookup"
 SUMMARISE_ROUTE = "/crm/summarise"
 IMPORT_ROUTE = "/crm/import-chats"
 LINK_ROUTE = "/crm/link-chat"
+SAVE_ROUTE = "/crm/save"
+PENDING_ROUTE = "/crm/pending"
 MARK_ROUTE = "/mail/mark-read"
 SEND_ROUTE = "/mail/send"
 CANCEL_ROUTE = "/mail/cancel-send"
@@ -480,7 +509,7 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         parsed = urlparse(self.path)
         if parsed.path not in (LINK_ROUTE, MARK_ROUTE, SEND_ROUTE,
-                               CANCEL_ROUTE):
+                               CANCEL_ROUTE, SAVE_ROUTE):
             self._send(404, {"error": "not found"}, origin)
             return
         try:
@@ -501,7 +530,104 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == CANCEL_ROUTE:
             self._cancel_send(body, origin)
             return
+        if parsed.path == SAVE_ROUTE:
+            self._save_pending(body, origin)
+            return
         self._link_chat(body, origin)
+
+    # --- the write-through store ------------------------------------------
+    #
+    # Everything the CRM tab holds used to live in this browser's
+    # localStorage until someone pressed "Export edits". These two routes
+    # are what make that no longer true: /crm/save persists a change as it
+    # is made, /crm/pending gives it back to whichever browser asks next.
+    #
+    # Still proposals against contacts.json, exactly as localStorage was.
+    # apply_edits.py is what folds them in, with its diff and its typed
+    # confirmation, and neither of these routes touches the contact store.
+    # The change is where the work waits, not what happens to it.
+
+    PENDING_KINDS = {"edit", "added", "deleted", "merge", "handled"}
+
+    def _save_pending(self, body, origin):
+        """Persist one change, or a batch of them, from the CRM tab.
+
+        A batch because the page debounces: a burst of typing becomes one
+        request rather than one per keystroke. Each entry carries the whole
+        value for its key, never a delta — a delta that arrives out of
+        order silently corrupts, and the payloads here are small enough
+        that there is nothing to gain by being clever.
+        """
+        changes = body.get("changes")
+        if changes is None:
+            changes = [body]
+        if not isinstance(changes, list) or not changes:
+            self._send(400, {"error": "changes must be a non-empty list"},
+                       origin)
+            return
+        if len(changes) > 500:
+            self._send(400, {"error": "too many changes in one request"},
+                       origin)
+            return
+
+        for entry in changes:
+            if not isinstance(entry, dict):
+                self._send(400, {"error": "each change must be an object"},
+                           origin)
+                return
+            kind = str(entry.get("kind") or "")
+            key = str(entry.get("key") or "").strip()
+            if kind not in self.PENDING_KINDS:
+                self._send(400, {"error": f"unknown kind {kind!r}"}, origin)
+                return
+            if not key:
+                self._send(400, {"error": "key is required"}, origin)
+                return
+            if not entry.get("clear") and "payload" not in entry:
+                self._send(400, {"error": "payload is required unless "
+                                          "clear is true"}, origin)
+                return
+
+        try:
+            db = store.open_db()
+        except OSError as exc:
+            self._send(503, {"error": f"cannot open the store: {exc}"}, origin)
+            return
+        try:
+            saved = 0
+            for entry in changes:
+                kind = entry["kind"]
+                key = str(entry["key"]).strip()
+                if entry.get("clear"):
+                    store.drop_pending(db, kind, key)
+                else:
+                    store.save_pending(db, kind, key, entry["payload"])
+                saved += 1
+        except sqlite3.Error as exc:
+            self._send(500, {"error": f"write failed: {exc}"}, origin)
+            return
+        finally:
+            db.close()
+
+        self._send(200, {"ok": True, "saved": saved}, origin)
+
+    def _pending(self, origin):
+        """Hand back everything the store is holding.
+
+        The page calls this on load. Without it the write-through would be
+        half a fix: the work would survive a cleared cache but no browser
+        would ever show it again.
+        """
+        try:
+            db = store.open_db()
+        except OSError as exc:
+            self._send(503, {"error": f"cannot open the store: {exc}"}, origin)
+            return
+        try:
+            self._send(200, {"ok": True, "pending": store.load_pending(db)},
+                       origin)
+        finally:
+            db.close()
 
     def _send_reply(self, body, origin):
         """Send one reply to one message. Nothing bulk, nothing scheduled."""
@@ -590,6 +716,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send(405, {"error": "POST a JSON body to this route"}, origin)
             return
 
+        if parsed.path == PENDING_ROUTE:
+            self._pending(origin)
+            return
         if parsed.path == SUMMARISE_ROUTE:
             self._summarise(parse_qs(parsed.query), origin)
             return
