@@ -1084,6 +1084,12 @@ ul.pbul li{margin-bottom:5px}
   border-top:1px solid var(--border)}
 .opt:first-of-type{border-top:none}
 .opt input{margin-top:3px;accent-color:var(--mint)}
+/* A checkbox inside a .f field is still an input, so the full-width text-box
+   rule above was stretching it across the panel and squeezing its label into
+   a one-word column. Checkboxes are their own size. */
+.f .opt input[type=checkbox]{width:auto;flex:none;padding:0;
+  border:none;background:none;border-radius:0}
+.f .opt .t{flex:1;min-width:0}
 .opt .t{font-size:14px;color:var(--ink)}
 .opt .d{font-size:13px;color:var(--muted);display:block}
 
@@ -3021,7 +3027,9 @@ function chatBlock(c){
     ? (w.median_reply_minutes<60 ? `${w.median_reply_minutes} min`
        : `${Math.round(w.median_reply_minutes/60)} h`)
     : '—';
-  return `<div class="ro"><b>WhatsApp — ${w.messages} messages</b>
+  return `<div class="ro">
+    <div class="prow"><b>WhatsApp — ${w.messages} messages</b>
+      <button class="btn" onclick="fillFromChat()">Fill in details</button></div>
     <dl style="margin-top:8px">
       <dt>span</dt><dd>${esc(w.first)} → ${esc(w.last)} (${months} months)</dd>
       <dt>rate</dt><dd>${w.per_month}/month</dd>
@@ -3099,6 +3107,100 @@ function profileBlock(c){
       ${chips.length?'Nothing here has been written into the fields above.':''}
     </div>
   </div>`;
+}
+
+/* ---- filling the stored fields from a chat -----------------------------
+
+   Two sources, and the panel always says which is which. The export gives
+   a name: WhatsApp writes the filename from the phone's address book, so
+   it is what someone actually called this person, not a guess. Company and
+   role come from the profile, which is a model's reading of the messages
+   and only exists if someone pressed Summarise.
+
+   Nothing here writes to the store. Each one becomes the same proposal as
+   anything typed into this panel, so apply_edits.py still shows it in a
+   diff before it is real — the line between what the CRM recorded and what
+   was inferred stays where the rest of this page puts it.
+
+   Only empty fields are offered. A chat is evidence, not an authority, and
+   it must never quietly overwrite something you put there yourself.
+   ---------------------------------------------------------------------- */
+function fillable(c, w, profile){
+  if(!w) return [];
+  const p=profile||{};
+  const value=k=>(draft[k]!==undefined?draft[k]:c[k]);
+  const filled=k=>{
+    const v=value(k);
+    return Array.isArray(v)?v.length>0:!!String(v==null?'':v).trim();
+  };
+  const out=[];
+
+  /* A 1:1 export is named after the counterpart; a group is named after
+     the group, which is nobody. The stored block keeps the name in
+     `title`, the drop reports it in `participants` — take either. */
+  const counterpart = w.is_group ? null
+    : ((w.participants||[])[0] || w.title || '');
+  /* A display name that is just the address is a placeholder, and the
+     chat has a better one. Anything else was chosen and is left alone. */
+  const named = filled('display_name')
+    && String(value('display_name')).trim().toLowerCase()
+       !== String(value('email')||'').trim().toLowerCase();
+  if(counterpart && !named)
+    out.push({key:'display_name', label:'Name', value:counterpart,
+              from:'the export'});
+
+  if(p.company && !filled('company'))
+    out.push({key:'company', label:'Company', value:p.company,
+              from:'the chat profile'});
+  if(p.role && !filled('job_title'))
+    out.push({key:'job_title', label:'Job title', value:p.role,
+              from:'the chat profile'});
+  return out;
+}
+
+/* Offer them, then stage the ones offered. Never silent: the whole point
+   of filling a field from a conversation is that you can see what it
+   decided and where it got it. */
+function offerFill(id, w, opts){
+  opts=opts||{};
+  const c=merged(byId[id]||{});
+  const items=fillable(c, w, c.profile);
+  if(!items.length){
+    if(opts.quiet) return false;
+    askModal('Nothing to fill in',
+      c.profile
+        ? `Everything this chat can say about the stored fields is already
+           filled in — it never overwrites what is there.`
+        : `The name is already set, and company and role come from the chat
+           profile. Press <b>Summarise chat</b> and they can be filled in
+           too.`,
+      [{label:'OK', safe:true}]);
+    return false;
+  }
+  askModal('Fill in from this chat',
+    items.map(i=>`<b>${esc(i.label)}</b> → ${esc(String(i.value))}
+      <div class="hint" style="margin-bottom:8px">from ${esc(i.from)}</div>`)
+      .join('')
+    + `<div class="hint">Only empty fields are offered, and these are
+       proposals like any other edit here — <code class="path">apply_edits.py
+       </code> still shows them in a diff before they are real.</div>`,
+    [{label:`Fill ${items.length===1?'it':'them'} in`, cls:'primary',
+      fn:()=>{
+        const before=current;
+        current=id;
+        items.forEach(i=>edit(i.key, i.value));
+        saveContact();
+        current=before;
+        if(opts.then) opts.then();
+      }},
+     {label:'Not now', safe:true, fn:opts.then}]);
+  return true;
+}
+
+/* From the chat block, for a contact whose export is already attached. */
+function fillFromChat(){
+  const c=merged(byId[current]||{});
+  offerFill(current, c.whatsapp);
 }
 
 function askSummarise(){
@@ -3867,8 +3969,17 @@ function chatAttached(d, id){
           assigned, but the import did not settle it on this contact —
           check where it went.</div>`),
     settled
-      ? [{label:'Reload', cls:'primary', fn:()=>location.reload()},
-         {label:'Later', safe:true}]
+      ? (fillable(merged(byId[id]||{}), w,
+                  merged(byId[id]||{}).profile).length
+          /* The export just told us who this is. Offering it now, while
+             the reader is looking at the answer, beats making them find
+             the same button again after the reload. */
+          ? [{label:'Fill in details', cls:'primary',
+              fn:()=>offerFill(id, w, {then:()=>location.reload()})},
+             {label:'Reload', fn:()=>location.reload()},
+             {label:'Later', safe:true}]
+          : [{label:'Reload', cls:'primary', fn:()=>location.reload()},
+             {label:'Later', safe:true}])
       : [{label:'Check the matches', cls:'primary', fn:showReview},
          {label:'Later', safe:true}]);
 }
