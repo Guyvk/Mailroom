@@ -39,7 +39,11 @@ between them they clear UNREAD, set \\Seen, and send. Nothing else.
 import imaplib
 import json
 import os
+import tempfile
+import threading
+import time
 
+from google.auth.exceptions import RefreshError, TransportError
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
@@ -83,15 +87,84 @@ def has_write_token(key):
     failure arrives later as a 403 at the moment someone presses send on a
     real reply. Better to notice here and ask for consent again.
     """
+    return token_state(key) == "ok"
+
+
+def token_state(key):
+    """Why the write token cannot be used, in one word.
+
+    "ok", "missing", "unreadable" or "under-scoped". Three different
+    problems used to come back as one False and therefore one message —
+    "no write token, or it predates sending" — which sent someone off to
+    re-authorise a token that was present and correctly scoped. An
+    unreadable file in particular is usually a token being rewritten at
+    that exact moment, not a token that needs consent again.
+    """
     path = write_token_path(key)
     if not os.path.exists(path):
-        return False
+        return "missing"
     try:
         with open(path, encoding="utf-8") as handle:
             granted = set((json.load(handle).get("scopes") or []))
     except (OSError, ValueError):
-        return False
-    return set(WRITE_SCOPES).issubset(granted)
+        return "unreadable"
+    if not set(WRITE_SCOPES).issubset(granted):
+        return "under-scoped"
+    return "ok"
+
+
+# One refresh at a time. serve.py answers on a thread per request, so a
+# burst of "mark read" from the page used to have several threads refresh
+# the same token and rewrite the same file at once — one of them reading it
+# mid-write and reporting a perfectly good token as missing.
+_REFRESH_LOCK = threading.Lock()
+
+# Transient transport failures. A dropped connection to Google says nothing
+# about whether the grant is still good, so it is worth one retry before
+# telling anyone anything.
+_TRANSIENT = (ConnectionError, TimeoutError, TransportError)
+
+
+def refresh(creds, attempts=2):
+    """Refresh, retrying once on a transport failure.
+
+    RefreshError is not retried: Google answered, and the answer was no.
+    """
+    with _REFRESH_LOCK:
+        for attempt in range(attempts):
+            try:
+                creds.refresh(Request())
+                return
+            except RefreshError:
+                raise
+            except _TRANSIENT:
+                if attempt == attempts - 1:
+                    raise
+                time.sleep(0.5)
+
+
+def write_token(path, creds):
+    """Replace the token file atomically.
+
+    open(path, "w") truncates before it writes, so a reader arriving in
+    that window sees an empty or half-written file and concludes there is
+    no token. Writing beside it and renaming means every reader sees one
+    complete version or the other, never a partial one.
+    """
+    handle = tempfile.NamedTemporaryFile(
+        "w", delete=False, dir=os.path.dirname(path) or ".",
+        prefix=".token-", suffix=".part")
+    try:
+        with handle:
+            handle.write(creds.to_json())
+        os.chmod(handle.name, 0o600)
+        os.replace(handle.name, path)
+    except BaseException:
+        try:
+            os.unlink(handle.name)
+        except OSError:
+            pass
+        raise
 
 
 def _service(account, interactive=False):
@@ -102,10 +175,21 @@ def _service(account, interactive=False):
     # `invalid_scope`, and that error is not a MarkError, so it escapes
     # every caller and kills the request. The fix is to never make the
     # doomed call: an under-scoped token needs consent, not a refresh.
-    if not has_write_token(account["key"]) and not interactive:
+    state = token_state(account["key"])
+    if state != "ok" and not interactive:
+        if state == "unreadable":
+            # Almost always this file being rewritten as we read it. Saying
+            # "grant it again" here is wrong and wastes a consent round.
+            raise MarkError(
+                f"{account['key']}: the write token could not be read. If "
+                f"another mark-read was running it has just been rewritten "
+                f"— try again. If it keeps happening, re-grant with\n"
+                f"  ./venv/bin/python authorise_write.py --only "
+                f"{account['key']}")
+        why = ("no write token" if state == "missing"
+               else "the write token predates sending")
         raise MarkError(
-            f"{account['key']}: no write token, or it predates sending. "
-            f"Grant it with\n"
+            f"{account['key']}: {why}. Grant it with\n"
             f"  ./venv/bin/python authorise_write.py --only {account['key']}")
 
     creds = None
@@ -114,13 +198,23 @@ def _service(account, interactive=False):
     if not creds or not creds.valid:
         if creds and creds.expired and creds.refresh_token:
             try:
-                creds.refresh(Request())
-            except Exception as exc:            # RefreshError and friends
+                refresh(creds)
+            except RefreshError as exc:
+                # Google looked at the grant and rejected it. This is the
+                # only case that actually needs consent again.
                 raise MarkError(
                     f"{account['key']}: the saved permission is no longer "
                     f"valid ({exc}). Grant it again with\n"
                     f"  ./venv/bin/python authorise_write.py --only "
                     f"{account['key']}")
+            except Exception as exc:
+                # Everything else is the network, not the permission. It
+                # used to be reported as a revoked grant, which sent
+                # someone off to re-authorise over a dropped connection.
+                raise MarkError(
+                    f"{account['key']}: could not reach Google to refresh "
+                    f"the token ({type(exc).__name__}: {exc}). The "
+                    f"permission is probably fine — try again.")
         elif interactive:
             if not os.path.exists(CREDENTIALS_FILE):
                 raise MarkError(f"credentials.json not found at "
@@ -137,9 +231,7 @@ def _service(account, interactive=False):
                 f"{account['key']}: no write token. Grant it once with\n"
                 f"  ./venv/bin/python authorise_write.py --only "
                 f"{account['key']}")
-        with open(path, "w") as handle:
-            handle.write(creds.to_json())
-        os.chmod(path, 0o600)
+        write_token(path, creds)
     return build("gmail", "v1", credentials=creds, cache_discovery=False)
 
 

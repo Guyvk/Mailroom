@@ -3382,15 +3382,16 @@ function drawContact(){
 
   let html='';
 
-  /* The profile sits above the fields, because it answers the question the
-     reader actually opened the panel with: who is this. Everything in it
-     came from a model reading the chat, so it is labelled as such and
-     never mixed in with the stored fields. */
-  if(!isNew) html+=profileBlock(c);
-  if(!isNew && c.whatsapp) html+=chatBlock(c);
-
+  /* The stored fields first — address, phone, links, how they are filed.
+     That is what the panel is for and what you came to read or change.
+     The profile and the chat go under them: both are derived, one of them
+     by a model, and neither should push the contact's own details down
+     the panel. (They sat above the fields until 2026-08-21.) */
   html += (panelMode==='edit'||isNew) ? editFields(c,isNew,listField)
                                       : viewFields(c);
+
+  if(!isNew) html+=profileBlock(c);
+  if(!isNew && c.whatsapp) html+=chatBlock(c);
 
 
   if((c.candidates||[]).length && (panelMode==='edit'||isNew)){
@@ -3941,6 +3942,11 @@ function sendChat(file, id){
    the participants back. */
 function chatAttached(d, id){
   const w=d.dropped||{};
+  /* Whichever way this modal is dismissed, a reload from here should come
+     back to this contact with the panel open and ready to edit — the
+     export just told us something about them, and filling the rest in is
+     what you are about to do. */
+  resumeAfterReload(id, 'edit');
   const landed=(REVIEW||[]).find(c=>c.file===w.file);
   const settled=landed && landed.settled
                 && (landed.contact_ids||[])[0]===id;
@@ -3999,6 +4005,36 @@ function readAsBase64(file){
     };
     reader.readAsDataURL(file);
   });
+}
+
+/* ---- coming back to where you were ------------------------------------
+
+   Attaching a chat rebuilds the page, so the only way to see it is a
+   reload — and a reload puts you on the Digest, three clicks from the
+   person you were working on. This carries the panel across it.
+
+   A marker in localStorage rather than the URL: the page is opened as a
+   file:// and a query string on it is both ugly and sticky, and this is
+   meant to survive exactly one reload. It is cleared as soon as it is
+   read, and ignored if it is stale, so a reload days later does not
+   reopen a panel out of nowhere.
+   ---------------------------------------------------------------------- */
+const RESUME_KEY='mailroom.resume.v1';
+const RESUME_MAX_AGE=5*60*1000;
+
+function resumeAfterReload(id, mode){
+  saveJson(RESUME_KEY,{id:id, mode:mode||'view', at:Date.now()});
+}
+
+function resumePanel(){
+  const want=loadJson(RESUME_KEY,null);
+  try{ localStorage.removeItem(RESUME_KEY); }catch(e){}
+  if(!want||!want.id) return;
+  if(!want.at || Date.now()-want.at > RESUME_MAX_AGE) return;
+  if(!byId[want.id]) return;      /* merged away, or a different build */
+  if(view!=='crm') show('crm');
+  openContact(want.id);
+  if(want.mode==='edit') enterEdit();
 }
 
 /* ---- export ---- */
@@ -4451,7 +4487,10 @@ document.body.style.setProperty('--row-pad',
 render();
 /* Last, and after the first paint: the page is usable from the build
    immediately, and stored work folds in when the store answers. */
-hydrate();
+/* resumePanel runs after hydrate either way: a contact should reopen even
+   when the endpoint is down, and opening it before the stored edits land
+   would show values that change under the reader a moment later. */
+Promise.resolve(hydrate()).catch(()=>{}).then(resumePanel);
 </script>
 </body>
 </html>
