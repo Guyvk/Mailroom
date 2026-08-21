@@ -139,6 +139,34 @@ TablePlus, `sqlite3`, or pandas:
 sqlite3 data/mailroom.db "SELECT display_name, company FROM v_contacts LIMIT 5"
 ```
 
+## Chat exports
+
+WhatsApp exports live in the Dropbox folder `import_whatsapp.py` scans.
+`whatsapp.json` indexes them — counts, dates, cadence, and the path back to
+the .zip — and `merge_whatsapp.py` attaches those facts to a contact. The
+messages themselves are never copied out: the .zip stays the only durable
+copy, so there is one place to delete.
+
+Two ways in. From **Settings**, "Import chats from the folder" indexes
+everything in it and shows where each one went. Or open a contact in the
+**CRM** and drop the .zip straight onto the panel:
+
+- The export is filed in the same folder and goes through the same import,
+  merge and build. The drop replaces copying it there by hand and then
+  finding it again in a review list, not the pipeline underneath.
+- Dropping on a contact is the assignment, and it outranks the matcher —
+  you looked at the chat, it is only guessing from a filename.
+- Nothing is written unless the archive really is a chat export with
+  messages in it, and an export already filed is recognised rather than
+  copied twice.
+- A contact holds one chat block. Dropping a second one asks first: both
+  stay on disk, the longer conversation wins, and the other is listed for
+  you to point at someone else.
+
+What it read — messages, span, who the chat is with, whether the dates were
+unambiguous — is shown when it lands, so a drop on the wrong contact is
+visible at once rather than at the next merge.
+
 ## Backups
 
 Two encrypted files in Dropbox: the CRM, which is small and changes as you

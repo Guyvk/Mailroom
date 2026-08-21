@@ -34,6 +34,7 @@ from collections import Counter, defaultdict
 
 from mailroom import classify as classify_mod
 from mailroom import crm_lookup
+from mailroom import whatsapp
 from mailroom.classify import BUCKETS, classify, thread_of
 from mailroom.redact import redact_record, summarise
 
@@ -327,7 +328,9 @@ def render_page(rows, stats, contacts):
                          ensure_ascii=False)
     # </script> inside message text would close the tag early.
     payload = payload.replace("</", "<\\/")
-    return TEMPLATE.replace("__DATA__", payload)
+    return (TEMPLATE.replace("__DATA__", payload)
+            .replace("__MAX_DROP_MB__",
+                     str(whatsapp.MAX_EXPORT_BYTES // (1024 * 1024))))
 
 
 def report(rows, stats):
@@ -989,6 +992,19 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
   font-family:var(--font-mono);font-size:12px}
 
 /* ---- chat profile ---- */
+/* ---- dropping a chat export on a contact ----
+   The panel is the drop target, not this box: aiming for a small rectangle
+   with a file under the cursor is fussy, and the contact is already the
+   thing being pointed at. The box is what makes the target findable, and
+   what gives the keyboard and the file dialog a way in. */
+.chatdrop{border:1px dashed var(--border-strong);border-radius:10px;
+  padding:16px;margin-top:22px;text-align:center;color:var(--muted);
+  font-size:13px;transition:border-color .12s,background .12s}
+.chatdrop b{display:block;color:var(--ink);font-size:14px;margin-bottom:4px}
+.chatdrop .btn{display:block;margin:12px auto 0}
+.drawer.dropping{outline:2px dashed var(--mint);outline-offset:-8px}
+.drawer.dropping .chatdrop{border-color:var(--mint);
+  background:var(--mint-fill)}
 .prof{background:var(--surface-lowest);border:1px solid var(--border);
   border-left:2px solid var(--indigo);border-radius:var(--r);
   padding:12px 14px;margin:0 0 16px;font-size:14px}
@@ -1173,6 +1189,10 @@ ul.pbul li{margin-bottom:5px}
 </aside>
 <script>
 const DATA = __DATA__;
+
+/* Written in by build_app.py from mailroom.whatsapp.MAX_EXPORT_BYTES, which
+   is the same number /crm/drop-chat refuses on. */
+const MAX_DROP_MB = __MAX_DROP_MB__;
 
 /* One list, two places: the drawer's dropdown and the toolbar filter. They
    were separate long enough to drift once. */
@@ -3019,6 +3039,23 @@ function chatBlock(c){
   </div>`;
 }
 
+/* The way in for an export that is not in the folder yet. Only shown when
+   the contact has no chat: a contact holds one chat block, so a second one
+   is a decision (which conversation is the relationship?) and not a drop.
+   Dropping on a contact that already has one still works — it asks first. */
+function chatDropBlock(c){
+  if(c.whatsapp) return '';
+  return `<div class="chatdrop" id="chatDrop">
+    <b>No WhatsApp export</b>
+    Drop a chat export (.zip) anywhere on this panel to attach it to
+    ${esc(contactLabel(c))}.
+    <input type="file" id="chatFile" accept=".zip,application/zip"
+           style="display:none" onchange="pickedChat(this)">
+    <button class="btn" onclick="document.getElementById('chatFile').click()"
+      >Choose a file…</button>
+  </div>`;
+}
+
 function profileBlock(c){
   const p=(draft.profile!==undefined?draft.profile:c.profile);
   const hasChat=!!c.whatsapp;
@@ -3253,6 +3290,7 @@ function drawContact(){
   html += (panelMode==='edit'||isNew) ? editFields(c,isNew,listField)
                                       : viewFields(c);
 
+
   if((c.candidates||[]).length && (panelMode==='edit'||isNew)){
     html+=`<div class="ro"><b>${c.candidates.length} candidate
       ${c.candidates.length===1?'address':'addresses'}</b>
@@ -3317,6 +3355,7 @@ function drawContact(){
 
   /* A hand-added contact has no import to describe. */
   if(isNew || c._added){
+    if(!isNew && panelMode==='view') html+=chatDropBlock(c);
     document.getElementById('dBody').innerHTML=html;
     updateDrawerState();
     return;
@@ -3342,6 +3381,12 @@ function drawContact(){
         ? `<a href="#" onclick="guardedOpen('${esc(o)}');return false;">${
             esc(contactLabel(merged(byId[o])))}</a>` : esc(o)).join(', ')}</div>`;
   html+='</div>';
+
+  /* Last, and only in view mode. It is an action about something the
+     contact does not have, so it goes below everything the contact does
+     have; and in edit mode the panel is a form with unsaved work in it,
+     which a rebuild and reload would take with it. */
+  if(panelMode==='view') html+=chatDropBlock(c);
 
   document.getElementById('dBody').innerHTML=html;
   updateDrawerState();
@@ -3637,6 +3682,214 @@ document.addEventListener('keydown',e=>{
   enterEdit();
 });
 
+/* ---- dropping a chat export on the open contact ------------------------
+
+   The folder import answers "index everything and tell me where it went".
+   This answers the other question, which is the one asked far more often:
+   here is this person, here is their chat, attach it. The export still
+   ends up in the same folder and goes through the same import, merge and
+   build — the drop replaces copying it there by hand and then finding it
+   again in a review list, not the pipeline underneath.
+   ---------------------------------------------------------------------- */
+
+/* A file dropped anywhere else would navigate this tab to it, and the CRM
+   holds unsaved edits that a navigation throws away. So the window eats
+   every drop it is not meant to have. */
+window.addEventListener('dragover', e=>{
+  if(hasFiles(e)) e.preventDefault();
+});
+window.addEventListener('drop', e=>{
+  if(hasFiles(e)) e.preventDefault();
+});
+
+function hasFiles(e){
+  const t=e.dataTransfer && e.dataTransfer.types;
+  return !!t && Array.prototype.indexOf.call(t,'Files')!==-1;
+}
+
+/* dragenter/dragleave fire for every child element the cursor crosses, so
+   the highlight flickers unless entries are counted rather than toggled. */
+let dragDepth=0;
+
+function drawerDragging(on){
+  document.getElementById('drawer').classList.toggle('dropping', on);
+  if(!on) dragDepth=0;
+}
+
+(function wireDrawerDrop(){
+  const drawer=document.getElementById('drawer');
+  drawer.addEventListener('dragenter', e=>{
+    if(!hasFiles(e)||!dropTarget()) return;
+    e.preventDefault(); dragDepth++; drawerDragging(true);
+  });
+  drawer.addEventListener('dragover', e=>{
+    if(!hasFiles(e)||!dropTarget()) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect='copy';
+  });
+  drawer.addEventListener('dragleave', e=>{
+    if(!hasFiles(e)) return;
+    if(--dragDepth<=0) drawerDragging(false);
+  });
+  drawer.addEventListener('drop', e=>{
+    if(!hasFiles(e)) return;
+    e.preventDefault(); e.stopPropagation();
+    drawerDragging(false);
+    const target=dropTarget();
+    if(!target) return;
+    takeChat((e.dataTransfer.files||[])[0], target);
+  });
+})();
+
+/* Which contact a drop would land on, or null if a drop makes no sense
+   right now. Edit mode is deliberately excluded: the panel is a form with
+   unsaved work in it, and attaching a chat rebuilds the page and reloads. */
+function dropTarget(){
+  if(!current || current===NEW_ID || panelMode!=='view') return null;
+  return current;
+}
+
+function pickedChat(input){
+  const file=(input.files||[])[0];
+  input.value='';                 /* so the same file can be picked twice */
+  const target=dropTarget();
+  if(file && target) takeChat(file, target);
+}
+
+/* One export, checked here for the things the page can see before a byte
+   is sent. The endpoint checks it properly — this only saves a pointless
+   round trip and gives a faster, more specific answer. */
+function takeChat(file, id){
+  if(!file) return;
+  if(!/\.zip$/i.test(file.name)){
+    askModal('Not a chat export',
+      `<b>${esc(file.name)}</b> is not a .zip. A WhatsApp export is the
+       .zip that "Export chat" produces — attach it whole, without
+       unpacking it.`,
+      [{label:'OK', safe:true}]);
+    return;
+  }
+  if(file.size>MAX_DROP_MB*1024*1024){
+    askModal('That export is too big',
+      `<b>${esc(file.name)}</b> is ${Math.round(file.size/1048576)} MB and the
+       limit is ${MAX_DROP_MB} MB. Exporting the chat
+       <b>without media</b> gives a file a fraction of the size, and the
+       CRM reads nothing but the transcript anyway.`,
+      [{label:'OK', safe:true}]);
+    return;
+  }
+
+  const contact=byId[id];
+  const existing=contact && merged(contact).whatsapp;
+  if(existing){
+    /* A contact holds one chat block. merge_whatsapp.py keeps the longer
+       conversation and sends the other back for reassignment, so this is
+       not destructive — but it is not what someone expects either, and
+       finding out afterwards is the failure the review path exists for. */
+    askModal('This contact already has a chat',
+      `<b>${esc(contactLabel(merged(contact)))}</b> is already attached to
+       <code class="path">${esc(existing.file)}</code>
+       (${existing.messages} messages).
+       <div class="hint">A contact holds one chat block. Both exports stay
+       on disk and the longer conversation wins; the other is listed for
+       you to point at someone else.</div>`,
+      [{label:'Attach it anyway', cls:'primary',
+        fn:()=>sendChat(file, id)},
+       {label:'Cancel', safe:true}]);
+    return;
+  }
+  sendChat(file, id);
+}
+
+function sendChat(file, id){
+  const box=document.getElementById('chatDrop');
+  if(box) box.innerHTML=`<b>Attaching ${esc(file.name)}…</b>
+    Filing the export, re-running the import and rebuilding the page.`;
+
+  readAsBase64(file)
+    .then(b64=>{
+      const record=ADDED.find(c=>c.id===id);
+      return fetch(DROP_URL,{
+        method:'POST', cache:'no-store',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({contact:id, filename:file.name, zip_base64:b64,
+                             record:record?stripLocal(record):undefined}),
+      }).then(r=>r.json().then(d=>{
+        if(!r.ok || !d.ok) throw new Error(d.error||'the endpoint refused it');
+        return d;
+      }));
+    })
+    .then(d=>{
+      REVIEW=d.review||[];
+      if(finishCreated(d.created)) return;
+      chatAttached(d, id);
+    })
+    .catch(exc=>{
+      if(box) drawContact();
+      askModal('Could not attach it',
+        esc(String(exc.message||exc)) + '<div class="hint">Nothing was '
+        + 'changed. If nothing answered at all, check that '
+        + '<code class="path">serve.py</code> is running.</div>',
+        [{label:'OK', safe:true}]);
+    });
+}
+
+/* Say what was actually read, not that it worked. A drop on the wrong
+   contact looks exactly like a drop on the right one until someone reads
+   the participants back. */
+function chatAttached(d, id){
+  const w=d.dropped||{};
+  const landed=(REVIEW||[]).find(c=>c.file===w.file);
+  const settled=landed && landed.settled
+                && (landed.contact_ids||[])[0]===id;
+  const who=(w.participants||[]).join(', ');
+
+  /* Plain lines rather than a <dl>: the panel's definition-list styling is
+     scoped to the drawer, and the same markup in a modal comes out as an
+     unstyled stack. */
+  askModal(settled?'Chat attached':'Filed, but not attached',
+    `<b>${esc(w.file||'the export')}</b><br>
+     ${w.messages==null?'?':w.messages} messages ·
+     ${esc(w.first||'?')} → ${esc(w.last||'?')}<br>
+     ${w.is_group?'between':'with'} <b>${esc(who||'—')}</b><br>
+     attached to <b>${esc(contactLabel(merged(byId[id]||{})))}</b>`
+    + (w.dates_unambiguous===false
+       ? `<div class="hint" style="margin-top:8px">Dates were read as
+          day/month. Nothing in this export proved the order, so if it came
+          from a US-locale phone every date above is wrong.</div>` : '')
+    + (w.is_group
+       ? `<div class="hint" style="margin-top:8px">This is a group chat —
+          its cadence describes the group, not this person.</div>` : '')
+    + (settled
+       ? `<div class="hint" style="margin-top:8px">The page was rebuilt.
+          <b>Reload</b> to see it on the contact.</div>`
+       : `<div class="hint" style="margin-top:8px">The export is filed and
+          assigned, but the import did not settle it on this contact —
+          check where it went.</div>`),
+    settled
+      ? [{label:'Reload', cls:'primary', fn:()=>location.reload()},
+         {label:'Later', safe:true}]
+      : [{label:'Check the matches', cls:'primary', fn:showReview},
+         {label:'Later', safe:true}]);
+}
+
+/* FileReader rather than fetch+arrayBuffer+btoa: btoa over a big binary
+   string is where this falls over, and readAsDataURL hands back base64
+   the browser encoded natively. */
+function readAsBase64(file){
+  return new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onerror=()=>reject(new Error('could not read that file'));
+    reader.onload=()=>{
+      const url=String(reader.result||'');
+      const comma=url.indexOf(',');
+      if(comma<0){ reject(new Error('could not read that file')); return; }
+      resolve(url.slice(comma+1));
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 /* ---- export ---- */
 function exportEdits(){
   const n=Object.keys(EDITS).length + DELETED.size
@@ -3673,6 +3926,7 @@ function clearEdits(){
 }
 const IMPORT_URL='http://127.0.0.1:8765/crm/import-chats';
 const LINK_URL='http://127.0.0.1:8765/crm/link-chat';
+const DROP_URL='http://127.0.0.1:8765/crm/drop-chat';
 
 /* Re-runs the import, merge and page build on the machine. The page shows
    what each step said rather than a bare tick: the merge routinely

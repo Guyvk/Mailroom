@@ -28,6 +28,12 @@ import zipfile
 from collections import Counter, defaultdict
 from datetime import datetime
 
+# The most an export may be for the CRM to take it. A text-only export is
+# a few hundred KB; one with media is larger but not this large. Lives here
+# because both the endpoint that enforces it and the page that warns about
+# it need the same number, and two copies of a limit drift.
+MAX_EXPORT_BYTES = 64 * 1024 * 1024
+
 # [30/01/2024, 12:54:13] Speaker: text
 LINE_RE = re.compile(
     r"^\[(?P<d>\d{1,2})/(?P<m>\d{1,2})/(?P<y>\d{2,4}),\s+"

@@ -73,6 +73,27 @@
     never attach. Creating it goes through apply_edits.py like every other
     write, so the backup and the field validation still happen.
 
+    POST /crm/drop-chat      {"contact": ..., "filename": ...,
+                              "zip_base64": ..., "record": {...}}
+
+    200  {"ok": true, "steps": [...], "dropped": {...}, "created": [...]}
+    400  bad JSON, contact missing, or the body is not valid base64
+    413  the .zip is over the size limit
+    422  a readable file that is not a WhatsApp chat export
+    500  a step of the re-import failed
+
+    A chat export dragged onto a contact in the CRM panel. The .zip is
+    filed in the exports folder, the assignment is written to
+    whatsapp_links.json, and the same import/merge/build chain runs — the
+    file simply arrives over the wire rather than being copied into the
+    folder by hand.
+
+    Refused before anything is written unless the archive actually parses
+    as a chat export with messages in it, since the destination is a
+    synced folder. `dropped` reports what was read — participants, message
+    count, span, and whether the dates were unambiguous — so a drop on the
+    wrong contact is visible at once.
+
     GET /crm/summarise?contact=<id>
 
     200  {"ok": true, "profile": {...}}        model output, verbatim
@@ -98,6 +119,14 @@ Scope, deliberately narrow:
   only by running import_whatsapp.py, merge_whatsapp.py and build_app.py —
   each with its own safeguards, including a backup of contacts.json before
   the merge.
+- /crm/drop-chat is the one route that writes a file outside this repo: a
+  .zip into the WhatsApp exports folder, which is inside Dropbox and
+  therefore syncs. It creates files there and never modifies or deletes
+  one — a name already taken gets a " 2" suffix rather than an overwrite,
+  and identical bytes are recognised as the same export and dropped. The
+  name is rebuilt from scratch rather than trusted, so a path in it cannot
+  escape that folder, and nothing is written at all until the archive has
+  parsed as a chat export. Nothing is ever extracted from the zip to disk.
 - The two mailbox writes are unchanged and unaffected: /mail/mark-read and
   /mail/send, each confined to its own module. Nothing added here touches a
   mailbox, and /crm/save cannot reach one.
@@ -116,6 +145,8 @@ never allowed.
 """
 
 import argparse
+import base64
+import binascii
 import json
 import os
 import re
@@ -125,13 +156,16 @@ import sys
 import tempfile
 import threading
 import uuid
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from datetime import datetime, timezone
 
+import import_whatsapp
 import summarise_chat
-from mailroom import config, crm_lookup, mark_read, redact, send_mail, store
+from mailroom import (config, crm_lookup, mark_read, redact, send_mail,
+                      store, whatsapp)
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -139,6 +173,7 @@ ROUTE = "/crm/lookup"
 SUMMARISE_ROUTE = "/crm/summarise"
 IMPORT_ROUTE = "/crm/import-chats"
 LINK_ROUTE = "/crm/link-chat"
+DROP_ROUTE = "/crm/drop-chat"
 SAVE_ROUTE = "/crm/save"
 PENDING_ROUTE = "/crm/pending"
 MARK_ROUTE = "/mail/mark-read"
@@ -153,6 +188,16 @@ MESSAGES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 LINKS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                           "whatsapp_links.json")
 ROOT = os.path.dirname(os.path.abspath(__file__))
+
+# Where a dropped export is filed. The same folder import_whatsapp.py
+# scans, because the export must stay the only durable copy of the
+# messages — a second copy somewhere else is a second place to delete.
+EXPORT_DIR = import_whatsapp.DEFAULT_DIR
+
+# The cap is on the decoded zip, so a mistaken drop of the wrong file is
+# refused rather than filling the disk. Defined in mailroom.whatsapp so the
+# page can warn with the same number this refuses on.
+MAX_DROP_BYTES = whatsapp.MAX_EXPORT_BYTES
 
 # file:// documents send Origin: null. Loopback origins are allowed too:
 # opening the page through a local static server is a normal thing to do,
@@ -432,6 +477,130 @@ def create_contact(record, contact_id):
     return None
 
 
+def write_link(wanted_file, contact_id, by):
+    """Assign one export filename to one contact in whatsapp_links.json.
+
+    import_whatsapp.py treats this file as outranking every heuristic it
+    has. Only the assignment is stored — attaching it to the contact is
+    still merge_whatsapp.py's job, with its backup, so there is one write
+    path into the contact store and not two.
+
+    An empty contact id is rejected by both callers before they get here,
+    so this is always an assignment and never a silent clear. Unlinking
+    is a separate, explicit thing if it is ever wanted.
+    """
+    links = {}
+    if os.path.exists(LINKS_FILE):
+        try:
+            with open(LINKS_FILE, encoding="utf-8") as handle:
+                links = json.load(handle) or {}
+        except (OSError, ValueError):
+            links = {}
+    links[wanted_file] = {
+        "contact": contact_id,
+        "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "by": by,
+    }
+    try:
+        with open(LINKS_FILE, "w", encoding="utf-8") as handle:
+            json.dump(links, handle, indent=2, ensure_ascii=False)
+        os.chmod(LINKS_FILE, 0o600)
+    except OSError as exc:
+        return f"cannot write the links file: {exc}"
+    return None
+
+
+def safe_export_name(filename):
+    """A name we are willing to create in the exports folder.
+
+    The browser hands us whatever the file was called, which is a
+    stranger's string: it can hold path separators, control characters,
+    leading dots, or nothing at all. Only the basename survives it.
+
+    It must also contain "chat", because whatsapp.chat_files() indexes on
+    that and a file it does not index is one that silently never arrives.
+    WhatsApp's own name is "WhatsApp Chat - Jane Bloggs.zip"; a file
+    renamed since gets the prefix put back rather than being refused.
+    """
+    base = os.path.basename((filename or "").replace("\\", "/"))
+    base = "".join(ch for ch in base if ch.isprintable())
+    base = base.strip().lstrip(".").strip()
+    if base.lower().endswith(".zip"):
+        base = base[:-4].strip()
+    base = base[:120].strip() or "dropped"
+    if "chat" not in base.lower():
+        base = f"WhatsApp Chat - {base}"
+    return f"{base}.zip"
+
+
+def store_export(data, filename):
+    """Validate a dropped export and file it. -> (name, facts, error).
+
+    Validated before anything lands in the exports folder, and with the
+    real parser rather than a look at the extension. That folder syncs to
+    Dropbox and this is the only route by which a browser can put a file
+    in it, so "it is a zip" is not the question — "it is a chat export"
+    is. A file that fails is never written.
+
+    The zip itself is what is kept. Nothing is extracted to disk: the
+    transcript is read out of the archive in memory, exactly as
+    import_whatsapp.py and summarise_chat.py read it later, so the
+    messages keep having one durable home.
+    """
+    if not os.path.isdir(EXPORT_DIR):
+        return None, None, f"the exports folder is not there: {EXPORT_DIR}"
+
+    # Into the destination folder, so the rename at the end is atomic and
+    # cannot leave a half-written zip where the importer will find it.
+    # ".part" is not ".zip", so chat_files() ignores it even mid-write.
+    handle = tempfile.NamedTemporaryFile(
+        delete=False, dir=EXPORT_DIR, prefix=".dropped-", suffix=".part")
+    temp = handle.name
+    try:
+        with handle:
+            handle.write(data)
+        os.chmod(temp, 0o600)
+
+        text = whatsapp.read_export(temp)
+        if text is None:
+            return None, None, ("that .zip has no chat transcript in it — a "
+                                "WhatsApp export contains a _chat.txt")
+        parsed = whatsapp.parse(text)
+        if not parsed["messages"]:
+            return None, None, ("that export has no readable messages — it "
+                                "may be an export of an empty chat")
+        facts = whatsapp.profile_facts(parsed, import_whatsapp.OWN_NAMES)
+
+        name = safe_export_name(filename)
+        final = os.path.join(EXPORT_DIR, name)
+        # Re-dropping the same file is not an error and must not make a
+        # second copy: identical bytes mean the export is already filed.
+        stem, ext = os.path.splitext(name)
+        count = 2
+        while os.path.exists(final):
+            with open(final, "rb") as existing:
+                if existing.read() == data:
+                    os.unlink(temp)
+                    return os.path.basename(final), facts, None
+            # " 2" is WhatsApp's own suffix for a re-export, and
+            # chat_title() already strips it, so the title is unchanged.
+            name = f"{stem} {count}{ext}"
+            final = os.path.join(EXPORT_DIR, name)
+            count += 1
+
+        os.replace(temp, final)
+        temp = None
+        return name, facts, None
+    except (OSError, zipfile.BadZipFile) as exc:
+        return None, None, f"cannot read that file: {exc}"
+    finally:
+        if temp and os.path.exists(temp):
+            try:
+                os.unlink(temp)
+            except OSError:
+                pass
+
+
 def review():
     """Per-chat state, for the page to show after an import.
 
@@ -508,7 +677,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         origin = self.headers.get("Origin")
         parsed = urlparse(self.path)
-        if parsed.path not in (LINK_ROUTE, MARK_ROUTE, SEND_ROUTE,
+        if parsed.path not in (LINK_ROUTE, DROP_ROUTE, MARK_ROUTE, SEND_ROUTE,
                                CANCEL_ROUTE, SAVE_ROUTE):
             self._send(404, {"error": "not found"}, origin)
             return
@@ -532,6 +701,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == SAVE_ROUTE:
             self._save_pending(body, origin)
+            return
+        if parsed.path == DROP_ROUTE:
+            self._drop_chat(body, origin)
             return
         self._link_chat(body, origin)
 
@@ -758,7 +930,7 @@ class Handler(BaseHTTPRequestHandler):
             "error": (result.stderr or "").strip()[-500:],
         }, origin)
 
-    def _import_chats(self, origin, created=()):
+    def _import_chats(self, origin, created=(), dropped=None):
         """Re-run the WhatsApp import, merge and page build.
 
         Unlike the other two routes this one changes files on disk — but
@@ -787,9 +959,14 @@ class Handler(BaseHTTPRequestHandler):
         # `created` tells the page which contacts it should stop holding
         # locally: they are in the store now, and a page that keeps its own
         # copy shows the person twice.
-        self._send(200 if ok else 500,
-                   {"ok": ok, "steps": steps, "review": review(),
-                    "created": list(created)}, origin)
+        payload = {"ok": ok, "steps": steps, "review": review(),
+                   "created": list(created)}
+        # What a drop actually read, so the page can say it back. Present
+        # only for /crm/drop-chat; the folder import has no single file to
+        # report on.
+        if dropped:
+            payload["dropped"] = dropped
+        self._send(200 if ok else 500, payload, origin)
 
     def _link_chat(self, body, origin):
         """Assign one chat export to one contact, by hand.
@@ -817,28 +994,9 @@ class Handler(BaseHTTPRequestHandler):
                        origin)
             return
 
-        links = {}
-        if os.path.exists(LINKS_FILE):
-            try:
-                with open(LINKS_FILE, encoding="utf-8") as handle:
-                    links = json.load(handle) or {}
-            except (OSError, ValueError):
-                links = {}
-        # An empty contact id would have been rejected above, so this is
-        # always an assignment, never a silent clear. Unlinking is a
-        # separate, explicit thing if it is ever wanted.
-        links[wanted_file] = {
-            "contact": contact_id,
-            "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "by": "hand",
-        }
-        try:
-            with open(LINKS_FILE, "w", encoding="utf-8") as handle:
-                json.dump(links, handle, indent=2, ensure_ascii=False)
-            os.chmod(LINKS_FILE, 0o600)
-        except OSError as exc:
-            self._send(500, {"error": f"cannot write the links file: {exc}"},
-                       origin)
+        error = write_link(wanted_file, contact_id, "hand")
+        if error:
+            self._send(500, {"error": error}, origin)
             return
 
         # A contact that is not in the store yet cannot be attached to. If
@@ -855,6 +1013,88 @@ class Handler(BaseHTTPRequestHandler):
             created.append(contact_id)
 
         self._import_chats(origin, created)
+
+    def _drop_chat(self, body, origin):
+        """Take a chat export dropped onto a contact, and attach it.
+
+        The same destination and the same chain as the folder import: the
+        .zip is filed in the exports folder, the assignment is written to
+        whatsapp_links.json, and import/merge/build run over the lot. The
+        only new thing here is that the file arrives over the wire instead
+        of being copied into the folder by hand — which is the whole point,
+        since copying it there and then finding it in a review list is the
+        step this removes.
+
+        Dropping on a contact *is* the assignment. The matcher never gets
+        a say: a person who dragged an export onto a named panel has told
+        us more than a filename ever could. What the endpoint owes them in
+        return is a plain account of what it read, so a drop on the wrong
+        contact is visible immediately rather than at the next merge.
+        """
+        contact_id = str(body.get("contact") or "").strip()
+        filename = str(body.get("filename") or "").strip()
+        encoded = body.get("zip_base64")
+        if not contact_id:
+            self._send(400, {"error": "contact is required"}, origin)
+            return
+        if not isinstance(encoded, str) or not encoded:
+            self._send(400, {"error": "zip_base64 is required"}, origin)
+            return
+
+        try:
+            data = base64.b64decode(encoded, validate=True)
+        except (binascii.Error, ValueError):
+            self._send(400, {"error": "zip_base64 is not valid base64"},
+                       origin)
+            return
+        if not data:
+            self._send(400, {"error": "that file is empty"}, origin)
+            return
+        if len(data) > MAX_DROP_BYTES:
+            self._send(413, {"error": (
+                f"that file is {len(data) // (1024 * 1024)} MB, over the "
+                f"{MAX_DROP_BYTES // (1024 * 1024)} MB limit")}, origin)
+            return
+
+        name, facts, error = store_export(data, filename)
+        if error:
+            # 422: the request was well formed and we understood it, the
+            # file is simply not a chat export. A 400 would read as "the
+            # page sent something malformed", which is not what happened.
+            self._send(422, {"error": error}, origin)
+            return
+
+        error = write_link(name, contact_id, "drop")
+        if error:
+            self._send(500, {"error": error}, origin)
+            return
+
+        # Same as /crm/link-chat: a contact typed into the CRM tab is only
+        # a proposal until apply_edits.py runs, and a chat cannot attach to
+        # a contact the store has never heard of.
+        created = []
+        record = body.get("record")
+        if isinstance(record, dict) and contact_id not in stored_ids():
+            error = create_contact(record, contact_id)
+            if error:
+                self._send(500, {"error": error}, origin)
+                return
+            created.append(contact_id)
+
+        self._import_chats(origin, created, dropped={
+            "file": name,
+            "contact": contact_id,
+            "messages": (facts or {}).get("messages_total"),
+            "first": (facts or {}).get("first"),
+            "last": (facts or {}).get("last"),
+            "is_group": (facts or {}).get("is_group"),
+            "participants": (facts or {}).get("participants") or [],
+            # Day-first vs month-first: WhatsApp writes the exporting
+            # phone's locale, and a file with no day past the 12th reads
+            # either way. Worth saying at the drop, because every date the
+            # CRM shows for this chat depends on the guess.
+            "dates_unambiguous": (facts or {}).get("dates_unambiguous"),
+        })
 
     def _summarise(self, query, origin):
         """Summarise one chat. Sends a redacted transcript to the API.
