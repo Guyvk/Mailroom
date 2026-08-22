@@ -1423,7 +1423,7 @@ ul.pbul li{margin-bottom:5px}
         <option value="profile">Has a profile</option>
         <option value="confirmed">Confirmed</option>
         <option value="edited">Edited locally</option>
-        <option value="added">Added by hand</option>
+        <option value="added">Added, not yet applied</option>
         <option value="merged">Merged</option>
         <option value="deleted">Deleted (restorable)</option>
         <option value="due">Follow-up due</option>
@@ -5015,7 +5015,7 @@ function renderSettings(){
          Export them and run <code class="path">apply_edits.py</code> to fold them
          back into the store.</p>
       <dl class="kv"><dt>Contacts edited</dt><dd>${edits}</dd>
-        <dt>Added by hand</dt><dd>${ADDED.length}</dd>
+        <dt>Added, not yet applied</dt><dd>${ADDED.length}</dd>
         <dt>Pending merges</dt><dd>${MERGES.length}</dd>
         <dt>Marked deleted</dt><dd>${DELETED.size}</dd></dl>
       <div style="margin-top:12px;display:flex;gap:9px">
