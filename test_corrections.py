@@ -24,7 +24,7 @@ scratch = tempfile.mkdtemp(prefix="mailroom-corrections-")
 os.environ["MAILROOM_DB"] = os.path.join(scratch, "store.db")
 os.environ["MAILROOM_CONTACTS"] = os.path.join(scratch, "contacts.json")
 
-from mailroom import classify, envfile, store                    # noqa: E402
+from mailroom import classify, config, envfile, roster, store    # noqa: E402
 
 failures = []
 
@@ -226,6 +226,131 @@ check("leading and trailing spaces survive",
       envfile.read(env_path)["MAILROOM_IMAP_BUSINESS_PASSWORD"], " pad ded ")
 
 
+# --- the roster editor ----------------------------------------------------
+#
+# accounts.yaml is read by the fetcher, the digest and the endpoint. One
+# that will not parse stops all three, and it is a tracked file whose
+# comments are its documentation — so the checks are about what survives a
+# write as much as about what a write refuses.
+
+roster_path = os.path.join(scratch, "accounts.yaml")
+ROSTER_SOURCE = """# Account roster. No credentials live here.
+defaults:
+  sent_limit: 2000
+
+accounts:
+  - key: personal
+    address: someone@gmail.com
+    route: gmail
+    label: Personal (Gmail)
+"""
+with open(roster_path, "w", encoding="utf-8") as handle:
+    handle.write(ROSTER_SOURCE)
+
+config.ROOT = scratch
+roster.ROOT = scratch
+
+stored = roster.add_account({"address": "info@example.com", "route": "imap",
+                             "label": "Business (IMAP)", "key": "business"},
+                            path=roster_path)
+check("the account is stored under its key", stored["key"], "business")
+text = open(roster_path, encoding="utf-8").read()
+ok("the file's comment survives", "# Account roster" in text, text)
+ok("the existing account survives", "someone@gmail.com" in text, text)
+ok("the new one is there", "info@example.com" in text, text)
+check("it parses back through the real loader",
+      sorted(a["key"] for a in config.load_roster()), ["business", "personal"])
+
+imap = next(a for a in config.load_roster() if a["key"] == "business")
+check("an IMAP entry carries a port", imap["port"], 993)
+ok("and a host placeholder", "host" in imap, repr(imap))
+
+# The key becomes token_<key>.json and MAILROOM_IMAP_<KEY>_*. Anything that
+# would turn into a path or a variable name nobody intended is refused.
+for bad in ("../evil", "has space", "9leading", "", "a" * 40, "with.dot",
+            "with/slash"):
+    try:
+        roster.add_account({"address": "x@example.com", "route": "imap",
+                            "key": bad, "label": "x"}, path=roster_path)
+        failures.append(f"add_account should refuse the key {bad!r}")
+    except roster.RosterError:
+        pass
+
+# Case is normalised rather than refused: the key is lowercase by
+# convention, MAILROOM_IMAP_<KEY>_* uppercases it anyway, and the stored
+# value is handed back so the page shows what was actually written.
+cased = roster.add_account({"address": "cased@example.com", "route": "imap",
+                            "key": "MixedCase", "label": "x"},
+                           path=roster_path)
+check("a key is normalised to lowercase", cased["key"], "mixedcase")
+
+try:
+    roster.add_account({"address": "again@example.com", "route": "imap",
+                        "key": "business", "label": "dup"}, path=roster_path)
+    failures.append("add_account should refuse a duplicate key")
+except roster.RosterError as exc:
+    ok("a duplicate key says so", "already" in str(exc), str(exc))
+
+try:
+    roster.add_account({"address": "not-an-address", "route": "imap",
+                        "key": "nope", "label": "x"}, path=roster_path)
+    failures.append("add_account should refuse a malformed address")
+except roster.RosterError:
+    pass
+
+try:
+    roster.add_account({"address": "x@example.com", "route": "pop3",
+                        "key": "nope", "label": "x"}, path=roster_path)
+    failures.append("add_account should refuse an unknown route")
+except roster.RosterError:
+    pass
+
+# The rule from CLAUDE.md: a credential in the roster makes load_roster
+# reject the whole file, so this must never be the way one gets in.
+try:
+    roster.add_account({"address": "x@example.com", "route": "imap",
+                        "key": "leaky", "label": "x",
+                        "password": "hunter2"}, path=roster_path)
+    failures.append("add_account should refuse a credential in the roster")
+except roster.RosterError as exc:
+    ok("it points at .env instead", ".env" in str(exc), str(exc))
+
+# A value that would end the entry early and turn the rest into something
+# else. Quoting handles most of it; these are refused outright.
+try:
+    roster.add_account({"address": "x@example.com", "route": "imap",
+                        "key": "sneaky",
+                        "label": 'x"\n  - key: injected'}, path=roster_path)
+    failures.append("add_account should refuse a quote in a label")
+except roster.RosterError:
+    pass
+
+check("nothing malformed was written",
+      sorted(a["key"] for a in config.load_roster()),
+      ["business", "mixedcase", "personal"])
+
+# A roster that no longer parses has to be put back, not left behind.
+before = open(roster_path, encoding="utf-8").read()
+real_load = config.load_roster
+config.load_roster = lambda: (_ for _ in ()).throw(
+    config.ConfigError("pretend the write produced something unreadable"))
+try:
+    roster.add_account({"address": "rollback@example.com", "route": "imap",
+                        "key": "rollback", "label": "x"}, path=roster_path)
+    failures.append("add_account should propagate a roster that will not load")
+except config.ConfigError:
+    pass
+finally:
+    config.load_roster = real_load
+check("a failed write is rolled back",
+      open(roster_path, encoding="utf-8").read(), before)
+
+check("a suggested key avoids one already taken",
+      roster.suggest_key("business@example.com", {"business"}), "business2")
+check("a suggested key is normalised",
+      roster.suggest_key("First.Last+tag@example.com"), "first_last_tag")
+
+
 # --- the routes -----------------------------------------------------------
 
 import serve                                                     # noqa: E402
@@ -247,6 +372,7 @@ with open(roster, "w", encoding="utf-8") as handle:
         "    label: Personal (Gmail)\n")
 serve.config.ROOT = scratch
 serve.config.ENV_FILE = env_path
+serve.roster.ROOT = scratch
 
 httpd = ThreadingHTTPServer(("127.0.0.1", 0), serve.Handler)
 port = httpd.server_address[1]
@@ -355,6 +481,37 @@ try:
     check("the password is still there",
           envfile.read(env_path)["MAILROOM_IMAP_BUSINESS_PASSWORD"],
           " pad ded ")
+
+    # --- adding a mailbox -------------------------------------------------
+
+    serve.roster.ROOT = scratch
+    status, data = request("POST", "/settings/accounts", {
+        "address": "new@example.com", "route": "imap", "label": "New (IMAP)",
+        "key": "newbox"})
+    check("a mailbox is added", status, 200)
+    check("it comes back with its key", data.get("account", {}).get("key"),
+          "newbox")
+    ok("and says what to do next", "Save" in data.get("next_step", ""),
+       repr(data))
+
+    status, data = request("POST", "/settings/accounts", {
+        "address": "new@example.com", "route": "imap", "key": "newbox"})
+    check("a duplicate is refused", status, 400)
+
+    status, data = request("POST", "/settings/accounts", {
+        "address": "x@example.com", "route": "imap", "key": "bad key"})
+    check("a bad key is refused", status, 400)
+
+    # The new mailbox's variables become writable without a restart,
+    # because the allowlist is rebuilt from the roster on every request.
+    status, data = request("GET", "/settings/credentials")
+    keys = {f["name"] for a in data["accounts"] for f in a["fields"]}
+    ok("its boxes appear at once",
+       "MAILROOM_IMAP_NEWBOX_PASSWORD" in keys, repr(sorted(keys))[:200])
+
+    status, data = request("POST", "/settings/credentials", {
+        "values": {"MAILROOM_IMAP_NEWBOX_HOST": "imap.example.com"}})
+    check("and they can be saved straight away", status, 200)
 
     status, data = request("POST", "/settings/test-credentials",
                            {"account": "nope"})

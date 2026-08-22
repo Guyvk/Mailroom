@@ -98,6 +98,20 @@
     variables. os.environ is updated too, so the test button below uses
     what was just typed rather than what the process started with.
 
+    POST /settings/accounts   {"address": ..., "route": "imap"|"gmail",
+                               "key": ..., "label": ...}
+
+    200  {"ok": true, "account": {...}, "next_step": "..."}
+    400  a key that is not usable, a duplicate, or a credential in the body
+    500  the roster could not be written
+
+    Appends an entry to accounts.yaml so a fifth mailbox is a form rather
+    than a file edit. Deliberately does not take a password: accounts.yaml
+    must never hold one, and the credential boxes this creates are filled
+    in separately through /settings/credentials. See mailroom/roster.py —
+    the file is edited rather than regenerated, so its comments survive,
+    and the result is re-parsed and rolled back if it will not load.
+
     POST /settings/test-credentials   {"account": "business"}
 
     200  {"ok": true|false, "detail": "..."}
@@ -183,6 +197,10 @@ Scope, deliberately narrow:
   not widen what any credential can do — a password typed here is the same
   password typed into the file by hand. Nothing else in the project reads
   .env differently because of it.
+- /settings/accounts writes accounts.yaml, and only ever an account entry:
+  no field it accepts is a credential, and mailroom/roster.py refuses the
+  write if one appears. The two files stay apart, which is what keeps
+  config.load_roster()'s rejection rule meaningful.
 - /mail/reclassify writes one row to `bucket_corrections`, which nothing
   treats as a fact about a contact and nothing sends anywhere.
 - The two mailbox writes are unchanged and unaffected: /mail/mark-read and
@@ -223,7 +241,7 @@ from datetime import datetime, timezone
 import import_whatsapp
 import summarise_chat
 from mailroom import (classify, config, crm_lookup, envfile, imap_route,
-                      mark_read, redact, send_mail, store, whatsapp)
+                      mark_read, redact, roster, send_mail, store, whatsapp)
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -238,6 +256,7 @@ MARK_ROUTE = "/mail/mark-read"
 RECLASSIFY_ROUTE = "/mail/reclassify"
 CORRECTIONS_ROUTE = "/mail/corrections"
 CREDENTIALS_ROUTE = "/settings/credentials"
+ACCOUNTS_ROUTE = "/settings/accounts"
 TEST_CREDENTIALS_ROUTE = "/settings/test-credentials"
 SEND_ROUTE = "/mail/send"
 CANCEL_ROUTE = "/mail/cancel-send"
@@ -839,7 +858,8 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         if parsed.path not in (LINK_ROUTE, DROP_ROUTE, MARK_ROUTE, SEND_ROUTE,
                                CANCEL_ROUTE, SAVE_ROUTE, RECLASSIFY_ROUTE,
-                               CREDENTIALS_ROUTE, TEST_CREDENTIALS_ROUTE):
+                               CREDENTIALS_ROUTE, TEST_CREDENTIALS_ROUTE,
+                               ACCOUNTS_ROUTE):
             self._send(404, {"error": "not found"}, origin)
             return
         try:
@@ -871,6 +891,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == TEST_CREDENTIALS_ROUTE:
             self._test_credentials(body, origin)
+            return
+        if parsed.path == ACCOUNTS_ROUTE:
+            self._add_account(body, origin)
             return
         if parsed.path == DROP_ROUTE:
             self._drop_chat(body, origin)
@@ -1084,6 +1107,51 @@ class Handler(BaseHTTPRequestHandler):
             "env_file": envfile.ENV_FILE,
         }, origin)
 
+    def _add_account(self, body, origin):
+        """Add a mailbox to accounts.yaml.
+
+        Deliberately two steps, not one: this writes the roster entry, and
+        the credential boxes it creates are filled in and saved separately
+        through /settings/credentials. A single route that took an address
+        and a password together would be a route that writes a credential
+        into the roster path by accident, and that is the one thing
+        accounts.yaml must never hold.
+        """
+        try:
+            stored = roster.add_account({
+                "key": body.get("key"),
+                "address": body.get("address"),
+                "route": body.get("route"),
+                "label": body.get("label"),
+                "host": body.get("host"),
+                "port": body.get("port"),
+            })
+        except roster.RosterError as exc:
+            self._send(400, {"error": str(exc)}, origin)
+            return
+        except config.ConfigError as exc:
+            self._send(503, {"error": f"the roster could not be read: {exc}"},
+                       origin)
+            return
+        except OSError as exc:
+            self._send(500, {"error": f"could not write the roster: {exc}"},
+                       origin)
+            return
+
+        # What has to happen next, said here rather than left to be
+        # discovered. A Gmail account needs consent in a browser, which no
+        # endpoint can do for you.
+        if stored["route"] == "gmail":
+            next_step = ("Authorise it in a browser:\n"
+                         f"  ./venv/bin/python fetch_mail.py --only "
+                         f"{stored['key']}")
+        else:
+            next_step = ("Fill in the server, username and password below, "
+                         "press Save, then Test connection.")
+
+        self._send(200, {"ok": True, "account": stored,
+                         "next_step": next_step}, origin)
+
     def _save_credentials(self, body, origin):
         """Write what was typed into .env, and nothing else into it."""
         values = body.get("values")
@@ -1118,10 +1186,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(500, {"error": f"could not write .env: {exc}"}, origin)
             return
 
-        # This process read .env at startup, and config.load_dotenv uses
-        # setdefault, so a re-read would not overwrite what is already in
-        # os.environ. Without this, the test button would keep failing
-        # against the old password until the server was restarted.
+        # Kept in step with the file. This process does not load .env at
+        # startup at all, and config.load_dotenv uses setdefault, so nothing
+        # else would put a just-typed value where config.imap_credentials
+        # can see it.
         for key, value in changes.items():
             if value is None:
                 os.environ.pop(key, None)
@@ -1153,6 +1221,24 @@ class Handler(BaseHTTPRequestHandler):
         if account.get("route") == "gmail":
             self._send(200, gmail_credential_state(key), origin)
             return
+
+        # What is being tested is .env, not this process's environment.
+        #
+        # config.imap_credentials() reads os.environ, and serve.py does not
+        # load .env at startup — only the send and mark-read paths do, for
+        # themselves. So this reported "missing credentials" for an account
+        # whose settings were sitting in the file all along, and which the
+        # fetcher was using successfully four times a day.
+        #
+        # The file wins rather than merely filling gaps: the next fetch runs
+        # in a fresh process and reads .env from disk, so the file is what
+        # "does it work" actually means. config.load_dotenv() uses setdefault
+        # and would have kept whatever stale value this long-lived process
+        # happened to be holding.
+        stored = envfile.read()
+        for name in allowed_env_keys():
+            if name in stored:
+                os.environ[name] = stored[name]
 
         # A failed login is a 200 with ok:false, not an HTTP error: the
         # request succeeded and the answer is "these details are wrong",

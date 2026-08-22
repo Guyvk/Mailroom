@@ -1171,12 +1171,58 @@ details.redbox b{color:var(--error)}
 /* ---- credentials -------------------------------------------------------
    A form over .env. Values are typed here and written there; nothing is
    stored in the browser and no secret is ever sent back to this page. */
-.cred{border-top:1px solid var(--border);padding-top:16px;margin-top:16px}
-.cred:first-of-type{border-top:none;padding-top:0;margin-top:0}
-.cred .ch{display:flex;align-items:center;gap:10px;flex-wrap:wrap;
-  margin-bottom:4px}
+/* One account, folded. Four mailboxes with six boxes each is a wall of
+   form nobody is editing today: the summary says which account it is and
+   whether it is working, and the boxes are behind a click. Adding a fifth
+   and sixth mailbox — which is the point of the button below — would have
+   made the wall twice as tall. */
+details.cred{border:1px solid var(--border);border-radius:var(--r);
+  margin-top:10px;background:var(--surface-lowest)}
+details.cred[open]{background:var(--surface)}
+details.cred summary{cursor:pointer;list-style:none;user-select:none;
+  display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:13px 15px}
+details.cred summary::-webkit-details-marker{display:none}
+details.cred summary::after{content:"";width:5px;height:5px;flex:none;
+  margin-left:auto;order:9;
+  border-right:1.5px solid var(--muted);border-bottom:1.5px solid var(--muted);
+  transform:rotate(45deg) translate(-1px,-1px);transition:transform .14s}
+details.cred[open] summary::after{transform:rotate(-135deg) translate(-2px,-2px)}
+details.cred summary:hover{background:var(--surface-high);
+  border-radius:var(--r)}
+details.cred[open] summary{border-bottom:1px solid var(--border);
+  border-radius:var(--r) var(--r) 0 0}
+.cred .cbody{padding:2px 15px 15px}
 .cred .ch b{color:var(--primary);font-weight:600}
 .cred .ca{color:var(--muted);font:400 12px/1.5 var(--font-mono)}
+/* Whether this mailbox actually works, on the closed row — the one thing
+   worth knowing without opening anything. */
+.cstate{font-family:var(--font-mono);font-size:11px;font-weight:600;
+  letter-spacing:.08em;text-transform:uppercase;padding:4px 9px;
+  border-radius:9999px}
+.cstate.ready{background:var(--mint-fill);color:var(--mint)}
+.cstate.part{background:rgba(245,197,99,.12);color:#f5c563}
+.cstate.none{background:var(--error-fill);color:var(--error)}
+
+/* Adding one. A form rather than a line in accounts.yaml, but the same
+   two steps underneath: the roster entry first, its credentials second. */
+.addbtn{margin-top:14px}
+.addform{margin-top:12px;padding:15px;border:1px dashed var(--border-strong);
+  border-radius:var(--r);background:var(--surface-lowest)}
+.addform h4{margin:0 0 4px;font:600 15px/1.3 var(--font-display);
+  color:var(--primary)}
+.addform .ahint{color:var(--muted);font-size:13px;margin:0 0 12px;
+  max-width:70ch}
+.addform .cfields{margin-top:0}
+.rgroup{display:flex;gap:16px;flex-wrap:wrap;margin-top:5px}
+.rgroup label{display:flex;align-items:center;gap:7px;cursor:pointer;
+  color:var(--ink);font-size:14px}
+.rgroup input[type=radio]{appearance:none;-webkit-appearance:none;margin:0;
+  width:14px;height:14px;flex:none;border:1px solid var(--border-strong);
+  border-radius:50%;background:var(--bg);cursor:pointer;display:grid;
+  place-content:center}
+.rgroup input[type=radio]:checked{border-color:var(--mint)}
+.rgroup input[type=radio]:checked::after{content:"";width:6px;height:6px;
+  border-radius:50%;background:var(--mint)}
 .cfields{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));
   gap:12px;margin:12px 0 0}
 .cf label{display:block;font-family:var(--font-mono);font-size:11px;
@@ -5014,6 +5060,7 @@ function correctionsHtml(){
    sitting next to it. */
 const CREDENTIALS_URL='http://127.0.0.1:8765/settings/credentials';
 const TEST_CREDENTIALS_URL='http://127.0.0.1:8765/settings/test-credentials';
+const ACCOUNTS_URL='http://127.0.0.1:8765/settings/accounts';
 let CREDS=null;
 
 function renderCredentials(){
@@ -5053,11 +5100,32 @@ function credField(f){
   </div>`;
 }
 
+/* Whether this mailbox works, in one word, on the closed row.
+
+   For IMAP that is "are the required boxes filled in" — the only thing
+   knowable without a login. For Gmail it is which of the two tokens is
+   there, because that is what actually stops it working. */
+function credState(a){
+  if(a.route==='gmail'){
+    const t=a.tokens||{};
+    if(!t.read) return {cls:'none', word:'not authorised'};
+    if(t.write==='ok') return {cls:'ready', word:'ready'};
+    return {cls:'part', word:'read only'};
+  }
+  const required=(a.fields||[]).filter(f=>f.required);
+  const missing=required.filter(f=>!f.set);
+  if(!required.length) return {cls:'part', word:'no settings'};
+  if(!missing.length) return {cls:'ready', word:'ready'};
+  if(missing.length===required.length) return {cls:'none', word:'not set up'};
+  return {cls:'part', word:`${missing.length} missing`};
+}
+
 function credentialsHtml(j){
   const accounts=(j.accounts||[]).map(a=>{
     const fields=(a.fields||[]).map(credField).join('');
     const gmail=a.route==='gmail';
     const tokens=a.tokens||{};
+    const state=credState(a);
     const body=gmail
       ? `<p>Gmail has no password to type — it authorises in the browser and
            stores two tokens. Read is minted by
@@ -5069,19 +5137,28 @@ function credentialsHtml(j){
            <dt>Write token</dt><dd>${esc(tokens.write||'—')}</dd>
          </dl>`
       : `<div class="cfields">${fields}</div>`;
-    return `<div class="cred" data-account="${esc(a.key)}">
-      <div class="ch"><b>${esc(a.label)}</b>
+    /* Open when there is something to do. A mailbox that is working is a
+       row you read; one that is missing a password is a form you came
+       here to fill in, and making you click first would be pedantry. */
+    const open=state.cls!=='ready' && !gmail;
+    return `<details class="cred"${open?' open':''} data-account="${esc(a.key)}">
+      <summary>
+        <b>${esc(a.label)}</b>
         <span class="ca">${esc(a.address||'')}</span>
-        <span class="tag acct">${esc(a.route||'')}</span></div>
-      ${body}
-      <div class="cactions">
-        ${gmail?'':`<button class="btn primary"
-           onclick="saveCredentials('${esc(a.key)}')">Save</button>`}
-        <button class="btn" onclick="testCredentials('${esc(a.key)}')">
-          Test connection</button>
-        <span class="cresult" id="cres_${esc(a.key)}"></span>
+        <span class="tag acct">${esc(a.route||'')}</span>
+        <span class="cstate ${state.cls}">${esc(state.word)}</span>
+      </summary>
+      <div class="cbody">
+        ${body}
+        <div class="cactions">
+          ${gmail?'':`<button class="btn primary"
+             onclick="saveCredentials('${esc(a.key)}')">Save</button>`}
+          <button class="btn" onclick="testCredentials('${esc(a.key)}')">
+            Test connection</button>
+          <span class="cresult" id="cres_${esc(a.key)}"></span>
+        </div>
       </div>
-    </div>`;
+    </details>`;
   }).join('');
 
   const shared=(j.shared||[]).map(credField).join('');
@@ -5093,18 +5170,132 @@ function credentialsHtml(j){
        sent back to this page: an empty box means <b>leave it as it
        is</b>.</p>
     ${accounts}
-    <div class="cred">
-      <div class="ch"><b>Shared</b>
-        <span class="ca">not tied to one account</span></div>
-      <div class="cfields">${shared}</div>
-      <div class="cactions">
-        <button class="btn primary" onclick="saveCredentials('')">Save</button>
-        <span class="cresult" id="cres_"></span>
+    <button class="btn addbtn" id="addAccBtn"
+      onclick="toggleAddAccount()">+ Add a mailbox</button>
+    <div id="addAccount"></div>
+
+    <details class="cred">
+      <summary><b>Shared</b>
+        <span class="ca">not tied to one mailbox</span></summary>
+      <div class="cbody">
+        <div class="cfields">${shared}</div>
+        <div class="cactions">
+          <button class="btn primary" onclick="saveCredentials('')">Save</button>
+          <span class="cresult" id="cres_"></span>
+        </div>
       </div>
-    </div>
+    </details>
     <p class="hint" style="display:block;margin-top:14px">Changes take
        effect for the running endpoint immediately. A fetch already in
        flight keeps the settings it started with.</p>`;
+}
+
+/* ---- adding a mailbox --------------------------------------------------
+   Two steps, and the form says so: this writes the entry in
+   accounts.yaml, and the credential boxes it creates are filled in and
+   saved afterwards. They are kept apart because accounts.yaml must never
+   hold a password — config.load_roster() rejects the whole file if one
+   appears in it, so a form that posted both together would be one slip
+   away from breaking every script at once. */
+function toggleAddAccount(){
+  const box=document.getElementById('addAccount');
+  if(!box) return;
+  if(box.innerHTML){ box.innerHTML=''; return; }
+  box.innerHTML=`<div class="addform">
+    <h4>Add a mailbox</h4>
+    <p class="ahint">Writes an entry to
+      <code class="path">accounts.yaml</code>. Its password is a separate
+      step, in the boxes that appear afterwards — the roster file never
+      holds one.</p>
+    <div class="cfields">
+      <div class="cf">
+        <label for="na_addr">Address</label>
+        <input id="na_addr" type="email" autocomplete="off" spellcheck="false"
+          placeholder="you@example.com" oninput="suggestAccountKey()">
+        <div class="cd">The mailbox this account reads.</div>
+      </div>
+      <div class="cf">
+        <label for="na_label">Name</label>
+        <input id="na_label" type="text" autocomplete="off"
+          placeholder="Business (IMAP)">
+        <div class="cd">How it is named in summaries. Optional.</div>
+      </div>
+      <div class="cf">
+        <label for="na_key">Key</label>
+        <input id="na_key" type="text" autocomplete="off" spellcheck="false"
+          placeholder="business" oninput="this.dataset.touched='1'">
+        <div class="cd">Lowercase, no spaces. Becomes
+          <code class="path">token_&lt;key&gt;.json</code> and the
+          <code class="path">MAILROOM_IMAP_&lt;KEY&gt;_*</code> names.</div>
+      </div>
+      <div class="cf">
+        <label>Type</label>
+        <div class="rgroup">
+          <label><input type="radio" name="na_route" value="imap" checked>
+            IMAP</label>
+          <label><input type="radio" name="na_route" value="gmail">
+            Gmail</label>
+        </div>
+        <div class="cd">Gmail authorises in a browser and needs no
+          password here.</div>
+      </div>
+    </div>
+    <div class="cactions">
+      <button class="btn primary" onclick="addAccount()">Add mailbox</button>
+      <button class="btn" onclick="toggleAddAccount()">Cancel</button>
+      <span class="cresult" id="na_result"></span>
+    </div>
+  </div>`;
+  const addr=document.getElementById('na_addr');
+  if(addr) addr.focus();
+}
+
+/* The key the reader would have typed, offered so they do not have to.
+   Only while the box is untouched: overwriting something typed by hand
+   would be the form arguing with them. */
+function suggestAccountKey(){
+  const key=document.getElementById('na_key');
+  if(!key || key.dataset.touched==='1') return;
+  const addr=(document.getElementById('na_addr')||{}).value||'';
+  const taken=new Set(((CREDS||{}).accounts||[]).map(a=>a.key));
+  let base=addr.split('@')[0].toLowerCase()
+    .replace(/[^a-z0-9_]+/g,'_').replace(/^_+|_+$/g,'').slice(0,24);
+  if(!base) { key.value=''; return; }
+  if(!/^[a-z]/.test(base)) base='a'+base;
+  let candidate=base, n=2;
+  while(taken.has(candidate)) candidate=base+(n++);
+  key.value=candidate;
+}
+
+function addAccount(){
+  const val=id=>((document.getElementById(id)||{}).value||'').trim();
+  const out=document.getElementById('na_result');
+  const route=(document.querySelector('input[name="na_route"]:checked')
+               ||{}).value||'imap';
+  const body={address:val('na_addr'), label:val('na_label'),
+              key:val('na_key'), route:route};
+  if(!body.address){
+    if(out){ out.className='cresult bad'; out.textContent='An address is required.'; }
+    return;
+  }
+  if(out){ out.className='cresult'; out.textContent='Adding…'; }
+  fetch(ACCOUNTS_URL,{method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(body)})
+    .then(r=>r.json().catch(()=>({})).then(j=>{
+      if(!r.ok) throw new Error(j.error||('HTTP '+r.status));
+      return j;
+    }))
+    .then(j=>{
+      notify('Mailbox added', (j.next_step||''), {kind:'ok'});
+      const box=document.getElementById('addAccount');
+      if(box) box.innerHTML='';
+      renderCredentials();
+    })
+    .catch(err=>{
+      if(out){ out.className='cresult bad';
+               out.textContent=String(err.message||err); }
+    });
 }
 
 /* Which boxes belong to which account, without trusting the DOM order. */

@@ -74,6 +74,25 @@ schema.
   Its `path` argument resolves at call time, not as a default argument — a
   default binds at import and made a test write into the real `.env`.
 
+  **serve.py does not load `.env` at startup** — only the send and
+  mark-read paths call `load_dotenv()`, for themselves. Anything else in
+  that file needing a credential has to read it, which
+  `_test_credentials` does explicitly, letting the file win over
+  `os.environ`: the next fetch is a fresh process reading `.env` from
+  disk, so the file is what "does it work" means. Assuming otherwise is
+  what made Test connection report missing credentials for an account
+  that had been fetching fine four times a day.
+
+  `mailroom/roster.py` adds an account to `accounts.yaml` for the **+ Add
+  a mailbox** button. It accepts no credential field and refuses the write
+  if one appears, so the two files stay apart and `load_roster()`'s
+  rejection rule keeps meaning something. The `key` becomes part of a
+  filename and of a variable name, so its shape is checked before the
+  write; the file is edited rather than regenerated so comments survive;
+  and the result is re-parsed through `load_roster()` and rolled back if
+  it will not load, because a roster that does not parse stops the
+  fetcher, the digest and the endpoint together.
+
 ## The contact store
 
 `data/mailroom.db` (SQLite) is the CRM store. **`contacts.json` is generated

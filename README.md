@@ -94,11 +94,25 @@ Exit code is 0 only if every account succeeded.
 
 ## Adding a fifth account
 
-Add an entry to `accounts.yaml`. For IMAP, add the matching
-`MAILROOM_IMAP_<KEY>_*` variables to `.env`, or fill them in from the
-Credentials section of the Settings tab — its boxes are derived from the
-roster, so a new account appears there with no code change. No code
-changes either way.
+Press **+ Add a mailbox** in the Credentials section of the Settings tab.
+It writes the entry to `accounts.yaml`, and the credential boxes it creates
+are filled in and saved afterwards.
+
+Two steps rather than one, on purpose: `accounts.yaml` must never hold a
+password — `config.load_roster()` rejects the whole file if a
+credential-shaped key appears in an entry — so the form that writes the
+roster does not accept one. The `key` you give becomes `token_<key>.json`
+and the `MAILROOM_IMAP_<KEY>_*` variable names, so it is lowercase,
+letters and digits only, and checked before anything is written. The file
+is edited rather than regenerated, so its comments survive, and the result
+is re-parsed and rolled back if it does not load.
+
+A Gmail mailbox needs no password here — authorise it with
+`./venv/bin/python fetch_mail.py --only <key>`, which opens a browser.
+
+By hand still works and is unchanged: add an entry to `accounts.yaml` and
+the matching `MAILROOM_IMAP_<KEY>_*` variables to `.env`. No code changes
+either way.
 
 ## Correcting a bucket
 
