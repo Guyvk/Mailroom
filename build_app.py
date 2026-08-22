@@ -102,6 +102,20 @@ def crm_for(address):
     if any(local.startswith(p) for p in ROLE_PREFIXES):
         if record.get("kind") != "organisation" and record.get("name"):
             return None
+
+    # A candidate address is a guess the matcher has not had confirmed —
+    # usually "this address is at a company someone in the CRM works for".
+    # Presented as a settled match it is worse than no match at all:
+    # naomi@pr.co resolved to Jeroen Bos, who has 22 such candidates, so
+    # the row claimed she was already a contact, the button read CRM
+    # instead of + CRM, and pressing it opened his record. There was no
+    # way left to add her.
+    #
+    # Kept rather than dropped, because "this address is somewhere near
+    # Jeroen Bos at PR.co" is worth showing — but flagged, so the page can
+    # offer it as a suggestion and still let you add the person.
+    if record.get("provenance") == "candidate" and not record.get("confirmed"):
+        record = dict(record, suggested=True)
     return record
 
 
@@ -735,6 +749,12 @@ pre.txt{white-space:pre-wrap;word-wrap:break-word;
   font-variant-numeric:tabular-nums}
 .crm-note{color:var(--muted-bright);margin-top:8px;padding-top:8px;
   border-top:1px solid var(--border);font-size:13px}
+/* A guess, drawn as one: the mint left border says "this is who wrote to
+   you", and a candidate has not earned it. */
+.crm.guess{border-left-color:var(--muted)}
+.crm-guess{font-family:var(--font-mono);font-size:11px;font-weight:600;
+  letter-spacing:.1em;text-transform:uppercase;color:#f5c563;
+  margin-bottom:6px}
 
 /* ---- redaction ---- */
 .redbox{background:var(--error-fill);border:1px solid rgba(255,180,171,.22);
@@ -1020,7 +1040,17 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 .tmsgs{padding:8px 10px 10px}
 .tmsgs .msg{margin-bottom:6px;background:transparent}
 .tmsgs .msg:last-child{margin-bottom:0}
-.tmsgs .msg .acts .crm{display:none}
+/* The thread head carries one CRM button, so the messages under it would
+   each repeat it — but only when they are all from the same person. A
+   thread with two correspondents in it has two contacts to reach and one
+   button, which reached whichever of them happened to be first and left
+   the other with no way in at all. Naomi Chalmers, in a thread headed by
+   someone else, simply could not be added.
+
+   So: hidden when the thread is one person talking, shown per message
+   when it is more than one. `onesender` is set in threadHtml, where the
+   group is already in hand. */
+.tmsgs.onesender .msg .acts .crm{display:none}
 /* ---- notifications ----
    Top left, out of the way of the reading column, and self-dismissing.
    These replaced modal dialogs for everything that is only telling you
@@ -1538,6 +1568,9 @@ function withMarks(t){
    here. A row with no match renders nothing at all, not an empty box. */
 function crmBlock(c){
   if(!c) return '';
+  /* Stating an unconfirmed candidate as this sender's identity is how
+     Naomi Chalmers came to be labelled Jeroen Bos in her own message. */
+  const guess=!!c.suggested;
   const day=v=>String(v||'').slice(0,10);
   /* Organisations carry no display_name, so the bold slot falls back to
      the company. Without this, a null name promoted the discipline into
@@ -1555,7 +1588,9 @@ function crmBlock(c){
   if(span) lines.push(`<div class="crm-span">${span}</div>`);
   if(c.note) lines.push(`<div class="crm-note">${esc(c.note)}</div>`);
   if(!lines.length) return '';
-  return `<div class="crm">${lines.join('')}</div>`;
+  if(guess) lines.unshift('<div class="crm-guess">possible match &mdash; '
+    + 'not confirmed</div>');
+  return `<div class="crm${guess?' guess':''}">${lines.join('')}</div>`;
 }
 
 /* The wording here is load-bearing. An earlier version read "Redacted
@@ -1604,9 +1639,9 @@ function msgHtml(r,i){
       <div class="when">${esc(r.date)}<br>${esc(r.time)}</div>
       <div class="acts" onclick="event.stopPropagation()">
         <button class="act crm" onclick="crmFor(${i})"
-          title="${r.crm?'Open this contact in the CRM'
-                       :'Add this sender to the CRM'}">${
-          r.crm?'CRM':'+ CRM'}</button>
+          title="${settled(r.crm)?'Open this contact in the CRM'
+                                 :'Add this sender to the CRM'}">${
+          settled(r.crm)?'CRM':'+ CRM'}</button>
         <button class="act mail" onclick="openInMail('${esc(r.mail_id||r.id)}')"
           title="Open this message in Mail">Mail</button>
         <button class="act tick${done?' on':''}" onclick="handle(${i})"
@@ -2170,14 +2205,23 @@ function clearHandled(){
 /* The CRM button on a message. Already a contact: open that panel. Not a
    contact: open a fresh one with the address filled in, and offer to fold
    it into an existing record instead. */
+/* A match the page is willing to state as fact. An unconfirmed candidate
+   address is a guess, and a guess must not stand between you and adding
+   the person who actually wrote to you. */
+function settled(crm){
+  return !!(crm && crm.id && !crm.suggested);
+}
+
 function crmFor(i){
   const row=DATA.rows[i];
   if(!row) return;
-  /* The build-time match wins when it has one. It came from crm_lookup,
-     which resolves alternate and candidate addresses that a plain email
+  /* The build-time match wins when it is a settled one. It came from
+     crm_lookup, which resolves alternate addresses that a plain email
      comparison here would miss — and disagreeing with the badge on the
-     button is worse than either answer alone. */
-  const matched=(row.crm && row.crm.id && byId[row.crm.id]) ? row.crm.id : null;
+     button is worse than either answer alone. A candidate match is not
+     settled: it goes to the modal below, which offers to add the sender
+     or to fold the address into whoever the guess named. */
+  const matched=(settled(row.crm) && byId[row.crm.id]) ? row.crm.id : null;
   const existing=matched ? merged(byId[matched]) : contactForAddress(row.email);
   /* Stays on the digest. The drawer is already fixed-position, so the only
      thing that ever moved you to the CRM tab was this call switching it —
@@ -2188,8 +2232,15 @@ function crmFor(i){
      anything to look at meant Cancel left you on an unrelated screen,
      having to find your way back to the message you were reading. */
   const back=view;
+  const guess=(row.crm && row.crm.suggested) ? row.crm : null;
   askModal('Not in the CRM yet',
-    `<b>${esc(row.from)}</b><div class="hint">${esc(row.email)}</div>`,
+    `<b>${esc(row.from)}</b><div class="hint">${esc(row.email)}</div>`
+    + (guess?`<div class="hint" style="margin-top:9px">The matcher
+        suggested this address might belong to
+        <b>${esc(guess.name||guess.company||'a contact')}</b>
+        — a candidate it has never had confirmed, so it is not being
+        applied. Use <b>Add this address to someone</b> if the guess is
+        right.</div>`:''),
     [{label:'Add as a new contact', cls:'primary',
       fn:()=>newContactFrom(row)},
      {label:'Add this address to someone', fn:()=>attachAddress(row)},
@@ -2293,6 +2344,13 @@ function threadHtml(group){
   const done=ids.every(id=>HANDLED.has(id));
   const unread=group.filter(r=>r.unread).length;
   const key=head.thread_id||head.id;
+  /* Who is actually in this thread. One person means the head's CRM
+     button speaks for all of it; more than one means each message needs
+     its own, and the head's would be a guess about which of them you
+     meant. */
+  const senders=new Set(group.map(r=>(r.email||'').toLowerCase())
+                             .filter(Boolean));
+  const oneSender=senders.size<=1;
   return `<div class="thread${done?' done':''}" id="t-${esc(key)}">
     <div class="thead">
       <div class="av">${esc(head.initials)}</div>
@@ -2308,8 +2366,11 @@ function threadHtml(group){
       <div class="when">${esc(group[group.length-1].date)}<br>&rarr;
         ${esc(head.date)}</div>
       <div class="acts" onclick="event.stopPropagation()">
-        <button class="act crm" onclick="crmFor(${DATA.rows.indexOf(head)})"
-          >${head.crm?'CRM':'+ CRM'}</button>
+        ${oneSender?`<button class="act crm"
+          onclick="crmFor(${DATA.rows.indexOf(head)})"
+          title="${settled(head.crm)?'Open this contact in the CRM'
+                                    :'Add this sender to the CRM'}"
+          >${settled(head.crm)?'CRM':'+ CRM'}</button>`:''}
         <button class="act tick${done?' on':''}"
           onclick="handleThread('${esc(key)}')"
           title="${done?'Put the whole thread back'
@@ -2317,7 +2378,7 @@ function threadHtml(group){
           >${done?'&#10003; done':`Handled &times;${group.length}`}</button>
       </div>
     </div>
-    <div class="tmsgs">
+    <div class="tmsgs${oneSender?' onesender':''}">
       ${group.map(r=>msgHtml(r,DATA.rows.indexOf(r))).join('')}
     </div>
   </div>`;

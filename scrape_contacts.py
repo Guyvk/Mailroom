@@ -146,10 +146,23 @@ def own_addresses(archive):
 
 
 def already_known(email):
+    """Is there a real contact for this address?
+
+    A candidate match does not count. It is the matcher guessing that an
+    address belongs to someone already in the CRM — usually from a shared
+    company domain — and treating a guess as a record means the person who
+    actually wrote to you is never proposed. The digest makes the same
+    distinction, through the `suggested` flag build_app.py sets.
+    """
     try:
-        return crm_lookup.lookup(email) is not None
+        record = crm_lookup.lookup(email)
     except crm_lookup.CrmDataUnavailable:
         return False
+    if not record:
+        return False
+    if record.get("provenance") == "candidate" and not record.get("confirmed"):
+        return False
+    return True
 
 
 def people_from(archive, directions, only_accounts=None):
