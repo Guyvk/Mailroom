@@ -115,6 +115,20 @@ back to localStorage silently, which is the failure this replaced.
 still what folds them into contacts, with its diff and its typed
 confirmation, and it clears `pending` only after the store has taken them.
 
+**Apply** in the Settings tab runs that same script through
+`POST /crm/apply-edits`; the route cannot write a contact itself. The gate
+did not move with the button: `--json` returns the diff as data for the
+page to render, and a removal still needs the literal word `delete` —
+`confirm: true` is refused when anything is being removed. Keep it that
+way. A page that turned an irreversible removal into one ordinary click
+would be the one real loss in having the button at all.
+
+Deleting a proposed contact in the CRM tab writes a *tombstone*; it does
+not withdraw the proposal. Both rows survive, so a pending set can hold a
+contact that is both added and deleted — apply_edits handles it (adds,
+then removes) but writes every rejected contact into contacts.json on the
+way past. Collapsing those pairs before applying is the tidier path.
+
 `history` is append-only and nothing deletes from it. Every writer records
 what it is about to do, and a removed contact's whole record goes there
 before it goes, so a bad merge is recoverable from the database itself.

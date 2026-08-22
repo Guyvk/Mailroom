@@ -208,6 +208,11 @@ def main():
                         help="show the diff and exit without writing")
     parser.add_argument("--yes", action="store_true",
                         help="skip the typed confirmation for removals")
+    parser.add_argument("--json", action="store_true",
+                        help="machine-readable output, for the Apply button "
+                             "in the page. The diff is data rather than "
+                             "printed text, so the page can render it "
+                             "itself instead of scraping a terminal format.")
     args = parser.parse_args()
 
     db = crm_store.open_db()
@@ -284,18 +289,54 @@ def main():
     changes = [c for c in changes if c[0] not in set(deleted)]
 
     if not (changes or removals or new_records or merges):
-        print("nothing to apply — the store already matches the export")
+        if args.json:
+            print(json.dumps({"ok": True, "empty": True, "counts":
+                              {"added": 0, "changes": 0, "merges": 0,
+                               "removals": 0}}, ensure_ascii=False))
+        else:
+            print("nothing to apply — the store already matches the export")
+        return
+
+    # The same diff the block below prints, as data. Built here so the two
+    # cannot drift: one set of numbers, two ways of showing it.
+    plan = {
+        "added": [{"id": r["id"], "label": label_of(r),
+                   "email": r.get("email") or ""} for r in new_records],
+        "changes": [{"id": cid, "label": label_of(contact), "field": field,
+                     "from": describe(contact.get(field)),
+                     "to": describe(new)}
+                    for cid, contact, field, new in changes],
+        "merges": [{"into": m["into"], "label": label_of(by_id[m["into"]]),
+                    "absorbs": [{"id": cid, "label": label_of(by_id[cid]),
+                                 "email": by_id[cid].get("email") or ""}
+                                for cid in (m.get("from") or [])]}
+                   for m in merges],
+        "removals": [{"id": r.get("id"), "label": label_of(r),
+                      "email": r.get("email") or ""} for r in removals],
+        "source": source,
+    }
+    plan["counts"] = {k: len(plan[k]) for k in
+                      ("added", "changes", "merges", "removals")}
+    # Removals and absorbed merges are what the typed confirmation exists
+    # for. The page has to know before it opens a dialog, not after.
+    plan["needs_confirmation"] = bool(
+        absorbed | {c.get("id") for c in removals})
+
+    if args.json and args.dry_run:
+        print(json.dumps(dict(plan, ok=True, dry_run=True), ensure_ascii=False))
         return
 
     # --- report ----------------------------------------------------------
-    if new_records:
+    # Skipped entirely under --json: the page renders the diff from `plan`,
+    # and printing it here as well would put prose in front of the JSON.
+    if new_records and not args.json:
         print(f"{len(new_records)} contact(s) to ADD:\n")
         for record in new_records:
             print(f"  + {label_of(record)}  [{record['id']}]"
                   f"  {record.get('email') or 'no address'}")
         print()
 
-    if changes:
+    if changes and not args.json:
         print(f"{len(changes)} field change(s) across "
               f"{len({c[0] for c in changes})} contact(s):\n")
         last = None
@@ -307,7 +348,7 @@ def main():
                   f"  ->  {describe(new)}")
         print()
 
-    if merges:
+    if merges and not args.json:
         total = sum(len(m.get("from") or []) for m in merges)
         print(f"{len(merges)} merge(s), absorbing {total} record(s):\n")
         for merge in merges:
@@ -321,7 +362,7 @@ def main():
               "notes are concatenated, nothing is discarded.")
         print()
 
-    if removals:
+    if removals and not args.json:
         print(f"{len(removals)} contact(s) to DELETE:\n")
         for contact in removals:
             count = (contact.get("meetings") or {}).get("count")
@@ -330,7 +371,7 @@ def main():
                   f"  {contact.get('email') or 'no address'}{extra}")
         print()
 
-    if removals or merges:
+    if (removals or merges) and not args.json:
         print("  Removals are irreversible outside the backup written below.")
 
     if args.dry_run:
@@ -338,6 +379,15 @@ def main():
         return
 
     gone = absorbed | {c.get("id") for c in removals}
+    # --json is the page, which has already shown the diff and taken the
+    # same typed confirmation. It still has to say so explicitly: without
+    # --yes this refuses rather than falling through to input(), which
+    # would hang an endpoint with nothing to type into it.
+    if gone and args.json and not args.yes:
+        print(json.dumps({"ok": False, "needs_confirmation": True,
+                          "error": "removals need an explicit confirmation"},
+                         ensure_ascii=False))
+        sys.exit(2)
     if gone and not args.yes:
         answer = input(f"\nremove {len(gone)} record(s)? type 'delete' to "
                        f"confirm: ").strip().lower()
@@ -386,6 +436,13 @@ def main():
     if not args.export:
         crm_store.clear_pending(db)
     db.close()
+
+    if args.json:
+        print(json.dumps(dict(plan, ok=True, dry_run=False, applied=True,
+                              contacts=len(contacts),
+                              backup=os.path.basename(backup)),
+                         ensure_ascii=False))
+        return
 
     print(f"\napplied. {len(new_records)} added, {len(changes)} field "
           f"change(s), {len(merges)} merge(s), {len(gone)} record(s) removed.")

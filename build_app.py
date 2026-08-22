@@ -1273,6 +1273,28 @@ details.cred[open] summary{border-bottom:1px solid var(--border);
 .cresult{font-size:13px;color:var(--muted)}
 .ahint2{display:block;color:var(--muted);font-size:12px;margin-top:3px;
   line-height:1.45}
+/* The apply diff. Scrolls inside the dialog rather than growing it, so a
+   set of 130 additions is still a dialog and not a page. */
+.asec{margin-bottom:14px;max-height:210px;overflow:auto;
+  border-left:2px solid var(--border);padding-left:12px}
+.asec b{display:block;margin-bottom:6px;color:var(--ink);font-size:13px;
+  font-family:var(--font-mono);letter-spacing:.06em;text-transform:uppercase}
+.asec.bad{border-left-color:var(--error)}
+.asec.bad b{color:var(--error)}
+.aline{display:flex;gap:10px;justify-content:space-between;
+  padding:3px 0;font-size:13px;flex-wrap:wrap}
+.aline .al{color:var(--ink)}
+.aline .ae{color:var(--muted);font:400 12px/1.5 var(--font-mono);
+  overflow:hidden;text-overflow:ellipsis}
+.amore{color:var(--muted);font-size:12px;margin-top:5px;font-style:italic}
+.aconfirm{border-top:1px solid var(--border);padding-top:12px;margin-top:6px}
+.aconfirm label{display:block;color:var(--muted);font-size:13px;
+  margin-bottom:7px}
+.aconfirm input{width:100%;padding:9px 12px;border:1px solid var(--border);
+  border-radius:var(--r);background:var(--surface-lowest);color:var(--ink);
+  font:400 14px/1.4 var(--font-mono)}
+.aconfirm input:focus{outline:none;border-color:var(--error)}
+.aerr{color:var(--error);font-size:12px;margin-top:7px}
 .cresult.ok{color:var(--mint)}
 .cresult.bad{color:var(--error)}
 
@@ -5018,10 +5040,18 @@ function renderSettings(){
         <dt>Added, not yet applied</dt><dd>${ADDED.length}</dd>
         <dt>Pending merges</dt><dd>${MERGES.length}</dd>
         <dt>Marked deleted</dt><dd>${DELETED.size}</dd></dl>
-      <div style="margin-top:12px;display:flex;gap:9px">
-        <button class="btn primary" onclick="exportEdits()">Export edits</button>
+      <div style="margin-top:12px;display:flex;gap:9px;flex-wrap:wrap">
+        <button class="btn primary" onclick="applyEdits()"
+          id="applyBtn">Apply to contacts.json</button>
+        <button class="btn" onclick="exportEdits()">Export edits</button>
         <button class="btn" onclick="clearEdits()">Discard all</button>
       </div>
+      <p class="hint" style="display:block;margin-top:10px">Apply runs
+         <code class="path">apply_edits.py</code> — the same diff, the same
+         timestamped backup of
+         <code class="path">${esc(f.contacts||'contacts.json')}</code>, and
+         the same typed confirmation before anything is removed. The page
+         is rebuilt afterwards.</p>
     </div>
 
     <div class="card">
@@ -5267,6 +5297,137 @@ function credentialsHtml(j){
     <p class="hint" style="display:block;margin-top:14px">Changes take
        effect for the running endpoint immediately. A fetch already in
        flight keeps the settings it started with.</p>`;
+}
+
+/* ---- applying the pending set -----------------------------------------
+   The one thing in this project that turned browser work into real
+   contacts and had no button: apply_edits.py, left on the command line
+   because it predates the write-through store, from when the page\'s work
+   lived in localStorage and "export edits" produced a file you downloaded.
+
+   Moving it here changes nothing about the gate. The endpoint runs the
+   same script, which prints the same diff, takes the same backup and
+   still refuses to remove a record without being told the word. What the
+   page adds is that you read the diff where you did the work.
+
+   Two calls: a preview that returns the diff as data, and an apply. The
+   diff is rendered here rather than scraped out of terminal output,
+   because a printed layout is not an interface and would break the first
+   time someone reworded a line. */
+const APPLY_URL='http://127.0.0.1:8765/crm/apply-edits';
+
+function applyEdits(){
+  const btn=document.getElementById('applyBtn');
+  if(btn){ btn.disabled=true; btn.textContent='Reading the diff…'; }
+  fetch(APPLY_URL,{method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({preview:true})})
+    .then(r=>r.json().catch(()=>({})).then(j=>{
+      if(!r.ok) throw new Error(j.error||('HTTP '+r.status));
+      return j;
+    }))
+    .then(plan=>{
+      if(plan.empty || !plan.counts ||
+         !(plan.counts.added+plan.counts.changes+plan.counts.merges
+           +plan.counts.removals)){
+        notify('Nothing to apply',
+          'The store already matches contacts.json.',{kind:'ok'});
+        return;
+      }
+      showApplyPlan(plan);
+    })
+    .catch(err=>notify('Could not read the diff',
+      String(err.message||err)
+      + '\n\nIf nothing answered, check that serve.py is running.',
+      {kind:'bad'}))
+    .finally(()=>{ if(btn){ btn.disabled=false;
+      btn.textContent='Apply to contacts.json'; } });
+}
+
+function applyLine(c){
+  return `<div class="aline"><span class="al">${esc(c.label||c.id)}</span>
+    <span class="ae">${esc(c.email||'')}</span></div>`;
+}
+
+/* The diff, and only then the confirmation. Removals are last and loudest
+   because they are the part that a backup, not an undo, has to answer for. */
+function showApplyPlan(plan,error){
+  const c=plan.counts;
+  const parts=[];
+  if(c.added) parts.push(`<div class="asec"><b>${c.added} to add</b>
+    ${plan.added.slice(0,40).map(applyLine).join('')}
+    ${c.added>40?`<div class="amore">and ${c.added-40} more</div>`:''}</div>`);
+  if(c.changes) parts.push(`<div class="asec"><b>${c.changes} field
+    change${c.changes===1?'':'s'}</b>
+    ${plan.changes.slice(0,25).map(ch=>`<div class="aline">
+      <span class="al">${esc(ch.label)}</span>
+      <span class="ae">${esc(ch.field)}: ${esc(String(ch.from).slice(0,40))}
+      &rarr; ${esc(String(ch.to).slice(0,60))}</span></div>`).join('')}
+    ${c.changes>25?`<div class="amore">and ${c.changes-25} more</div>`:''}</div>`);
+  if(c.merges) parts.push(`<div class="asec"><b>${c.merges}
+    merge${c.merges===1?'':'s'}</b>
+    ${plan.merges.map(m=>`<div class="aline">
+      <span class="al">${esc(m.label)}</span>
+      <span class="ae">absorbs ${m.absorbs.map(a=>esc(a.label)).join(', ')}</span>
+      </div>`).join('')}</div>`);
+  if(c.removals) parts.push(`<div class="asec bad"><b>${c.removals} to
+    DELETE</b>
+    ${plan.removals.map(applyLine).join('')}
+    <div class="amore">Irreversible outside the backup written first.</div>
+    </div>`);
+
+  const needs=plan.needs_confirmation;
+  askModal('Apply these changes?',
+    parts.join('')
+    + (needs?`<div class="aconfirm">
+        <label for="applyWord">Type <b>delete</b> to confirm the
+          removal${c.removals===1?'':'s'}</label>
+        <input id="applyWord" type="text" autocomplete="off"
+          spellcheck="false" placeholder="delete">
+        ${error?`<div class="aerr">${esc(error)}</div>`:''}
+      </div>`:'')
+    + `<div class="amore" style="margin-top:12px">A timestamped backup of
+        contacts.json is written before anything changes.</div>`,
+    [{label:needs?'Apply and remove':'Apply', cls:'primary', fn:()=>{
+        /* The node still exists: closeModal only hides it. */
+        const typed=(document.getElementById('applyWord')||{}).value||'';
+        if(needs && typed.trim().toLowerCase()!=='delete'){
+          showApplyPlan(plan, typed.trim()
+            ? 'That is not the word. Nothing has been applied.'
+            : 'Type delete to confirm, or cancel.');
+          return;
+        }
+        runApply(needs?'delete':true);
+      }},
+     {label:'Cancel', safe:true, fn:()=>{}}]);
+}
+
+function runApply(confirm){
+  const id=notify('Applying…','Writing contacts.json and rebuilding the '
+    + 'page.',{kind:'ok',sticky:true});
+  fetch(APPLY_URL,{method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({confirm:confirm})})
+    .then(r=>r.json().catch(()=>({})).then(j=>{
+      if(!r.ok) throw new Error(j.error||('HTTP '+r.status));
+      return j;
+    }))
+    .then(j=>{
+      dropToast(id);
+      const c=j.counts||{};
+      notify('Applied',
+        `${c.added||0} added, ${c.changes||0} field change(s), `
+        + `${c.merges||0} merge(s), ${c.removals||0} removed. `
+        + `Backup at ${esc(j.backup||'contacts.json.*.bak')}.`
+        + (j.rebuilt===false?' The page could not be rebuilt — run '
+          +'build_app.py.':''),
+        {kind:'ok',sticky:true,
+         action:{label:'Reload', fn:()=>location.reload()}});
+    })
+    .catch(err=>{
+      dropToast(id);
+      notify('Not applied',String(err.message||err),{kind:'bad'});
+    });
 }
 
 /* ---- authorising a Gmail mailbox --------------------------------------

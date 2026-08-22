@@ -145,6 +145,30 @@
     A Gmail account has no password, so it reports its two tokens instead
     and makes no network call at all.
 
+    POST /crm/apply-edits    {"preview": true}
+                             {"confirm": true | "delete"}
+
+    200  {"ok": true, "counts": {...}, "backup": "...", "rebuilt": true}
+    400  no confirmation, or a removal without the word "delete"
+    409  apply_edits.py refused it
+    500  it did not answer with JSON
+
+    Folds the pending set into contacts.json by running apply_edits.py —
+    the same script, its diff, its timestamped backup, its refusal to
+    remove anything without an explicit yes. This route cannot write a
+    contact itself; it can only ask that script to.
+
+    `preview` returns the diff as data (apply_edits.py --json), so the
+    page renders it rather than scraping a printed layout. Removals need
+    `confirm` to be the literal string "delete" — the same word the
+    terminal asks for, because a page that turned an irreversible removal
+    into one ordinary click would be the one real loss in moving this off
+    the command line.
+
+    build_app.py runs afterwards: the page is generated from contacts.json
+    and leaving it stale would show the contacts you just changed,
+    unchanged.
+
     POST /crm/link-chat      {"file": ..., "contact": ..., "record": {...}}
 
     200  {"ok": true, "steps": [...], "review": [...], "created": [...]}
@@ -277,6 +301,7 @@ IMPORT_ROUTE = "/crm/import-chats"
 LINK_ROUTE = "/crm/link-chat"
 DROP_ROUTE = "/crm/drop-chat"
 SAVE_ROUTE = "/crm/save"
+APPLY_ROUTE = "/crm/apply-edits"
 PENDING_ROUTE = "/crm/pending"
 MARK_ROUTE = "/mail/mark-read"
 RECLASSIFY_ROUTE = "/mail/reclassify"
@@ -896,7 +921,7 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path not in (LINK_ROUTE, DROP_ROUTE, MARK_ROUTE, SEND_ROUTE,
                                CANCEL_ROUTE, SAVE_ROUTE, RECLASSIFY_ROUTE,
                                CREDENTIALS_ROUTE, TEST_CREDENTIALS_ROUTE,
-                               ACCOUNTS_ROUTE, AUTHORISE_ROUTE):
+                               ACCOUNTS_ROUTE, AUTHORISE_ROUTE, APPLY_ROUTE):
             self._send(404, {"error": "not found"}, origin)
             return
         try:
@@ -934,6 +959,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == AUTHORISE_ROUTE:
             self._authorise(body, origin)
+            return
+        if parsed.path == APPLY_ROUTE:
+            self._apply_edits(body, origin)
             return
         if parsed.path == DROP_ROUTE:
             self._drop_chat(body, origin)
@@ -1146,6 +1174,98 @@ class Handler(BaseHTTPRequestHandler):
             "shared": [with_status(field) for field in SHARED_FIELDS],
             "env_file": envfile.ENV_FILE,
         }, origin)
+
+    def _apply_edits(self, body, origin):
+        """Fold the pending set into contacts.json, from the CRM tab.
+
+        Runs apply_edits.py — the same script, with its diff, its backup
+        and its refusal to remove anything without an explicit yes. Nothing
+        about the gate is weakened by moving the button: this route cannot
+        write a contact by itself, it can only ask that script to, and the
+        script still takes a timestamped backup before it does.
+
+        Two calls. `preview` returns the diff as data so the page can show
+        it, which is what --json exists for; a page that scraped the
+        terminal format would break the first time someone reworded a
+        line. Then `confirm: true` applies it.
+
+        Removals need `confirm` to be the literal string "delete", the same
+        word the terminal asks for. A page that turned an irreversible
+        removal into one ordinary click would be the one real loss in
+        moving this off the command line, so it does not.
+        """
+        preview = bool(body.get("preview"))
+        confirm = body.get("confirm")
+
+        cmd = [sys.executable, os.path.join(ROOT, "apply_edits.py"), "--json"]
+        if preview:
+            cmd.append("--dry-run")
+        else:
+            cmd.append("--yes")
+
+        if not preview:
+            plan = self._apply_plan()
+            if plan is None:
+                self._send(500, {"error": "could not read the pending set"},
+                           origin)
+                return
+            if plan.get("needs_confirmation") and confirm != "delete":
+                self._send(400, {
+                    "error": "this removes records — confirm must be the "
+                             "word 'delete'",
+                    "needs_confirmation": True,
+                    "counts": plan.get("counts"),
+                }, origin)
+                return
+            if confirm is not True and confirm != "delete":
+                self._send(400, {"error": "refusing to apply without "
+                                          "confirm"}, origin)
+                return
+
+        result = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True,
+                                timeout=300)
+        try:
+            payload = json.loads((result.stdout or "").strip() or "{}")
+        except ValueError:
+            self._send(500, {
+                "error": "apply_edits.py did not answer with JSON",
+                "output": (result.stdout or "").strip()[-800:],
+                "stderr": (result.stderr or "").strip()[-800:],
+            }, origin)
+            return
+
+        if result.returncode != 0:
+            self._send(409 if payload.get("needs_confirmation") else 500,
+                       dict(payload, ok=False,
+                            error=payload.get("error")
+                            or (result.stderr or "").strip()[-400:]
+                            or "apply_edits.py failed"), origin)
+            return
+
+        # The page is generated from contacts.json, so leaving it stale
+        # would show the reader the contacts they just changed, unchanged.
+        if not preview and not payload.get("empty"):
+            build = subprocess.run(
+                [sys.executable, os.path.join(ROOT, "build_app.py")],
+                cwd=ROOT, capture_output=True, text=True, timeout=600)
+            payload["rebuilt"] = build.returncode == 0
+            if build.returncode != 0:
+                payload["rebuild_error"] = (build.stderr or "").strip()[-400:]
+
+        self._send(200, payload, origin)
+
+    def _apply_plan(self):
+        """The diff, read the same way the page reads it."""
+        result = subprocess.run(
+            [sys.executable, os.path.join(ROOT, "apply_edits.py"),
+             "--json", "--dry-run"],
+            cwd=ROOT, capture_output=True, text=True, timeout=300)
+        if result.returncode != 0:
+            return None
+        try:
+            return json.loads((result.stdout or "").strip() or "{}")
+        except ValueError:
+            return None
 
     def _authorise(self, body, origin):
         """Run Google's consent flow for one mailbox, from the page.
