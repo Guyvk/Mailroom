@@ -117,6 +117,29 @@ CREATE TABLE IF NOT EXISTS pending (
   PRIMARY KEY (kind, key)
 );
 
+-- Bucket corrections: "this message was filed in the wrong pile".
+--
+-- Not `pending`. Everything in that table is a proposal against
+-- contacts.json that apply_edits.py folds in and clears; a correction is
+-- neither about a contact nor ever applied to one. It is a standing fact
+-- about how mail should be sorted, and it has to outlive every apply.
+--
+-- `scope` is what makes it worth keeping rather than a one-off nudge:
+--   message  this one message, keyed by its Message-ID
+--   sender   everything from that address, from now on
+--   domain   everything from that domain
+-- The narrower the scope the higher it ranks, so a single message can be
+-- pulled out of a pile its whole sender was moved into.
+CREATE TABLE IF NOT EXISTS bucket_corrections (
+  scope TEXT NOT NULL,         -- message | sender | domain
+  match TEXT NOT NULL,         -- message id, address, or domain
+  bucket TEXT NOT NULL,        -- where it belongs
+  was TEXT,                    -- where the rules put it, for the record
+  subject TEXT,                -- what was being looked at when you said so
+  at TEXT NOT NULL,
+  PRIMARY KEY (scope, match)
+);
+
 -- Append-only. Nothing here is ever updated or deleted by this module.
 CREATE TABLE IF NOT EXISTS history (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -390,6 +413,58 @@ def clear_pending(db, kinds=("edit", "deleted", "added", "merge"),
         # never see one without the other.
         db.execute("INSERT OR REPLACE INTO meta VALUES "
                    "('pending_generation', ?)", (json.dumps(bumped),))
+
+
+# --- bucket corrections ----------------------------------------------------
+#
+# The whole of the "learning". There is no model here and there does not
+# need to be one: a correction is a fact you stated, stored verbatim, and
+# replayed by mailroom/classify.py above every rule it would otherwise
+# have used. It is inspectable, it is reversible, and it cannot drift.
+
+CORRECTION_SCOPES = ("message", "sender", "domain")
+
+
+def save_correction(db, scope, match, bucket, was=None, subject=None,
+                    actor="page"):
+    """Record that mail matching `match` belongs in `bucket`.
+
+    One row per (scope, match): correcting the same sender twice is a
+    change of mind, not a second opinion, and keeping both would leave the
+    classifier picking between them.
+    """
+    if scope not in CORRECTION_SCOPES:
+        raise ValueError(f"unknown correction scope {scope!r}")
+    match = (match or "").strip().lower() if scope != "message" else (
+        match or "").strip()
+    if not match:
+        raise ValueError("a correction needs something to match on")
+    with db:
+        log(db, actor, f"correction:{scope}", match,
+            {"bucket": bucket, "was": was, "subject": subject})
+        db.execute(
+            "INSERT OR REPLACE INTO bucket_corrections "
+            "(scope, match, bucket, was, subject, at) VALUES (?, ?, ?, ?, ?, ?)",
+            (scope, match, bucket, was, subject, now()))
+
+
+def drop_correction(db, scope, match, actor="page"):
+    """Undo one correction. The history keeps the fact that it existed."""
+    match = (match or "").strip().lower() if scope != "message" else (
+        match or "").strip()
+    with db:
+        log(db, actor, f"correction:{scope}:clear", match)
+        cur = db.execute(
+            "DELETE FROM bucket_corrections WHERE scope = ? AND match = ?",
+            (scope, match))
+    return cur.rowcount
+
+
+def load_corrections(db):
+    """Every standing correction, newest first within each scope."""
+    return [dict(row) for row in db.execute(
+        "SELECT scope, match, bucket, was, subject, at "
+        "FROM bucket_corrections ORDER BY at DESC")]
 
 
 # --- the generated file ----------------------------------------------------

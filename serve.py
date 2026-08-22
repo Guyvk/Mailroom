@@ -58,6 +58,57 @@
     Shaped exactly like a downloaded mailroom-edits.json, so apply_edits.py
     reads the two through one code path.
 
+    POST /mail/reclassify    {"scope": "sender", "match": "a@b.com",
+                              "bucket": "money"}
+
+    200  {"ok": true, "corrections": [...]}
+    400  unknown scope, unknown bucket, or an empty match
+    503  the store could not be opened
+
+    "That landed in the wrong pile." The correction is stored and replayed
+    by mailroom/classify.py above every rule on the next build, which is
+    the whole of the learning: a fact you stated, not a model that inferred
+    something. `scope` is message, sender or domain, narrowest wins, and
+    `clear: true` undoes one.
+
+    Touches no mailbox and proposes nothing against contacts.json. It lives
+    in its own table precisely so apply_edits.py never clears it.
+
+    GET /mail/corrections
+
+    200  {"ok": true, "corrections": [...]}
+
+    GET /settings/credentials
+
+    200  {"ok": true, "accounts": [...], "shared": [...]}
+
+    What .env has and what it is missing, per account, derived from
+    accounts.yaml. **No secret is ever in the answer** — a password reports
+    as set plus a length, never as a value. Hosts and ports carry their
+    values, because the page has to let you edit them.
+
+    POST /settings/credentials   {"values": {"MAILROOM_IMAP_X_HOST": "..."}}
+
+    200  {"ok": true, "saved": ["MAILROOM_IMAP_X_HOST"]}
+    400  a key outside the roster, or a value with a newline in it
+    500  .env could not be written
+
+    Writes .env, and only the keys the roster says exist — an allowlist,
+    not a pattern, so this cannot become a way to set arbitrary environment
+    variables. os.environ is updated too, so the test button below uses
+    what was just typed rather than what the process started with.
+
+    POST /settings/test-credentials   {"account": "business"}
+
+    200  {"ok": true|false, "detail": "..."}
+    404  no such account in the roster
+
+    An IMAP login and an immediate logout — nothing is fetched, nothing is
+    marked, no mailbox is opened. Wrong credentials are a 200 with
+    ok:false: the request worked and the answer is "these are wrong".
+    A Gmail account has no password, so it reports its two tokens instead
+    and makes no network call at all.
+
     POST /crm/link-chat      {"file": ..., "contact": ..., "record": {...}}
 
     200  {"ok": true, "steps": [...], "review": [...], "created": [...]}
@@ -127,6 +178,13 @@ Scope, deliberately narrow:
   name is rebuilt from scratch rather than trusted, so a path in it cannot
   escape that folder, and nothing is written at all until the archive has
   parsed as a chat export. Nothing is ever extracted from the zip to disk.
+- /settings/credentials is the one route that writes .env. It writes only
+  the keys accounts.yaml implies, never reads a secret back out, and does
+  not widen what any credential can do — a password typed here is the same
+  password typed into the file by hand. Nothing else in the project reads
+  .env differently because of it.
+- /mail/reclassify writes one row to `bucket_corrections`, which nothing
+  treats as a fact about a contact and nothing sends anywhere.
 - The two mailbox writes are unchanged and unaffected: /mail/mark-read and
   /mail/send, each confined to its own module. Nothing added here touches a
   mailbox, and /crm/save cannot reach one.
@@ -164,8 +222,8 @@ from datetime import datetime, timezone
 
 import import_whatsapp
 import summarise_chat
-from mailroom import (config, crm_lookup, mark_read, redact, send_mail,
-                      store, whatsapp)
+from mailroom import (classify, config, crm_lookup, envfile, imap_route,
+                      mark_read, redact, send_mail, store, whatsapp)
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -177,6 +235,10 @@ DROP_ROUTE = "/crm/drop-chat"
 SAVE_ROUTE = "/crm/save"
 PENDING_ROUTE = "/crm/pending"
 MARK_ROUTE = "/mail/mark-read"
+RECLASSIFY_ROUTE = "/mail/reclassify"
+CORRECTIONS_ROUTE = "/mail/corrections"
+CREDENTIALS_ROUTE = "/settings/credentials"
+TEST_CREDENTIALS_ROUTE = "/settings/test-credentials"
 SEND_ROUTE = "/mail/send"
 CANCEL_ROUTE = "/mail/cancel-send"
 SEND_DELAY = 30          # seconds you have to change your mind
@@ -645,6 +707,104 @@ def review():
     return out
 
 
+# --- credential fields -----------------------------------------------------
+#
+# What the credentials tab can fill in, derived from the roster rather than
+# listed by hand: adding a fifth account to accounts.yaml is still a change
+# to that file only, and its boxes appear here without anyone editing this.
+#
+# The variable names are the ones mailroom/config.py and
+# mailroom/send_mail.py already read. They are built by the same rule those
+# modules use, so a rename there cannot leave this tab quietly writing a
+# key nothing reads.
+
+SHARED_FIELDS = [
+    {"name": "ANTHROPIC_API_KEY", "label": "Anthropic API key",
+     "kind": "password", "required": False,
+     "hint": "Only for Summarise chat, which sends one redacted transcript "
+             "to the API. Everything else on this page is local."},
+]
+
+
+def credential_fields(account):
+    """The .env boxes for one account, in the order they should be shown."""
+    if account.get("route") != "imap":
+        return []
+    imap = config.env_prefix(account["key"])
+    smtp = "MAILROOM_SMTP_" + account["key"].upper().replace("-", "_")
+    fields = [
+        {"name": f"{imap}_HOST", "label": "IMAP server", "kind": "text",
+         "required": True, "placeholder": "imap.example.com",
+         "hint": "Where the mail is read from."},
+        {"name": f"{imap}_PORT", "label": "IMAP port", "kind": "number",
+         "required": False, "placeholder": "993",
+         "hint": "993 is implicit TLS, and the default."},
+        {"name": f"{imap}_USER", "label": "Username", "kind": "text",
+         "required": True, "placeholder": account.get("address") or "",
+         "hint": "Usually the full address."},
+        {"name": f"{imap}_PASSWORD", "label": "Password", "kind": "password",
+         "required": True,
+         "hint": "Stored in .env, which is gitignored and mode 600. It is "
+                 "never sent back to this page once saved."},
+        {"name": f"{smtp}_HOST", "label": "SMTP server", "kind": "text",
+         "required": False, "placeholder": "smtp.example.com",
+         "hint": "Only needed to send a reply. The mailbox password above "
+                 "is reused; the submission host is often not the IMAP one, "
+                 "so it is asked for rather than guessed."},
+        {"name": f"{smtp}_PORT", "label": "SMTP port", "kind": "number",
+         "required": False, "placeholder": "587",
+         "hint": "587 is STARTTLS, 465 is implicit TLS."},
+    ]
+    return [with_status(field) for field in fields]
+
+
+def with_status(field):
+    """One field, plus whether .env has it — never plus its value."""
+    return dict(field, **envfile.status([field["name"]])[field["name"]])
+
+
+def allowed_env_keys():
+    """Every key this route will write, and no others.
+
+    Built from the roster on each request rather than cached: a fifth
+    account added to accounts.yaml is fillable without restarting the
+    server, and a key that is not an account setting is refused.
+    """
+    keys = {field["name"] for field in SHARED_FIELDS}
+    try:
+        accounts = config.load_roster()
+    except config.ConfigError:
+        return keys
+    for account in accounts:
+        keys.update(field["name"] for field in credential_fields(account))
+    return keys
+
+
+def gmail_credential_state(key):
+    """What the two OAuth tokens for a Gmail account look like right now.
+
+    Gmail has no password to type, so the tab answers the question it can
+    answer: which token is present, and what a missing one costs you.
+    """
+    if not os.path.exists(config.token_path(key)):
+        return {"ok": False,
+                "detail": "No read token. Run fetch_mail.py once to "
+                          "authorise reading this mailbox."}
+    write_state = {
+        "ok": "Write token present and correctly scoped.",
+        "missing": "No write token — Handled and Reply do nothing until you "
+                   "run authorise_write.py.",
+        "unreadable": "The write token is there but could not be read. It "
+                      "may be being rewritten right now; try again.",
+        "under-scoped": "The write token predates sending. Re-run "
+                        "authorise_write.py to add it.",
+    }
+    state = mark_read.token_state(key)
+    return {"ok": True,
+            "detail": "Read token present. "
+                      + write_state.get(state, state)}
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "MailroomCRM/1"
     sys_version = ""
@@ -678,7 +838,8 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         parsed = urlparse(self.path)
         if parsed.path not in (LINK_ROUTE, DROP_ROUTE, MARK_ROUTE, SEND_ROUTE,
-                               CANCEL_ROUTE, SAVE_ROUTE):
+                               CANCEL_ROUTE, SAVE_ROUTE, RECLASSIFY_ROUTE,
+                               CREDENTIALS_ROUTE, TEST_CREDENTIALS_ROUTE):
             self._send(404, {"error": "not found"}, origin)
             return
         try:
@@ -701,6 +862,15 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == SAVE_ROUTE:
             self._save_pending(body, origin)
+            return
+        if parsed.path == RECLASSIFY_ROUTE:
+            self._reclassify(body, origin)
+            return
+        if parsed.path == CREDENTIALS_ROUTE:
+            self._save_credentials(body, origin)
+            return
+        if parsed.path == TEST_CREDENTIALS_ROUTE:
+            self._test_credentials(body, origin)
             return
         if parsed.path == DROP_ROUTE:
             self._drop_chat(body, origin)
@@ -801,6 +971,210 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             db.close()
 
+    # --- bucket corrections -----------------------------------------------
+    #
+    # "This landed in the wrong pile." The rules in mailroom/classify.py
+    # are keywords and domain lists, and the only way to fix one used to be
+    # to edit that file. A correction is stored instead, and replayed above
+    # every rule on the next build.
+    #
+    # Nothing here touches a mailbox, and a correction is not a proposal
+    # against contacts.json — it is a standing fact about sorting, so it
+    # lives in its own table and apply_edits.py never clears it.
+
+    def _reclassify(self, body, origin):
+        """Record, or undo, one bucket correction."""
+        scope = str(body.get("scope") or "sender").strip()
+        match = str(body.get("match") or "").strip()
+        if scope not in store.CORRECTION_SCOPES:
+            self._send(400, {"error": "scope must be one of "
+                                      + ", ".join(store.CORRECTION_SCOPES)},
+                       origin)
+            return
+        if not match:
+            self._send(400, {"error": "match is required"}, origin)
+            return
+
+        clearing = bool(body.get("clear"))
+        bucket = str(body.get("bucket") or "").strip()
+        known = {b["id"] for b in classify.BUCKETS}
+        if not clearing and bucket not in known:
+            # Named explicitly: a mistyped bucket id would otherwise be
+            # stored happily and simply never match anything again.
+            self._send(400, {"error": f"unknown bucket {bucket!r} — expected "
+                                      "one of " + ", ".join(sorted(known))},
+                       origin)
+            return
+
+        try:
+            db = store.open_db()
+        except OSError as exc:
+            self._send(503, {"error": f"cannot open the store: {exc}"}, origin)
+            return
+        try:
+            if clearing:
+                removed = store.drop_correction(db, scope, match)
+                self._send(200, {"ok": True, "cleared": bool(removed),
+                                 "corrections": store.load_corrections(db)},
+                           origin)
+                return
+            store.save_correction(
+                db, scope, match, bucket,
+                was=str(body.get("was") or "") or None,
+                subject=str(body.get("subject") or "")[:200] or None)
+            self._send(200, {"ok": True, "scope": scope, "match": match,
+                             "bucket": bucket,
+                             "corrections": store.load_corrections(db)}, origin)
+        except (ValueError, sqlite3.Error) as exc:
+            self._send(500, {"error": f"could not store it: {exc}"}, origin)
+        finally:
+            db.close()
+
+    def _corrections(self, origin):
+        """Every standing correction, for the page to show and to apply."""
+        try:
+            db = store.open_db()
+        except OSError as exc:
+            self._send(503, {"error": f"cannot open the store: {exc}"}, origin)
+            return
+        try:
+            self._send(200, {"ok": True,
+                             "corrections": store.load_corrections(db)}, origin)
+        finally:
+            db.close()
+
+    # --- credentials -------------------------------------------------------
+    #
+    # A form over .env, and nothing more. The file stays the only place a
+    # password is written and stays gitignored and 0600; this saves the
+    # typing and the "which variable name was it again".
+    #
+    # The one rule that makes this safe to have at all: **a secret is never
+    # sent back to the page.** GET reports set / not set and a length. A
+    # route that could read a password back is a route that can leak one,
+    # and this one cannot.
+
+    def _credentials(self, origin):
+        try:
+            accounts = config.load_roster()
+        except config.ConfigError as exc:
+            self._send(503, {"error": str(exc)}, origin)
+            return
+
+        out = []
+        for account in accounts:
+            entry = {"key": account["key"], "address": account.get("address"),
+                     "label": account.get("label") or account["key"],
+                     "route": account.get("route"),
+                     "fields": credential_fields(account)}
+            if account.get("route") == "gmail":
+                # Gmail carries no password. What it has is two OAuth
+                # tokens, and "which one is missing" is the same question
+                # this tab exists to answer.
+                entry["tokens"] = {
+                    "read": os.path.exists(config.token_path(account["key"])),
+                    "write": mark_read.token_state(account["key"]),
+                }
+            out.append(entry)
+
+        self._send(200, {
+            "ok": True,
+            "accounts": out,
+            "shared": [with_status(field) for field in SHARED_FIELDS],
+            "env_file": envfile.ENV_FILE,
+        }, origin)
+
+    def _save_credentials(self, body, origin):
+        """Write what was typed into .env, and nothing else into it."""
+        values = body.get("values")
+        if not isinstance(values, dict) or not values:
+            self._send(400, {"error": "values must be a non-empty object"},
+                       origin)
+            return
+
+        allowed = allowed_env_keys()
+        changes = {}
+        for key, value in values.items():
+            key = str(key)
+            if key not in allowed:
+                # An allowlist built from the roster, not a pattern match:
+                # this route exists to fill in known account settings, and
+                # it must not become a way to set arbitrary environment
+                # variables for everything else that reads .env.
+                self._send(400, {"error": f"{key} is not a credential this "
+                                          "page manages"}, origin)
+                return
+            # An untouched password box posts nothing at all rather than an
+            # empty string, so "leave it alone" and "clear it" stay
+            # distinguishable. Clearing is an explicit null.
+            changes[key] = None if value is None else str(value)
+
+        try:
+            touched = envfile.update(changes)
+        except envfile.EnvError as exc:
+            self._send(400, {"error": str(exc)}, origin)
+            return
+        except OSError as exc:
+            self._send(500, {"error": f"could not write .env: {exc}"}, origin)
+            return
+
+        # This process read .env at startup, and config.load_dotenv uses
+        # setdefault, so a re-read would not overwrite what is already in
+        # os.environ. Without this, the test button would keep failing
+        # against the old password until the server was restarted.
+        for key, value in changes.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+        self._send(200, {"ok": True, "saved": sorted(touched)}, origin)
+
+    def _test_credentials(self, body, origin):
+        """Try the credentials that are stored, and say what happened.
+
+        A login and a logout. Nothing is fetched, nothing is marked and no
+        mailbox is opened — the question is only whether the server accepts
+        the details, which is the question you have when you have just
+        typed them.
+        """
+        key = str(body.get("account") or "").strip()
+        try:
+            accounts = config.load_roster()
+        except config.ConfigError as exc:
+            self._send(503, {"error": str(exc)}, origin)
+            return
+        account = next((a for a in accounts if a["key"] == key), None)
+        if not account:
+            self._send(404, {"error": f"no account {key!r} in the roster"},
+                       origin)
+            return
+
+        if account.get("route") == "gmail":
+            self._send(200, gmail_credential_state(key), origin)
+            return
+
+        # A failed login is a 200 with ok:false, not an HTTP error: the
+        # request succeeded and the answer is "these details are wrong",
+        # which is information, not a fault in the route.
+        try:
+            creds = config.imap_credentials(account)
+        except config.ConfigError as exc:
+            self._send(200, {"ok": False, "detail": str(exc)}, origin)
+            return
+        try:
+            conn = imap_route.connect(creds)
+        except imap_route.ImapError as exc:
+            self._send(200, {"ok": False, "detail": str(exc)}, origin)
+            return
+        try:
+            conn.logout()
+        except (OSError, imap_route.imaplib.IMAP4.error):
+            pass
+        self._send(200, {"ok": True,
+                         "detail": "Logged in to " + creds["host"] + " as "
+                                   + creds["user"] + "."}, origin)
+
     def _send_reply(self, body, origin):
         """Send one reply to one message. Nothing bulk, nothing scheduled."""
         message_id = str(body.get("message_id") or "").strip()
@@ -890,6 +1264,12 @@ class Handler(BaseHTTPRequestHandler):
 
         if parsed.path == PENDING_ROUTE:
             self._pending(origin)
+            return
+        if parsed.path == CORRECTIONS_ROUTE:
+            self._corrections(origin)
+            return
+        if parsed.path == CREDENTIALS_ROUTE:
+            self._credentials(origin)
             return
         if parsed.path == SUMMARISE_ROUTE:
             self._summarise(parse_qs(parsed.query), origin)

@@ -29,11 +29,13 @@ credential has no path into this file.
 import html
 import json
 import os
+import sqlite3
 import sys
 from collections import Counter, defaultdict
 
 from mailroom import classify as classify_mod
 from mailroom import crm_lookup
+from mailroom import store as store_mod
 from mailroom import whatsapp
 from mailroom.classify import BUCKETS, classify, thread_of
 from mailroom.redact import redact_record, summarise
@@ -52,6 +54,31 @@ BODY_LIMIT = 6000
 
 ROLE_PREFIXES = ("no-reply", "noreply", "no_reply", "donotreply",
                  "do_not_reply", "mailer-daemon", "bounce", "notifications")
+
+
+def load_corrections():
+    """Standing bucket corrections, from the store.
+
+    A correction is the reader saying "that belongs there" in the page. It
+    is replayed by mailroom/classify.py above every rule, which is the whole
+    of the learning: a stated fact, stored once, applied from then on.
+
+    A store that is missing or unreadable is not an error here. The page
+    still builds, the rules still sort, and nothing that was corrected is
+    lost — it is in the database, and the next build with a readable store
+    picks it up again. Refusing to build because an optional table could not
+    be read would be the worse failure.
+    """
+    try:
+        db = store_mod.open_db(create=False)
+    except (OSError, sqlite3.Error):
+        return []
+    try:
+        return store_mod.load_corrections(db)
+    except sqlite3.Error:
+        return []
+    finally:
+        db.close()
 
 
 def crm_for(address):
@@ -231,6 +258,8 @@ def build():
         archive = json.load(handle)
 
     classify_mod.set_correspondents(correspondents(archive["messages"]))
+    corrections = load_corrections()
+    classify_mod.set_corrections(corrections)
     labels = account_labels(archive["messages"])
 
     inbox = [m for m in archive["messages"] if m["direction"] == "inbox"]
@@ -264,6 +293,10 @@ def build():
             "redacted": clean.get("redacted") or {},
             "crm": crm_for(address),
             "bulk": bool(message.get("bulk")),
+            # What a correction can be filed against. Computed here because
+            # the address is already parsed and normalised at this point,
+            # and a second parse in the page would be a second answer.
+            "domain": address.split("@")[-1] if "@" in address else "",
             # Grouping key for the digest. Falls back to the message's own
             # id so a message without a thread is a thread of one and the
             # rendering has no special case.
@@ -303,6 +336,7 @@ def build():
         "distinct_senders": len(senders),
         "crm_senders": len(matched_senders),
         "crm_rows": sum(1 for r in rows if r["crm"]),
+        "corrections": len(corrections),
     }
 
     contacts, contact_meta = load_contacts()
@@ -314,7 +348,7 @@ def build():
         "output": os.path.relpath(OUT_FILE, ROOT),
     }
 
-    page = render_page(rows, stats, contacts)
+    page = render_page(rows, stats, contacts, corrections)
     with open(OUT_FILE, "w") as handle:
         handle.write(page)
     os.chmod(OUT_FILE, 0o600)
@@ -322,9 +356,10 @@ def build():
     report(rows, stats)
 
 
-def render_page(rows, stats, contacts):
+def render_page(rows, stats, contacts, corrections):
     payload = json.dumps({"rows": rows, "buckets": BUCKETS, "stats": stats,
-                          "contacts": contacts},
+                          "contacts": contacts,
+                          "corrections": corrections},
                          ensure_ascii=False)
     # </script> inside message text would close the tag early.
     payload = payload.replace("</", "<\\/")
@@ -342,6 +377,10 @@ def report(rows, stats):
     for bucket in BUCKETS:
         print(f"  {counts[bucket['id']]:4}  {bucket['id']}")
     print()
+    if stats.get("corrections"):
+        print(f"  {stats['corrections']} bucket correction(s) applied "
+              f"above the rules")
+        print()
     print(f"  CRM senders matched   {stats['crm_senders']} of "
           f"{stats['distinct_senders']} distinct")
     print(f"  rows carrying context {stats['crm_rows']} of {stats['total']}")
@@ -567,11 +606,88 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
 
 /* ---- message list ---- */
 .bucket{margin:38px 0 0}
-.bhead{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+
+/* The bucket you are in, kept on screen.
+   Forty rows into a pile, the heading is long gone and one newsletter row
+   looks like every other newsletter row: "which pile am I actually in" had
+   no answer short of scrolling back up. The heading stays put instead, and
+   hands over to the next one as that section arrives.
+
+   --hdr is measured at runtime rather than assumed, for the same reason
+   the CRM column header measures it: the page header wraps to two lines on
+   a narrow window, and a hard-coded offset would either leave a gap or
+   hide the first row behind it.
+
+   The negative margin widens the blurred bar past the rows it covers, so
+   nothing shows through at the edges. It stays inside main's 28px padding,
+   so it cannot cause a horizontal scrollbar. */
+.bhead{position:sticky;top:var(--hdr,54px);z-index:6;
+  display:flex;align-items:center;gap:11px;flex-wrap:wrap;
+  margin:0 -10px;padding:10px;
+  background:rgba(19,19,19,.88);backdrop-filter:blur(12px);
+  -webkit-backdrop-filter:blur(12px);
+  border-bottom:1px solid transparent;transition:border-color .14s}
+/* Only once it has actually stuck. A rule under every heading all the time
+   is noise; this line is what says the bar is floating over rows rather
+   than sitting in the flow with them. */
+.bhead.stuck{border-bottom-color:var(--border)}
 .bhead h2{font:600 20px/1.2 var(--font-display);letter-spacing:-0.02em;margin:0}
 .bhead .n{color:var(--muted);font-family:var(--font-mono);font-size:12px}
+/* The bucket's own colour, so the bar is identified before it is read —
+   the same colour the filter pill for this bucket carries. */
+.bhead .bdot{width:9px;height:9px;border-radius:50%;flex:none;
+  background:var(--bc,var(--muted))}
+.bhead .btop{margin-left:auto;background:none;border:0;cursor:pointer;
+  color:var(--muted);font:400 12px/1 var(--font-mono);letter-spacing:.06em;
+  padding:5px 7px;border-radius:var(--r-sm)}
+.bhead .btop:hover{color:var(--ink);background:var(--surface-high)}
 .lock{color:var(--mint);font-weight:500}
 .bnote{color:var(--muted);font-size:14px;margin:6px 0 16px;max-width:80ch}
+
+/* ---- correcting a bucket ----------------------------------------------
+   The rules in mailroom/classify.py are keywords and domain lists, so some
+   mail lands in the wrong pile. Saying so is one click, on the line that
+   already explains why it was filed where it was — the correction belongs
+   next to the reasoning it corrects. */
+.fixb{background:none;border:1px solid var(--border);border-radius:9999px;
+  color:var(--muted);cursor:pointer;margin-left:9px;padding:3px 10px;
+  font:400 11px/1.5 var(--font-mono);letter-spacing:.06em;
+  text-transform:uppercase}
+.fixb:hover{border-color:var(--border-strong);color:var(--ink)}
+.fix{display:none;margin-top:12px;padding:13px 15px;
+  background:var(--surface-lowest);border:1px solid var(--border);
+  border-radius:var(--r)}
+.fix.on{display:block}
+.fix .fl{color:var(--muted);font-size:13px;margin-bottom:9px}
+.fix .fb{display:flex;gap:7px;flex-wrap:wrap;margin-bottom:12px}
+.fix .fb button{display:flex;align-items:center;gap:7px;cursor:pointer;
+  background:var(--surface);border:1px solid var(--border);
+  border-radius:9999px;padding:7px 13px;color:var(--ink);
+  font:400 13px/1 var(--font-body)}
+.fix .fb button:hover{border-color:var(--border-strong);
+  background:var(--surface-high)}
+.fix .fb button .dot{flex:none}
+.fix .fs{display:flex;gap:14px;flex-wrap:wrap;color:var(--muted);
+  font-size:13px}
+.fix .fs label{display:flex;align-items:center;gap:7px;cursor:pointer}
+.fix input[type=radio]{appearance:none;-webkit-appearance:none;margin:0;
+  width:14px;height:14px;flex:none;border:1px solid var(--border-strong);
+  border-radius:50%;background:var(--bg);cursor:pointer;display:grid;
+  place-content:center}
+.fix input[type=radio]:checked{border-color:var(--mint)}
+.fix input[type=radio]:checked::after{content:"";width:6px;height:6px;
+  border-radius:50%;background:var(--mint)}
+/* A message sitting somewhere because you put it there, not because a rule
+   guessed. Worth marking on the row: it is the one label on this page that
+   came from a person. */
+.tag.moved{background:var(--indigo-fill);color:#a5a7f8}
+.corr{display:flex;align-items:center;gap:10px;padding:9px 0;
+  border-bottom:1px solid var(--border);font-size:13px;flex-wrap:wrap}
+.corr:last-child{border-bottom:none}
+.corr .cm{font-family:var(--font-mono);font-size:12px;color:var(--ink);
+  overflow:hidden;text-overflow:ellipsis}
+.corr .cs{color:var(--muted);font-size:12px}
+.corr .cx{margin-left:auto}
 
 .msg{background:var(--surface);border:1px solid var(--border);
   border-radius:var(--r);margin-bottom:8px;overflow:hidden;
@@ -991,6 +1107,97 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 .hbar code{background:rgba(0,0,0,.28);padding:1px 5px;border-radius:var(--r-sm);
   font-family:var(--font-mono);font-size:12px}
 
+/* ---- health, folded up -------------------------------------------------
+   These were full-width bars, stacked, above every tab. Three of them —
+   stale page, an account that failed, an account with a warning — pushed
+   the actual mail below the fold on a laptop screen, every single day,
+   including the days when the answer was "yes, still the same warning".
+
+   A pill each now, in one row, opening on click. The wording in the pill
+   is the whole finding: "2 accounts need attention", "3 days old". What
+   opens is the detail — which account, which error, what to run — which is
+   what you want once, not on every page load.
+
+   A failed fetch opens itself. The page is missing mail in that state and
+   showing it as a closed pill would be understating it: the detail is not
+   a footnote, it is what the page cannot show you. */
+.hrow{display:flex;gap:8px;flex-wrap:wrap;margin-top:18px;align-items:flex-start}
+details.hpill{border:1px solid rgba(255,180,171,.3);background:var(--error-fill);
+  color:var(--error);border-radius:9999px;font-size:13px;max-width:100%}
+details.hpill[open]{border-radius:var(--r);flex:1 1 100%;padding-bottom:11px}
+details.hpill.warn{border-color:rgba(245,197,99,.32);
+  background:rgba(245,197,99,.1);color:#f5c563}
+details.hpill summary{cursor:pointer;padding:7px 14px;display:flex;
+  align-items:center;gap:8px;list-style:none;user-select:none;
+  font-weight:500}
+details.hpill summary::-webkit-details-marker{display:none}
+details.hpill summary::after{content:"";width:5px;height:5px;flex:none;
+  border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;
+  transform:rotate(45deg) translate(-1px,-1px);opacity:.65;
+  transition:transform .14s}
+details.hpill[open] summary::after{transform:rotate(-135deg) translate(-2px,-2px)}
+details.hpill .hbody{padding:2px 15px 0 15px;color:var(--muted-bright);
+  font-size:13px;line-height:1.55}
+details.hpill .hdet{margin-top:4px}
+details.hpill code{background:rgba(0,0,0,.28);padding:1px 5px;
+  border-radius:var(--r-sm);font-family:var(--font-mono);font-size:12px}
+
+/* ---- redaction, folded up ---------------------------------------------
+   Same problem, smaller box, opened far more often: every message with a
+   pattern match carried four lines of caveat above its body. The caveat
+   has to stay — a reader who takes this page as scrubbed will eventually
+   paste a secret, and that is the whole reason the wording is what it is —
+   but it does not have to be re-read every time a message is opened.
+
+   The summary keeps the finding ("2× email removed"). The caveat is one
+   click away, and the marker in the text stays exactly as visible as it
+   was. */
+details.redbox{background:var(--error-fill);
+  border:1px solid rgba(255,180,171,.22);border-radius:9999px;
+  margin:16px 0;font-size:13px;color:var(--error);display:inline-block;
+  max-width:100%}
+details.redbox[open]{border-radius:var(--r);display:block;padding-bottom:11px}
+details.redbox summary{cursor:pointer;padding:6px 13px;list-style:none;
+  display:flex;align-items:center;gap:8px;user-select:none}
+details.redbox summary::-webkit-details-marker{display:none}
+details.redbox summary::after{content:"";width:5px;height:5px;flex:none;
+  border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;
+  transform:rotate(45deg) translate(-1px,-1px);opacity:.65;
+  transition:transform .14s}
+details.redbox[open] summary::after{transform:rotate(-135deg) translate(-2px,-2px)}
+details.redbox .rbody{padding:0 14px}
+details.redbox b{color:var(--error)}
+
+/* ---- credentials -------------------------------------------------------
+   A form over .env. Values are typed here and written there; nothing is
+   stored in the browser and no secret is ever sent back to this page. */
+.cred{border-top:1px solid var(--border);padding-top:16px;margin-top:16px}
+.cred:first-of-type{border-top:none;padding-top:0;margin-top:0}
+.cred .ch{display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+  margin-bottom:4px}
+.cred .ch b{color:var(--primary);font-weight:600}
+.cred .ca{color:var(--muted);font:400 12px/1.5 var(--font-mono)}
+.cfields{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));
+  gap:12px;margin:12px 0 0}
+.cf label{display:block;font-family:var(--font-mono);font-size:11px;
+  font-weight:600;letter-spacing:.1em;text-transform:uppercase;
+  color:var(--muted);margin-bottom:5px}
+.cf input{width:100%;padding:9px 12px;border:1px solid var(--border);
+  border-radius:var(--r);background:var(--surface-lowest);color:var(--ink);
+  font:400 14px/1.4 var(--font-body)}
+.cf input:focus{outline:none;border-color:var(--primary);
+  box-shadow:0 0 0 3px rgba(255,255,255,.06)}
+.cf .cd{color:var(--muted);font-size:12px;margin-top:5px;line-height:1.45}
+.cf .cset{color:var(--mint);font-family:var(--font-mono);font-size:11px;
+  letter-spacing:.06em;text-transform:uppercase}
+.cf .cmiss{color:#f5c563;font-family:var(--font-mono);font-size:11px;
+  letter-spacing:.06em;text-transform:uppercase}
+.cactions{display:flex;gap:9px;align-items:center;flex-wrap:wrap;
+  margin-top:14px}
+.cresult{font-size:13px;color:var(--muted)}
+.cresult.ok{color:var(--mint)}
+.cresult.bad{color:var(--error)}
+
 /* ---- chat profile ---- */
 /* ---- dropping a chat export on a contact ----
    The panel is the drop target, not this box: aiming for a small rectangle
@@ -1312,17 +1519,24 @@ function redBlock(r){
   const kinds=Object.entries(r.redacted||{});
   if(!kinds.length) return '';
   const parts=kinds.map(([k,n])=>`${n}&times; ${esc(k)}`).join(', ');
-  return `<div class="redbox">
-    <b>Pattern matches removed here:</b> ${parts}.
+  /* The finding is in the summary, so it is still readable at a glance and
+     still names what matched. What folds away is the caveat — four lines
+     that are identical on every message and were being re-read every time
+     one was opened. The marks in the text itself are untouched. */
+  return `<details class="redbox">
+    <summary><b>Pattern matches removed here:</b> ${parts}</summary>
+    <div class="rbody">
     <span class="caveat">Detection is best-effort. These are the strings that
     matched a rule — an unlabelled secret can pass through, and a harmless
     string that looks credential-shaped gets removed anyway. Absence of a
     marker is not evidence that a message is clean.</span>
-    The archive on disk still holds the original; only this page is filtered.</div>`;
+    The archive on disk still holds the original; only this page is
+    filtered.</div></details>`;
 }
 
 function msgHtml(r,i){
-  const hot = r.bucket==='needsyou';
+  const hot = bucketOf(r)==='needsyou';
+  const moved = correctionFor(r);
   const done = HANDLED.has(r.id);
   return `<div class="msg${hot?' hot':''}${done?' done':''}" id="m${i}">
     <div class="row" onclick="toggle(${i})">
@@ -1334,6 +1548,7 @@ function msgHtml(r,i){
           ${r.thread?`<span class="tag">${esc(r.thread)}</span>`:''}
           <span class="tag acct">${esc(r.account||'')}</span>
           ${Object.keys(r.redacted||{}).length?'<span class="tag red">redacted</span>':''}
+          ${moved?`<span class="tag moved" title="You filed this here, not a rule">moved</span>`:''}
         </div>
         <div class="subj">${withMarks(r.subject)}</div>
         <div class="snip">${withMarks(r.snippet)}</div>
@@ -1356,8 +1571,12 @@ function msgHtml(r,i){
       ${redBlock(r)}
       <pre class="txt">${withMarks(r.body)||'<i>No plain-text body stored.</i>'}</pre>
       <div class="meta">
-        ${esc(r.email)} &middot; filed here because ${esc(r.reason)}
+        ${esc(r.email)} &middot; filed here because ${esc(reasonOf(r))}
+        <button class="fixb" onclick="event.stopPropagation();openFix(${i})"
+          title="Move this to another bucket, and teach the classifier"
+          >Wrong bucket?</button>
       </div>
+      ${fixHtml(r,i)}
       ${replyBlock(r,i)}
     </div>
   </div>`;
@@ -1474,8 +1693,8 @@ function flashAct(i,word){
 function render(){
   const s=DATA.stats;
   const live=DATA.rows.filter(r=>!HANDLED.has(r.id));
-  const shown=live.filter(r=>!off.has(r.bucket));
-  const need=live.filter(r=>r.bucket==='needsyou').length;
+  const shown=live.filter(r=>!off.has(bucketOf(r)));
+  const need=live.filter(r=>bucketOf(r)==='needsyou').length;
   const unread=shown.filter(r=>r.unread).length;
   const doneCount=DATA.rows.length-live.length;
 
@@ -1517,7 +1736,7 @@ function render(){
      target — using one click for both meant the obvious gesture on a
      heading did the one thing you did not want. */
   document.getElementById('pills').innerHTML = DATA.buckets.map(b=>{
-    const n=live.filter(r=>r.bucket===b.id).length;
+    const n=live.filter(r=>bucketOf(r)===b.id).length;
     if(!n) return '';
     return `<span class="pill${off.has(b.id)?' off':''}">
       <button class="dot" style="background:${off.has(b.id)?'transparent':b.color};
@@ -1530,17 +1749,24 @@ function render(){
   document.getElementById('list').innerHTML = DATA.buckets.map(b=>{
     if(off.has(b.id)) return '';
     const items=(PREFS.showHandled?DATA.rows:live)
-      .filter(r=>r.bucket===b.id);
+      .filter(r=>bucketOf(r)===b.id);
     if(!items.length) return '';
     const groups=threadGroups(items);
     return `<section class="bucket" id="b-${b.id}">
-      <div class="bhead"><h2>${b.name}</h2><span class="n">${items.length}</span></div>
+      <div class="bhead" style="--bc:${b.color}">
+        <span class="bdot"></span>
+        <h2>${b.name}</h2><span class="n">${items.length}</span>
+        <button class="btop" onclick="toTop()"
+          title="Back to the top of the page">top &uarr;</button>
+      </div>
       <div class="bnote">${b.note}</div>
       ${groups.map(threadHtml).join('')}
     </section>`;
   }).join('') || `<p class="empty">${live.length
     ? 'Every bucket is hidden.'
     : 'Everything is handled. Nothing is waiting on you.'}</p>`;
+
+  scheduleStuck();
 
   const rd=Object.entries(s.redaction||{})
     .sort((a,b)=>b[1]-a[1]).map(([k,n])=>`${n} ${k}`).join(', ');
@@ -1574,43 +1800,56 @@ function fetchAgeHours(){
   return (Date.now()-t)/3600000;
 }
 
+/* One pill. Everything is closed by default, including a failed fetch:
+   the summary line carries the whole finding — "2 of 4 accounts did not
+   fetch" is not a smaller statement for being one line — and what folds
+   away is the raw error, which is read once and then re-read every day
+   for no reason. The red pill is what keeps it impossible to miss. */
+function hPill(cls,label,body,open){
+  return `<details class="hpill${cls?' '+cls:''}"${open?' open':''}>
+    <summary>${label}</summary>
+    <div class="hbody">${body}</div></details>`;
+}
+
 function renderHealth(){
   const s=DATA.stats;
   const bad=(s.accounts_detail||[]).filter(a=>!a.ok);
   const warned=(s.accounts_detail||[]).filter(a=>a.ok&&(a.warnings||[]).length);
   const age=fetchAgeHours();
-  const bars=[];
+  const pills=[];
 
   if(age!==null && age>14){
     const days=Math.floor(age/24);
-    bars.push(`<div class="hbar warn"><div><b>This page is
-      ${days>=1?`${days} day${days===1?'':'s'}`:`${Math.round(age)} hours`}
-      old.</b>The scheduled refresh runs at 08:00, 12:00, 16:00 and 20:00.
-      If it has stopped, check <code>data/refresh.log</code> or run
-      <code>./venv/bin/python install_agent.py --status</code>.</div></div>`);
+    pills.push(hPill('warn',
+      `This page is ${days>=1?`${days} day${days===1?'':'s'}`
+                            :`${Math.round(age)} hours`} old`,
+      `The scheduled refresh runs at 08:00, 12:00, 16:00 and 20:00.
+       If it has stopped, check <code>data/refresh.log</code> or run
+       <code>./venv/bin/python install_agent.py --status</code>.`, false));
   }
 
   if(bad.length){
-    bars.push(`<div class="hbar"><div><b>${bad.length} of
-      ${(s.accounts_detail||[]).length} accounts did not fetch.</b>
-      What you see below is missing their mail — it is not an empty inbox.
-      ${bad.map(a=>`<div class="hdet"><code>${esc(a.key)}</code>
-        ${esc(a.address||'')} — ${esc(String(a.error||'failed')
-          .replace(/^\w*Error:\s*/,''))}</div>`).join('')}
-      </div></div>`);
+    pills.push(hPill('',
+      `${bad.length} of ${(s.accounts_detail||[]).length} accounts did not fetch`,
+      `What you see below is missing their mail — it is not an empty inbox.
+       ${bad.map(a=>`<div class="hdet"><code>${esc(a.key)}</code>
+         ${esc(a.address||'')} — ${esc(String(a.error||'failed')
+           .replace(/^\w*Error:\s*/,''))}</div>`).join('')}`, false));
   }
 
   if(warned.length){
-    bars.push(`<div class="hbar warn"><div><b>${warned.length} account
-      needs attention.</b>
-      ${warned.map(a=>(a.warnings||[]).map(w=>
+    const n=warned.reduce((t,a)=>t+(a.warnings||[]).length,0);
+    pills.push(hPill('warn',
+      `${n} warning${n===1?'':'s'} on ${warned.length} account${
+        warned.length===1?'':'s'}`,
+      warned.map(a=>(a.warnings||[]).map(w=>
         `<div class="hdet"><code>${esc(a.key)}</code> ${esc(w)}</div>`
-      ).join('')).join('')}
-      </div></div>`);
+      ).join('')).join(''), false));
   }
 
   document.getElementById('health').innerHTML =
-    bars.length?`<div class="health">${bars.join('')}</div>`:'';
+    pills.length?`<div class="health"><div class="hrow">${
+      pills.join('')}</div></div>`:'';
 }
 
 /* ---- follow-up dates ---------------------------------------------------
@@ -1854,7 +2093,7 @@ function fetchNow(){
 }
 
 function handleAllShown(){
-  const shown=DATA.rows.filter(r=>!off.has(r.bucket) && !HANDLED.has(r.id));
+  const shown=DATA.rows.filter(r=>!off.has(bucketOf(r)) && !HANDLED.has(r.id));
   if(!shown.length) return;
   askModal(`Mark ${shown.length} message${shown.length===1?'':'s'} handled?`,
     `Everything currently showing. ${shown.filter(r=>r.unread).length} of them
@@ -2141,6 +2380,214 @@ let ADDED = loadJson(ADD_KEY,[]);
    still not dealt with, which is most of what makes an inbox feel full. */
 let HANDLED = new Set(loadJson(HANDLED_KEY,[]));
 let MERGES = loadJson(MERGE_KEY,[]);
+
+/* ==================================================================
+   BUCKET CORRECTIONS
+
+   The classifier is keyword rules and domain lists (mailroom/classify.py),
+   so some mail lands in the wrong pile. This is how you say so, and how
+   saying so sticks.
+
+   A correction is a fact, stored once and replayed above every rule from
+   then on — build_app.py reads them back out of the store and hands them
+   to the classifier before a single message is sorted. There is no model
+   and there does not need to be one: a stated fact can be read, explained
+   in one line, and undone. A model trained on a handful of corrections
+   could do none of those, and could quietly re-learn the thing you just
+   corrected.
+
+   Three scopes, narrowest first:
+     message  this one message
+     sender   every message from that address
+     domain   every message from that domain
+
+   Scope is the difference between a fix and a rule. "This invoice is not
+   music" is one message. "Everything from this label is music" is the one
+   worth keeping, and it is what makes the next fetch land right without
+   you touching it.
+   ================================================================== */
+const CORR_KEY='mailroom.corrections.v1';
+const RECLASSIFY_URL='http://127.0.0.1:8765/mail/reclassify';
+const CORRECTIONS_URL='http://127.0.0.1:8765/mail/corrections';
+
+/* Indexed by scope for lookup. The build-time set is the starting point —
+   those are already baked into r.bucket — and anything corrected since
+   this page was generated is layered on top. Applying a baked-in one twice
+   is a no-op, which is why there is one code path rather than two. */
+let CORR={message:{},sender:{},domain:{}};
+
+function indexCorrections(rows){
+  const out={message:{},sender:{},domain:{}};
+  (rows||[]).forEach(c=>{
+    if(!c||!out[c.scope]) return;
+    out[c.scope][c.scope==='message'?c.match:String(c.match||'').toLowerCase()]=c;
+  });
+  return out;
+}
+
+function correctionFor(r){
+  return CORR.message[r.id]
+      || CORR.sender[(r.email||'').toLowerCase()]
+      || CORR.domain[(r.domain||'').toLowerCase()]
+      || null;
+}
+
+/* The bucket a row is actually in. Every read of a row's pile goes through
+   here rather than through r.bucket, so a correction moves the message the
+   moment it is made instead of at the next build. */
+function bucketOf(r){
+  const c=correctionFor(r);
+  return (c && c.bucket) || r.bucket;
+}
+
+function reasonOf(r){
+  const c=correctionFor(r);
+  if(!c) return r.reason;
+  if(c.scope==='message') return 'you filed this message here';
+  if(c.scope==='sender') return 'you file mail from '+c.match+' here';
+  return 'you file mail from '+c.match+' here';
+}
+
+function bucketById(id){
+  return DATA.buckets.find(b=>b.id===id) || {id:id,name:id,color:'#6b7280'};
+}
+
+/* Written locally first and posted second, deliberately in that order: the
+   message moves under the cursor immediately, and a server that is not
+   running costs you a banner rather than the correction. The local copy is
+   what the next load replays if the post never landed. */
+function saveCorrections(){
+  const flat=[];
+  for(const scope of ['message','sender','domain'])
+    for(const key of Object.keys(CORR[scope])) flat.push(CORR[scope][key]);
+  try{ localStorage.setItem(CORR_KEY,JSON.stringify(flat)); }catch(e){}
+}
+
+function postCorrection(payload){
+  return fetch(RECLASSIFY_URL,{method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(payload)})
+    .then(r=>r.json().catch(()=>({})).then(j=>{
+      if(!r.ok) throw new Error(j.error||('HTTP '+r.status));
+      return j;
+    }));
+}
+
+/* What a correction is filed against, for each scope. */
+function matchFor(r,scope){
+  if(scope==='message') return r.id;
+  if(scope==='sender') return (r.email||'').toLowerCase();
+  return (r.domain||'').toLowerCase();
+}
+
+function correct(i,bucket){
+  const r=DATA.rows[i];
+  if(!r) return;
+  const scope=(document.querySelector(
+    'input[name="fixscope'+i+'"]:checked')||{}).value||'sender';
+  const match=matchFor(r,scope);
+  if(!match){
+    notify('Nowhere to file it',
+      'This message has no address to attach a correction to. '
+      + 'Correct just this message instead.',{kind:'bad'});
+    return;
+  }
+  const was=bucketOf(r);
+  const entry={scope:scope,match:match,bucket:bucket,was:was,
+               subject:r.subject,at:new Date().toISOString()};
+  const previous=CORR[scope][match];
+  CORR[scope][match]=entry;
+  saveCorrections();
+  closeFix(i);
+  render();
+
+  const target=bucketById(bucket);
+  const scopeWords={
+    message:'This message only.',
+    sender:'Everything from '+match+' goes here from now on.',
+    domain:'Everything from '+match+' goes here from now on.'};
+  notify('Moved to '+stripTags(target.name),
+    scopeWords[scope]+' The classifier picks this up on the next build; '
+    + 'the page has already moved it.',
+    {kind:'ok', action:{label:'Undo', fn:(id)=>{
+      if(previous) CORR[scope][match]=previous; else delete CORR[scope][match];
+      saveCorrections(); render(); dropToast(id);
+      postCorrection(previous
+        ? Object.assign({},previous)
+        : {scope:scope,match:match,clear:true}).catch(()=>{});
+    }}});
+
+  postCorrection(entry)
+    .then(j=>{ if(j&&j.corrections){ CORR=indexCorrections(j.corrections);
+                                     saveCorrections(); } })
+    .catch(err=>notify('Correction not stored',
+      'It has moved on this page, but nothing answered on '
+      + '<code>127.0.0.1:8765</code>, so the classifier will not learn it '
+      + 'until the store is reachable. Start it with '
+      + '<code>./venv/bin/python serve.py</code>.',
+      {kind:'bad',html:true}));
+}
+
+function forgetCorrection(scope,match){
+  const entry=CORR[scope] && CORR[scope][match];
+  if(!entry) return;
+  delete CORR[scope][match];
+  saveCorrections();
+  render(); renderSettings();
+  postCorrection({scope:scope,match:match,clear:true})
+    .catch(()=>notify('Not stored','The correction is gone from this page '
+      + 'but the store did not answer, so it may come back on reload.',
+      {kind:'bad'}));
+}
+
+/* Bucket names carry markup (&amp;, and the "Never auto-drafted" span), so
+   anywhere one is used as plain text it has to be flattened first. */
+function stripTags(html){
+  const d=document.createElement('div');
+  d.innerHTML=html||'';
+  return d.textContent||'';
+}
+
+function openFix(i){
+  const box=document.getElementById('fix'+i);
+  if(!box) return;
+  box.classList.toggle('on');
+}
+function closeFix(i){
+  const box=document.getElementById('fix'+i);
+  if(box) box.classList.remove('on');
+}
+
+/* The picker. Built on open rather than with every row: eight buttons and
+   three radios on 144 messages is 1,500 nodes nobody has asked to see. */
+function fixHtml(r,i){
+  const here=bucketOf(r);
+  const current=correctionFor(r);
+  const choices=DATA.buckets.filter(b=>b.id!==here).map(b=>
+    `<button onclick="correct(${i},'${b.id}')">
+       <span class="dot" style="background:${b.color}"></span>
+       ${b.name}</button>`).join('');
+  const scopes=[];
+  if(r.email) scopes.push(
+    `<label><input type="radio" name="fixscope${i}" value="sender" checked>
+       everything from ${esc(r.email)}</label>`);
+  if(r.domain) scopes.push(
+    `<label><input type="radio" name="fixscope${i}" value="domain">
+       everything from @${esc(r.domain)}</label>`);
+  scopes.push(
+    `<label><input type="radio" name="fixscope${i}" value="message"${
+       r.email?'':' checked'}> just this message</label>`);
+  return `<div class="fix" id="fix${i}" onclick="event.stopPropagation()">
+    <div class="fl">Where does it belong?</div>
+    <div class="fb">${choices}</div>
+    <div class="fs">${scopes.join('')}</div>
+    ${current?`<div class="fl" style="margin:11px 0 0">
+      Currently here because you said so.
+      <button class="fixb" onclick="forgetCorrection('${current.scope}',
+        '${esc(String(current.match)).replace(/'/g,"\\'")}')"
+        >Undo that</button></div>`:''}
+  </div>`;
+}
 
 /* ==================================================================
    WRITE-THROUGH
@@ -2680,6 +3127,35 @@ function colHead(){
     ${th('st','Status','st')}
   </div>`;
 }
+
+/* Back to the top, from a bucket bar 40 rows down. The bar is where you
+   look when you want to know where you are, so it is also where the way
+   out belongs. */
+function toTop(){
+  window.scrollTo({top:0,behavior:'smooth'});
+}
+
+/* A bucket bar only draws its underline once it is actually floating over
+   rows. Measured against the same --hdr the CSS uses, so the two cannot
+   disagree, and throttled to one check per frame — this runs on scroll,
+   which is the one place where a wasted layout read is felt. */
+let stuckPending=false;
+function markStuck(){
+  stuckPending=false;
+  const offset=parseFloat(getComputedStyle(document.documentElement)
+    .getPropertyValue('--hdr'))||54;
+  document.querySelectorAll('#list .bhead').forEach(el=>{
+    el.classList.toggle('stuck',
+      el.getBoundingClientRect().top<=offset+1);
+  });
+}
+function scheduleStuck(){
+  if(stuckPending) return;
+  stuckPending=true;
+  requestAnimationFrame(markStuck);
+}
+window.addEventListener('scroll',scheduleStuck,{passive:true});
+window.addEventListener('resize',scheduleStuck);
 
 /* The page header is sticky and wraps on narrow windows, so the offset the
    column header must sit below is measured rather than assumed. */
@@ -4440,6 +4916,26 @@ function renderSettings(){
     </div>
 
     <div class="card">
+      <h3>Bucket corrections</h3>
+      <p>Mail that was filed in the wrong pile, and where you said it
+         belongs. These are replayed <b>above every rule</b> in
+         <code class="path">mailroom/classify.py</code> on the next build,
+         so the classifier sorts the next fetch the way you sorted this
+         one.</p>
+      ${correctionsHtml()}
+      <p class="hint" style="display:block;margin-top:12px">Stored in
+         <code class="path">data/mailroom.db</code>, not in this browser,
+         and never cleared by <code class="path">apply_edits.py</code> —
+         a correction is a standing fact about sorting, not a proposal
+         against a contact.</p>
+    </div>
+
+    <div class="card" id="credCard">
+      <h3>Credentials</h3>
+      <p>Loading…</p>
+    </div>
+
+    <div class="card">
       <h3>Display</h3>
       <div class="opt">
         <input type="checkbox" id="p_ev" ${PREFS.showEvidence?'checked':''}
@@ -4476,6 +4972,234 @@ function renderSettings(){
          on this machine. The one route that leaves it is the per-contact chat
          summary, which you press deliberately and which redacts first.</p>
     </div>`;
+
+  renderCredentials();
+}
+
+/* ---- corrections, listed so they can be undone ------------------------
+   A correction that cannot be found again is a rule nobody can audit. */
+function correctionsHtml(){
+  const all=[];
+  for(const scope of ['message','sender','domain'])
+    for(const key of Object.keys(CORR[scope])) all.push(CORR[scope][key]);
+  if(!all.length) return `<p class="hint" style="display:block">Nothing
+    corrected yet. Open a message that is in the wrong pile and press
+    <b>Wrong bucket?</b> under its body.</p>`;
+  all.sort((a,b)=>String(b.at||'').localeCompare(String(a.at||'')));
+  const words={message:'this message',sender:'sender',domain:'domain'};
+  return all.map(c=>{
+    const b=bucketById(c.bucket);
+    const what=c.scope==='message'
+      ? (c.subject||c.match) : c.match;
+    return `<div class="corr">
+      <span class="dot" style="background:${b.color}"></span>
+      <span class="cm">${esc(String(what).slice(0,70))}</span>
+      <span class="cs">&rarr; ${b.name} · ${words[c.scope]}${
+        c.was?` · was ${esc(stripTags(bucketById(c.was).name))}`:''}</span>
+      <button class="fixb cx" onclick="forgetCorrection('${c.scope}',
+        '${esc(String(c.match)).replace(/'/g,"\\'")}')">Undo</button>
+    </div>`;
+  }).join('');
+}
+
+/* ---- credentials -------------------------------------------------------
+   The .env file, as a form. Nothing is kept in the browser: the values go
+   straight to serve.py, which writes them into .env and answers with what
+   is set — never with what it says.
+
+   A password box is always empty on load, even when one is stored. There
+   is no route that could fill it in, which is deliberate: a page that can
+   show you the password is a page that can leak it. An empty box means
+   "leave it alone", so saving a changed host does not wipe the password
+   sitting next to it. */
+const CREDENTIALS_URL='http://127.0.0.1:8765/settings/credentials';
+const TEST_CREDENTIALS_URL='http://127.0.0.1:8765/settings/test-credentials';
+let CREDS=null;
+
+function renderCredentials(){
+  const card=document.getElementById('credCard');
+  if(!card) return;
+  fetch(CREDENTIALS_URL,{cache:'no-store'})
+    .then(r=>r.json().catch(()=>({})).then(j=>{
+      if(!r.ok) throw new Error(j.error||('HTTP '+r.status));
+      return j;
+    }))
+    .then(j=>{ CREDS=j; card.innerHTML=credentialsHtml(j); })
+    .catch(err=>{
+      card.innerHTML=`<h3>Credentials</h3>
+        <p>Nothing answered on <code class="path">127.0.0.1:8765</code>, so
+           the credentials cannot be read or changed from here. Start it with
+           <code class="path">./venv/bin/python serve.py</code>, or edit
+           <code class="path">.env</code> by hand.</p>
+        <p class="hint" style="display:block">${esc(String(err.message||err))}</p>`;
+    });
+}
+
+function credField(f){
+  const id='cred_'+f.name;
+  const state=f.secret
+    ? (f.set?`<span class="cset">stored (${f.length} characters)</span>`
+            :`<span class="cmiss">not set</span>`)
+    : '';
+  return `<div class="cf">
+    <label for="${id}">${esc(f.label)}${
+      f.required?'':' <span style="opacity:.6">(optional)</span>'}</label>
+    <input id="${id}" type="${f.kind==='password'?'password':
+                              f.kind==='number'?'text':'text'}"
+      autocomplete="off" spellcheck="false"
+      placeholder="${esc(f.secret&&f.set?'••••••••  (unchanged)':(f.placeholder||''))}"
+      value="${f.secret?'':esc(f.value||'')}">
+    <div class="cd">${state}${state&&f.hint?' — ':''}${esc(f.hint||'')}</div>
+  </div>`;
+}
+
+function credentialsHtml(j){
+  const accounts=(j.accounts||[]).map(a=>{
+    const fields=(a.fields||[]).map(credField).join('');
+    const gmail=a.route==='gmail';
+    const tokens=a.tokens||{};
+    const body=gmail
+      ? `<p>Gmail has no password to type — it authorises in the browser and
+           stores two tokens. Read is minted by
+           <code class="path">fetch_mail.py</code>, write by
+           <code class="path">authorise_write.py</code>.</p>
+         <dl class="kv">
+           <dt>Read token</dt><dd>${tokens.read?'present':
+             '<b style="color:var(--error)">missing</b>'}</dd>
+           <dt>Write token</dt><dd>${esc(tokens.write||'—')}</dd>
+         </dl>`
+      : `<div class="cfields">${fields}</div>`;
+    return `<div class="cred" data-account="${esc(a.key)}">
+      <div class="ch"><b>${esc(a.label)}</b>
+        <span class="ca">${esc(a.address||'')}</span>
+        <span class="tag acct">${esc(a.route||'')}</span></div>
+      ${body}
+      <div class="cactions">
+        ${gmail?'':`<button class="btn primary"
+           onclick="saveCredentials('${esc(a.key)}')">Save</button>`}
+        <button class="btn" onclick="testCredentials('${esc(a.key)}')">
+          Test connection</button>
+        <span class="cresult" id="cres_${esc(a.key)}"></span>
+      </div>
+    </div>`;
+  }).join('');
+
+  const shared=(j.shared||[]).map(credField).join('');
+
+  return `<h3>Credentials</h3>
+    <p>Typed here, written to <code class="path">.env</code> — which is
+       gitignored, mode 600, and still the only place a password is kept.
+       Nothing is stored in this browser, and a stored password is never
+       sent back to this page: an empty box means <b>leave it as it
+       is</b>.</p>
+    ${accounts}
+    <div class="cred">
+      <div class="ch"><b>Shared</b>
+        <span class="ca">not tied to one account</span></div>
+      <div class="cfields">${shared}</div>
+      <div class="cactions">
+        <button class="btn primary" onclick="saveCredentials('')">Save</button>
+        <span class="cresult" id="cres_"></span>
+      </div>
+    </div>
+    <p class="hint" style="display:block;margin-top:14px">Changes take
+       effect for the running endpoint immediately. A fetch already in
+       flight keeps the settings it started with.</p>`;
+}
+
+/* Which boxes belong to which account, without trusting the DOM order. */
+function credFieldsFor(key){
+  if(!CREDS) return [];
+  if(!key) return CREDS.shared||[];
+  const account=(CREDS.accounts||[]).find(a=>a.key===key);
+  return account?(account.fields||[]):[];
+}
+
+function saveCredentials(key){
+  const fields=credFieldsFor(key);
+  const values={};
+  fields.forEach(f=>{
+    const el=document.getElementById('cred_'+f.name);
+    if(!el) return;
+    const typed=el.value;
+    /* An untouched password box is empty and means nothing: sending "" for
+       it would clear a working password because the reader changed the
+       port. Only a box with something in it is a change. */
+    if(f.secret && typed==='') return;
+    values[f.name]=typed;
+  });
+  const out=document.getElementById('cres_'+key);
+  if(!Object.keys(values).length){
+    if(out){ out.className='cresult'; out.textContent='Nothing to save.'; }
+    return;
+  }
+  if(out){ out.className='cresult'; out.textContent='Saving…'; }
+  fetch(CREDENTIALS_URL,{method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({values:values})})
+    .then(r=>r.json().catch(()=>({})).then(j=>{
+      if(!r.ok) throw new Error(j.error||('HTTP '+r.status));
+      return j;
+    }))
+    .then(j=>{
+      notify('Saved to .env',
+        (j.saved||[]).length
+          ? (j.saved||[]).length+' setting'+((j.saved||[]).length===1?'':'s')
+            +' written. Press Test connection to try them.'
+          : 'Nothing had changed.',
+        {kind:'ok'});
+      renderCredentials();      /* re-read: the boxes now show what is set */
+    })
+    .catch(err=>{
+      if(out){ out.className='cresult bad';
+               out.textContent=String(err.message||err); }
+    });
+}
+
+function testCredentials(key){
+  const out=document.getElementById('cres_'+key);
+  if(out){ out.className='cresult'; out.textContent='Connecting…'; }
+  fetch(TEST_CREDENTIALS_URL,{method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({account:key})})
+    .then(r=>r.json().catch(()=>({})).then(j=>{
+      if(!r.ok) throw new Error(j.error||('HTTP '+r.status));
+      return j;
+    }))
+    .then(j=>{
+      if(!out) return;
+      out.className='cresult '+(j.ok?'ok':'bad');
+      out.textContent=j.detail||(j.ok?'Connected.':'Refused.');
+    })
+    .catch(err=>{
+      if(out){ out.className='cresult bad';
+               out.textContent=String(err.message||err); }
+    });
+}
+
+/* Corrections, in the order they can be trusted.
+
+   The build-time set is what r.bucket already reflects. This browser's
+   cache goes on top, because it may hold one made while serve.py was down
+   and never stored. The store is asked last and wins outright when it
+   answers: it is the only copy shared between browsers, and it is the copy
+   the next build will read. */
+CORR=indexCorrections(
+  (DATA.corrections||[]).concat(loadJson(CORR_KEY,[])||[]));
+
+function hydrateCorrections(){
+  return fetch(CORRECTIONS_URL,{cache:'no-store'})
+    .then(r=>r.ok?r.json():Promise.reject(new Error('HTTP '+r.status)))
+    .then(j=>{
+      if(!j||!j.corrections) return;
+      CORR=indexCorrections(j.corrections);
+      saveCorrections();
+      render();
+      if(document.getElementById('view-settings').classList.contains('on'))
+        renderSettings();
+    })
+    .catch(()=>{});   /* the page works from its own copy; the banner that
+                         matters is the one /crm/save already raises */
 }
 
 renderTabs();
@@ -4491,6 +5215,7 @@ render();
    when the endpoint is down, and opening it before the stored edits land
    would show values that change under the reader a moment later. */
 Promise.resolve(hydrate()).catch(()=>{}).then(resumePanel);
+hydrateCorrections();
 </script>
 </body>
 </html>

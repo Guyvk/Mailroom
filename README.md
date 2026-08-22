@@ -54,6 +54,32 @@ cp .env.example .env       # then fill it in
 
 `.env`, `credentials.json` and `token_*.json` are gitignored.
 
+### Filling in `.env` from the page
+
+The **Credentials** section of the Settings tab is a form over the same
+file, so an IMAP server, username, password and SMTP host can be typed
+there instead of in an editor. It writes `.env` — still the only place a
+password is kept, still gitignored and mode 600 — through
+`mailroom/envfile.py`, which edits the file in place and leaves comments
+and unrelated keys alone.
+
+Two things it deliberately cannot do:
+
+- **Read a secret back.** The endpoint answers with whether a key is set
+  and how many characters it holds, never with the value. A stored
+  password therefore shows as an empty box, and an empty box means *leave
+  it as it is* — so saving a changed port cannot wipe the password next to
+  it. Clearing one is an explicit action, not a side effect.
+- **Set anything else.** The keys it will write are derived from
+  `accounts.yaml`; anything not on that list is refused. It is a form for
+  known account settings, not a way to set arbitrary environment
+  variables.
+
+**Test connection** does one IMAP login and an immediate logout — nothing
+is fetched, nothing is marked, no mailbox is opened. A Gmail account has
+no password to type, so it reports the state of its two OAuth tokens
+instead and makes no network call at all.
+
 ## Running
 
 ```bash
@@ -69,7 +95,38 @@ Exit code is 0 only if every account succeeded.
 ## Adding a fifth account
 
 Add an entry to `accounts.yaml`. For IMAP, add the matching
-`MAILROOM_IMAP_<KEY>_*` variables to `.env`. No code changes.
+`MAILROOM_IMAP_<KEY>_*` variables to `.env`, or fill them in from the
+Credentials section of the Settings tab — its boxes are derived from the
+roster, so a new account appears there with no code change. No code
+changes either way.
+
+## Correcting a bucket
+
+The classifier is rules — keywords and domain lists in
+`mailroom/classify.py` — so mail lands in the wrong pile sometimes. Open
+the message and press **Wrong bucket?** on the line that says why it was
+filed where it was. Pick where it belongs, and choose how far it should
+reach:
+
+| scope | what it means |
+| --- | --- |
+| `message` | this one message |
+| `sender` | every message from that address, from now on |
+| `domain` | every message from that domain |
+
+Narrowest wins, so a sender moved wholesale into `music` can still have
+one invoice pulled back out into `money`.
+
+The page moves the message immediately. The correction is stored in
+`data/mailroom.db` and replayed by `classify.py` **above every rule** on
+the next build, which is the whole of the learning: a fact you stated,
+stored once and applied from then on. There is no model — a stored fact
+can be read, explained in one line and undone, and it cannot quietly
+re-learn the thing you just corrected.
+
+Every correction is listed under **Bucket corrections** in Settings with
+an Undo. They are never cleared by `apply_edits.py`: a correction is a
+standing fact about sorting, not a proposal against a contact.
 
 ## Output
 

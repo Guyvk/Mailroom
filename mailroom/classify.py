@@ -130,6 +130,65 @@ def is_correspondent(address):
         return sent >= ROLE_MINIMUM
     return True
 
+# ---------------------------------------------------------------------------
+# Corrections: what you said, above what the rules guessed.
+#
+# The rules below are keywords and domain lists. They are wrong sometimes,
+# and until now the only way to fix one was to edit this file. A correction
+# is the reader saying "that belongs there" once, in the page, and having
+# it hold from then on.
+#
+# It is deliberately not a model. A stored fact replayed verbatim can be
+# read, undone and explained in one line — "you moved this here on the
+# 22nd" — and it cannot quietly re-learn something you corrected. That is
+# worth more here than anything a classifier would infer from a handful of
+# examples.
+#
+# Loaded from the store by build_app.py and installed through
+# set_corrections(), for the same reason CORRESPONDENTS is: this module
+# takes a message and returns a bucket, and does no I/O of its own.
+#
+# Narrowest scope wins. A sender moved wholesale to `music` can still have
+# one invoice pulled back out into `money`, and the specific statement is
+# always the more recent thought.
+# ---------------------------------------------------------------------------
+
+CORRECTIONS = {"message": {}, "sender": {}, "domain": {}}
+
+
+def set_corrections(rows):
+    """Install the correction set. `rows` is what store.load_corrections
+    returns: dicts of scope, match and bucket."""
+    global CORRECTIONS
+    fresh = {"message": {}, "sender": {}, "domain": {}}
+    for row in rows or []:
+        scope = row.get("scope")
+        match = (row.get("match") or "").strip()
+        bucket = row.get("bucket")
+        if scope not in fresh or not match or not bucket:
+            continue
+        fresh[scope][match if scope == "message" else match.lower()] = bucket
+    CORRECTIONS = fresh
+    return fresh
+
+
+def _corrected(message):
+    """(bucket, reason) if you have already ruled on this, else None."""
+    message_id = (message.get("message_id") or "").strip()
+    if message_id and message_id in CORRECTIONS["message"]:
+        return (CORRECTIONS["message"][message_id],
+                "you filed this message here")
+    address = _address(message)
+    if address and address in CORRECTIONS["sender"]:
+        return (CORRECTIONS["sender"][address],
+                f"you file mail from {address} here")
+    domain = _domain(message)
+    if domain and domain in CORRECTIONS["domain"]:
+        return (CORRECTIONS["domain"][domain],
+                f"you file mail from {domain} here")
+    return None
+
+
 MONEY_RE = re.compile(
     r"payment|invoice|receipt|betaling|ontvangstbewijs|factuur|"
     r"unsuccessful|failed|overschrijving|belasting|\bbill\b|"
@@ -202,6 +261,12 @@ def classify(message):
     address = _address(message)
     domain = _domain(message)
     text = _haystack(message)
+
+    # Above everything, including the hand-kept thread list: a correction
+    # is the one signal here that someone actually looked at the message.
+    correction = _corrected(message)
+    if correction:
+        return correction
 
     if address in PEOPLE:
         return "needsyou", f"live thread: {PEOPLE[address]}"

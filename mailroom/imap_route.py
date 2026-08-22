@@ -51,6 +51,14 @@ def _connect(creds):
     return conn
 
 
+# The credentials tab tests a login without fetching anything, and reaching
+# into another module's underscore for that is how a private helper quietly
+# becomes public without anyone deciding it. This is the deliberate version
+# of the same thing: connect, and nothing else, is the supported entry point
+# for a caller outside the fetch path.
+connect = _connect
+
+
 def decode_modified_utf7(name):
     """Decode IMAP's modified UTF-7 (RFC 3501 §5.1.3): &AOk- -> é.
 

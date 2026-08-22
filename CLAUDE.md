@@ -51,6 +51,29 @@ schema.
   key appears in it. `.env`, `credentials.json` and `token_*.json` are
   gitignored — verify with `git check-ignore -v` after touching `.gitignore`.
 
+  The Credentials section of the Settings tab writes that file, through
+  `mailroom/envfile.py` and `POST /settings/credentials`. This does not
+  widen anything: a password typed there is the same password typed into
+  the file by hand, `.env` is still the only place one is kept, and the
+  file is still written 0600 and gitignored. Two rules make it safe and
+  both must stay:
+
+  **A secret is never sent back to the page.** `GET /settings/credentials`
+  answers with whether a key is set and its length, never its value. A
+  route that can read a password back is a route that can leak one. This is
+  also why an empty password box means "leave it alone" rather than "clear
+  it" — the page cannot repopulate what it was never told.
+
+  **The keys are an allowlist derived from `accounts.yaml`.** Anything not
+  on it is refused. Without that, this is a route for setting arbitrary
+  environment variables read by everything else in the project. Do not
+  replace the allowlist with a pattern match.
+
+  `envfile.update()` edits in place and writes via a 0600 temporary file
+  and a rename, so comments survive and a crash cannot truncate the file.
+  Its `path` argument resolves at call time, not as a default argument — a
+  default binds at import and made a test write into the real `.env`.
+
 ## The contact store
 
 `data/mailroom.db` (SQLite) is the CRM store. **`contacts.json` is generated
@@ -79,6 +102,30 @@ before it goes, so a bad merge is recoverable from the database itself.
 
 Tests use `MAILROOM_DB` and `MAILROOM_CONTACTS` to point at scratch files.
 Any test touching the store must set both, or it writes into real contacts.
+
+## Bucket corrections
+
+`mailroom/classify.py` is rules, so mail lands in the wrong bucket
+sometimes. A correction is the reader saying so in the page, and it is
+stored in the `bucket_corrections` table and replayed **above every rule**
+by `classify.set_corrections()`, which `build_app.py` installs before a
+single message is sorted.
+
+- **It is not a model, and should not become one.** A stored fact can be
+  read, explained in one line ("you moved this here on the 22nd") and
+  undone, and it cannot quietly re-learn something that was just
+  corrected. That is worth more here than anything inferred from a handful
+  of examples.
+- **It is not in `pending`.** Everything in that table is a proposal
+  against contacts.json that `apply_edits.py` folds in and clears. A
+  correction is neither about a contact nor ever applied to one, and it
+  has to outlive every apply — hence its own table. `clear_pending()` must
+  never learn about it.
+- Scope is `message`, `sender` or `domain`, narrowest first, so a sender
+  moved wholesale can still have one message pulled back out.
+- The page applies corrections locally through `bucketOf()` so a message
+  moves immediately; the build is what makes it permanent. Both use the
+  same precedence, and applying a baked-in correction twice is a no-op.
 
 ## Backups
 
