@@ -7,6 +7,7 @@ sending, drafting, labelling or deleting. Only list/get/getProfile are called.
 import os
 from datetime import datetime, timedelta, timezone
 
+from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
@@ -27,8 +28,33 @@ def _service(account, interactive=True):
         creds = Credentials.from_authorized_user_file(path, SCOPES)
     if not creds or not creds.valid:
         if creds and creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-        else:
+            try:
+                creds.refresh(Request())
+            except RefreshError as exc:
+                # Google looked at the grant and said no. Two things cause
+                # it: the access was revoked, or the refresh token expired
+                # because the OAuth app is still in "Testing", where Google
+                # caps them at seven days. Either way, refreshing again will
+                # never work — it needs consent.
+                #
+                # Dropping the credentials here is what makes that
+                # recoverable. A revoked token is still an expired token
+                # with a refresh token on it, so the branch above was taken
+                # every single time and the interactive flow below could
+                # never be reached: the only way out was to delete the file
+                # by hand, which nobody knew to do. The fetch just kept
+                # failing with a raw "Token has been expired or revoked".
+                if not interactive:
+                    raise RuntimeError(
+                        f"the saved authorisation for {account['address']} "
+                        f"is no longer valid ({exc}). Sign in again with\n"
+                        f"  ./venv/bin/python fetch_mail.py --only "
+                        f"{account['key']}"
+                    ) from exc
+                print(f"\n  {account['key']}: the saved authorisation is no "
+                      f"longer valid — signing in again.")
+                creds = None
+        if not creds or not creds.valid:
             if not interactive:
                 raise RuntimeError(
                     f"{account['key']}: no valid token and --no-auth was set; "

@@ -6,7 +6,10 @@ sent-folder discovery, and cross-account deduplication.
 """
 
 import email
+import os
+import shutil
 import sys
+import tempfile
 
 from mailroom import merge, normalize
 from mailroom.imap_route import SENT_NAME_CANDIDATES, find_sent_mailbox
@@ -200,6 +203,81 @@ required = {"account_key", "message_id", "thread_id", "direction", "from", "to",
             "cc", "subject", "date", "body_text", "unread"}
 missing = required - set(rec("personal", "inbox", "a@x"))
 check("schema has all required fields", missing, set())
+
+# --- a revoked Gmail grant -------------------------------------------------
+#
+# The failure this covers is not "the token expired" — that is normal and
+# refreshes silently. It is Google rejecting the refresh outright, which is
+# what happens when access is revoked, or when the OAuth app is still in
+# "Testing" and the seven-day cap runs out.
+#
+# A revoked token is still an expired token with a refresh token on it, so
+# the refresh branch used to be taken forever and the consent flow was
+# unreachable. Unattended, that has to say what to run; interactively, it
+# has to re-authorise rather than dying.
+
+from google.auth.exceptions import RefreshError                  # noqa: E402
+from mailroom import gmail_route                                 # noqa: E402
+
+
+class RevokedCreds:
+    """Credentials Google will not refresh. No network, no real token."""
+    valid = False
+    expired = True
+    refresh_token = "no-longer-accepted"
+
+    def refresh(self, request):
+        raise RefreshError("invalid_grant: Token has been expired or revoked.")
+
+
+account = {"key": "personal", "address": "someone@example.com",
+           "route": "gmail"}
+
+token_dir = tempfile.mkdtemp(prefix="mailroom-token-")
+fake_token = os.path.join(token_dir, "token_personal.json")
+with open(fake_token, "w") as handle:
+    handle.write("{}")
+
+real_from_file = gmail_route.Credentials.from_authorized_user_file
+real_token_path = gmail_route.token_path
+gmail_route.Credentials.from_authorized_user_file = staticmethod(
+    lambda *a, **k: RevokedCreds())
+gmail_route.token_path = lambda key: fake_token
+
+try:
+    # Unattended: it must name the command that fixes it, not surface a
+    # raw invalid_grant into the digest's health pill.
+    try:
+        gmail_route._service(account, interactive=False)
+        failures.append("a revoked grant should fail under --no-auth")
+    except RuntimeError as exc:
+        check("it does not retry a rejected grant",
+              "no longer valid" in str(exc), True)
+        check("it says which account", "someone@example.com" in str(exc), True)
+        check("it says what to run",
+              "fetch_mail.py --only personal" in str(exc), True)
+
+    # Interactive: it must reach the consent flow. Getting as far as
+    # "credentials.json not found" proves the refresh branch was left —
+    # before this fix it raised RefreshError and never got here.
+    real_credentials_file = gmail_route.CREDENTIALS_FILE
+    gmail_route.CREDENTIALS_FILE = os.path.join(token_dir, "absent.json")
+    try:
+        gmail_route._service(account, interactive=True)
+        failures.append("a revoked grant should reach the consent flow")
+    except RuntimeError as exc:
+        check("a revoked grant re-authorises rather than dying",
+              "credentials.json not found" in str(exc), True)
+    except RefreshError:
+        failures.append("a revoked grant must not re-raise RefreshError "
+                        "when it can ask for consent")
+    finally:
+        gmail_route.CREDENTIALS_FILE = real_credentials_file
+finally:
+    gmail_route.Credentials.from_authorized_user_file = real_from_file
+    gmail_route.token_path = real_token_path
+    shutil.rmtree(token_dir, ignore_errors=True)
+
 
 # --- report ----------------------------------------------------------------
 if failures:
