@@ -513,6 +513,108 @@ try:
         "values": {"MAILROOM_IMAP_NEWBOX_HOST": "imap.example.com"}})
     check("and they can be saved straight away", status, 200)
 
+    # --- authorising from the page ----------------------------------------
+    #
+    # The consent flow itself is Google's and is stubbed: what is being
+    # checked is which file each grant lands in, and that a partial grant
+    # is reported rather than stored quietly as a success.
+
+    class FakeCreds:
+        def __init__(self, scopes):
+            self.scopes = list(scopes)
+
+        def to_json(self):
+            return json.dumps({"token": "fake", "scopes": self.scopes})
+
+    class FakeFlow:
+        granted = None          # None means "grant exactly what was asked"
+        opened = []
+
+        def __init__(self, scopes):
+            self.scopes = scopes
+
+        @classmethod
+        def from_client_secrets_file(cls, path, scopes):
+            return cls(scopes)
+
+        def run_local_server(self, **kwargs):
+            FakeFlow.opened.append(tuple(self.scopes))
+            return FakeCreds(FakeFlow.granted
+                             if FakeFlow.granted is not None else self.scopes)
+
+    fake_credentials = os.path.join(scratch, "credentials.json")
+    with open(fake_credentials, "w") as handle:
+        handle.write("{}")
+
+    real_flow = serve.InstalledAppFlow
+    real_creds_file = serve.mark_read.CREDENTIALS_FILE
+    real_mr_root = serve.mark_read.ROOT
+    serve.InstalledAppFlow = FakeFlow
+    serve.mark_read.CREDENTIALS_FILE = fake_credentials
+    serve.mark_read.ROOT = scratch
+    try:
+        status, data = request("POST", "/settings/authorise",
+                               {"account": "personal", "kind": "read"})
+        check("a read grant is accepted", status, 200)
+        check("and reports itself done", data.get("ok"), True)
+        ok("the read token is written",
+           os.path.exists(os.path.join(scratch, "token_personal.json")),
+           os.listdir(scratch))
+        check("it asked for the read scope only", FakeFlow.opened[-1],
+              tuple(serve.gmail_route.SCOPES))
+
+        status, data = request("POST", "/settings/authorise",
+                               {"account": "personal", "kind": "write"})
+        check("a write grant is accepted", status, 200)
+        # The separate file is the whole guarantee: the archiver cannot
+        # pick up a write credential by accident, and deleting this one
+        # file takes the capability away.
+        ok("the write token is its own file",
+           os.path.exists(os.path.join(scratch, "token_write_personal.json")),
+           os.listdir(scratch))
+        check("it asked for modify and send", set(FakeFlow.opened[-1]),
+              set(serve.mark_read.WRITE_SCOPES))
+
+        # A consent screen can hand back less than was asked for. Storing
+        # that as a success means a 403 later, at the moment someone
+        # presses send on a real reply.
+        FakeFlow.granted = ["https://www.googleapis.com/auth/gmail.modify"]
+        status, data = request("POST", "/settings/authorise",
+                               {"account": "personal", "kind": "write"})
+        check("a partial grant is not reported as success", data.get("ok"),
+              False)
+        ok("and it names what is missing", "send" in data.get("detail", ""),
+           repr(data))
+        FakeFlow.granted = None
+
+        status, data = request("POST", "/settings/authorise",
+                               {"account": "business", "kind": "read"})
+        check("an IMAP mailbox has no consent screen", status, 400)
+        ok("and it says what to do instead",
+           "password" in data.get("error", ""), repr(data))
+
+        status, data = request("POST", "/settings/authorise",
+                               {"account": "nope", "kind": "read"})
+        check("an unknown account is a 404", status, 404)
+
+        status, data = request("POST", "/settings/authorise",
+                               {"account": "personal", "kind": "everything"})
+        check("an unknown kind is refused", status, 400)
+
+        # Two consent windows at once is two windows with nothing saying
+        # which is which, racing for the same file.
+        serve._AUTH_LOCK.acquire()
+        try:
+            status, data = request("POST", "/settings/authorise",
+                                   {"account": "personal", "kind": "read"})
+            check("a second flow is refused while one is open", status, 409)
+        finally:
+            serve._AUTH_LOCK.release()
+    finally:
+        serve.InstalledAppFlow = real_flow
+        serve.mark_read.CREDENTIALS_FILE = real_creds_file
+        serve.mark_read.ROOT = real_mr_root
+
     status, data = request("POST", "/settings/test-credentials",
                            {"account": "nope"})
     check("testing an unknown account is a 404", status, 404)

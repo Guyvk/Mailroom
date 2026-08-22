@@ -112,6 +112,28 @@
     the file is edited rather than regenerated, so its comments survive,
     and the result is re-parsed and rolled back if it will not load.
 
+    POST /settings/authorise   {"account": "personal", "kind": "read"}
+
+    200  {"ok": true, "granted": [...], "detail": "..."}
+    400  not a Gmail mailbox, or an unknown kind
+    404  no such account
+    409  another consent flow is already open
+    424  credentials.json is missing
+    504  the browser window was not completed in time
+
+    Runs Google's consent flow and opens the window, so authorising a
+    mailbox is a button rather than a terminal command. `kind` is read
+    (gmail.readonly -> token_<key>.json) or write (gmail.modify +
+    gmail.send -> token_write_<key>.json), and they stay separate files
+    for the reason mark_read.write_token_path() gives.
+
+    Minting a credential from a route is not a hole: the credential is
+    minted by Google, after a human signs in and approves on Google's own
+    screen. Reaching this route only opens that screen. It answers with
+    the scopes actually granted, because a consent screen can hand back
+    fewer than were asked for and a write token missing gmail.send fails
+    later, at the moment someone presses send on a real reply.
+
     POST /settings/test-credentials   {"account": "business"}
 
     200  {"ok": true|false, "detail": "..."}
@@ -239,9 +261,13 @@ from urllib.parse import parse_qs, urlparse
 from datetime import datetime, timezone
 
 import import_whatsapp
+import socket
 import summarise_chat
-from mailroom import (classify, config, crm_lookup, envfile, imap_route,
-                      mark_read, redact, roster, send_mail, store, whatsapp)
+
+from google_auth_oauthlib.flow import InstalledAppFlow
+from mailroom import (classify, config, crm_lookup, envfile, gmail_route,
+                      imap_route, mark_read, redact, roster, send_mail, store,
+                      whatsapp)
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -257,6 +283,17 @@ RECLASSIFY_ROUTE = "/mail/reclassify"
 CORRECTIONS_ROUTE = "/mail/corrections"
 CREDENTIALS_ROUTE = "/settings/credentials"
 ACCOUNTS_ROUTE = "/settings/accounts"
+AUTHORISE_ROUTE = "/settings/authorise"
+
+# A consent flow holds a request open while someone reads a Google screen,
+# finds the right account and clicks through an unverified-app warning.
+# Long enough to do that unhurried; short enough that a window closed and
+# forgotten frees the endpoint rather than pinning a thread until restart.
+AUTH_TIMEOUT = 300
+
+# One at a time. Two flows would race for the same token file and, worse,
+# put two consent windows on screen with nothing saying which is which.
+_AUTH_LOCK = threading.Lock()
 TEST_CREDENTIALS_ROUTE = "/settings/test-credentials"
 SEND_ROUTE = "/mail/send"
 CANCEL_ROUTE = "/mail/cancel-send"
@@ -859,7 +896,7 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path not in (LINK_ROUTE, DROP_ROUTE, MARK_ROUTE, SEND_ROUTE,
                                CANCEL_ROUTE, SAVE_ROUTE, RECLASSIFY_ROUTE,
                                CREDENTIALS_ROUTE, TEST_CREDENTIALS_ROUTE,
-                               ACCOUNTS_ROUTE):
+                               ACCOUNTS_ROUTE, AUTHORISE_ROUTE):
             self._send(404, {"error": "not found"}, origin)
             return
         try:
@@ -894,6 +931,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == ACCOUNTS_ROUTE:
             self._add_account(body, origin)
+            return
+        if parsed.path == AUTHORISE_ROUTE:
+            self._authorise(body, origin)
             return
         if parsed.path == DROP_ROUTE:
             self._drop_chat(body, origin)
@@ -1105,6 +1145,114 @@ class Handler(BaseHTTPRequestHandler):
             "accounts": out,
             "shared": [with_status(field) for field in SHARED_FIELDS],
             "env_file": envfile.ENV_FILE,
+        }, origin)
+
+    def _authorise(self, body, origin):
+        """Run Google's consent flow for one mailbox, from the page.
+
+        The same InstalledAppFlow the command-line scripts use, started by
+        a button instead of by typing. It opens a browser window on this
+        machine — which is the machine serve.py runs on, and the only one
+        it can reach — and blocks until consent comes back or the timeout
+        runs out.
+
+        Why a route that mints a credential is not a hole: the credential
+        is minted by *Google*, after a human signs in and approves it on
+        Google's own screen. Reaching this route only opens that screen.
+        A caller who could hit it and could not complete the consent gets
+        a timeout and no token. The endpoint is loopback-only besides.
+
+        `kind` is read or write, and they are separate on purpose. Read is
+        gmail.readonly and goes to token_<key>.json. Write is
+        gmail.modify + gmail.send and goes to token_write_<key>.json,
+        which is the file mark_read.py and send_mail.py read and the only
+        one that can change a mailbox. Deleting it takes the capability
+        away again, exactly as authorise_write.py --revoke does.
+        """
+        key = str(body.get("account") or "").strip()
+        kind = str(body.get("kind") or "read").strip()
+        if kind not in ("read", "write"):
+            self._send(400, {"error": "kind must be read or write"}, origin)
+            return
+
+        try:
+            accounts = config.load_roster()
+        except config.ConfigError as exc:
+            self._send(503, {"error": str(exc)}, origin)
+            return
+        account = next((a for a in accounts if a["key"] == key), None)
+        if not account:
+            self._send(404, {"error": f"no account {key!r} in the roster"},
+                       origin)
+            return
+        if account.get("route") != "gmail":
+            self._send(400, {"error": f"{key} is an IMAP mailbox — it has no "
+                                      "consent screen. Fill in its server, "
+                                      "username and password instead."},
+                       origin)
+            return
+        if not os.path.exists(mark_read.CREDENTIALS_FILE):
+            self._send(424, {"error": "credentials.json not found — the "
+                                      "OAuth client for this project is "
+                                      "missing."}, origin)
+            return
+
+        if not _AUTH_LOCK.acquire(blocking=False):
+            self._send(409, {"error": "another mailbox is being authorised "
+                                      "right now. Finish or close that "
+                                      "browser window first."}, origin)
+            return
+        try:
+            scopes = (mark_read.WRITE_SCOPES if kind == "write"
+                      else gmail_route.SCOPES)
+            path = (mark_read.write_token_path(key) if kind == "write"
+                    else config.token_path(key))
+            flow = InstalledAppFlow.from_client_secrets_file(
+                mark_read.CREDENTIALS_FILE, scopes)
+            creds = flow.run_local_server(
+                port=0, timeout_seconds=AUTH_TIMEOUT,
+                authorization_prompt_message="",
+                success_message=(
+                    f"Authorised {account['address']} for "
+                    f"{'sending and marking read' if kind == 'write' else 'reading'}"
+                    ". You can close this window and go back to the Mailroom."
+                ))
+        except Exception as exc:
+            # A timeout arrives as a plain socket timeout from the local
+            # callback server, which says nothing useful on its own.
+            timed_out = isinstance(exc, socket.timeout) or "timed out" in str(exc)
+            self._send(504 if timed_out else 500, {
+                "error": ("the browser window was not completed in time. "
+                          "Press the button again when you are ready.")
+                if timed_out else
+                f"the consent flow failed: {type(exc).__name__}: {exc}",
+            }, origin)
+            return
+        finally:
+            _AUTH_LOCK.release()
+
+        mark_read.write_token(path, creds)
+
+        # Said back, not assumed: a consent screen can return fewer scopes
+        # than were asked for, and a write token that is missing gmail.send
+        # fails later at the moment someone presses send on a real reply.
+        granted = set(creds.scopes or [])
+        short = sorted(set(scopes) - granted)
+        self._send(200, {
+            "ok": not short,
+            "account": key,
+            "address": account["address"],
+            "kind": kind,
+            "granted": sorted(granted),
+            "detail": (
+                f"{account['address']} authorised for "
+                + ("sending and marking read." if kind == "write"
+                   else "reading.")
+            ) if not short else (
+                "Google granted less than was asked for ("
+                + ", ".join(sc.rsplit("/", 1)[-1] for sc in short)
+                + " missing). Try again and leave every box ticked."
+            ),
         }, origin)
 
     def _add_account(self, body, origin):

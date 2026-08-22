@@ -107,12 +107,52 @@ letters and digits only, and checked before anything is written. The file
 is edited rather than regenerated, so its comments survive, and the result
 is re-parsed and rolled back if it does not load.
 
-A Gmail mailbox needs no password here — authorise it with
-`./venv/bin/python fetch_mail.py --only <key>`, which opens a browser.
+A Gmail mailbox needs no password here. It has two grants, each its own
+button on the mailbox's row and each its own token file:
+
+| grant | scope | file | what it allows |
+| --- | --- | --- | --- |
+| Reading | `gmail.readonly` | `token_<key>.json` | fetch and archive |
+| Sending | `gmail.modify` + `gmail.send` | `token_write_<key>.json` | mark read, send a reply |
+
+Pressing one opens Google's consent screen; the endpoint runs the same
+flow the command-line scripts use. Reading is fetched and rebuilt
+automatically once granted. Sending asks first, in words, because the
+grant is the decision — take it back with `authorise_write.py --revoke`
+or by deleting the write token.
+
+`fetch_mail.py --only <key>` and `authorise_write.py --only <key>` still
+do the same thing from a terminal.
 
 By hand still works and is unchanged: add an entry to `accounts.yaml` and
 the matching `MAILROOM_IMAP_<KEY>_*` variables to `.env`. No code changes
 either way.
+
+## Scraping contacts out of the archive
+
+```bash
+./venv/bin/python scrape_contacts.py --dry-run
+./venv/bin/python scrape_contacts.py --only guy_prco --include-sent \
+    --discipline pr_co
+```
+
+Finds correspondents with no contact record and files each as a
+**proposal** in the `pending` table — the same place the CRM tab puts a
+contact typed in by hand. It never writes `contacts.json`;
+`apply_edits.py` still folds proposals in, with its diff and its typed
+confirmation. A scrape is a guess about who matters, and a guess belongs
+in front of a person first.
+
+`--dry-run` prints what it would propose and writes nothing. Ids are
+derived from the address, so re-running replaces its own proposals rather
+than duplicating them, and anything added by hand is left alone.
+
+Most of the work is in what it refuses: no-reply and bounce addresses,
+mail-platform subdomains (one `feedback.` subdomain invented 61 "people"),
+machine-token local parts, domains the classifier already knows are
+services, list mail, your own addresses, and anyone `crm_lookup` can
+already find. `--include-sent` adds the people you have written to, which
+for a work mailbox is the better list and a much longer one.
 
 ## Correcting a bucket
 

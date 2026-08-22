@@ -1241,6 +1241,8 @@ details.cred[open] summary{border-bottom:1px solid var(--border);
 .cactions{display:flex;gap:9px;align-items:center;flex-wrap:wrap;
   margin-top:14px}
 .cresult{font-size:13px;color:var(--muted)}
+.ahint2{display:block;color:var(--muted);font-size:12px;margin-top:3px;
+  line-height:1.45}
 .cresult.ok{color:var(--mint)}
 .cresult.bad{color:var(--error)}
 
@@ -5061,6 +5063,7 @@ function correctionsHtml(){
 const CREDENTIALS_URL='http://127.0.0.1:8765/settings/credentials';
 const TEST_CREDENTIALS_URL='http://127.0.0.1:8765/settings/test-credentials';
 const ACCOUNTS_URL='http://127.0.0.1:8765/settings/accounts';
+const AUTHORISE_URL='http://127.0.0.1:8765/settings/authorise';
 let CREDS=null;
 
 function renderCredentials(){
@@ -5127,15 +5130,30 @@ function credentialsHtml(j){
     const tokens=a.tokens||{};
     const state=credState(a);
     const body=gmail
-      ? `<p>Gmail has no password to type — it authorises in the browser and
-           stores two tokens. Read is minted by
-           <code class="path">fetch_mail.py</code>, write by
-           <code class="path">authorise_write.py</code>.</p>
+      ? `<p>Gmail has no password to type — it authorises in the browser
+           and stores two tokens, granted separately because they are
+           different powers.</p>
          <dl class="kv">
-           <dt>Read token</dt><dd>${tokens.read?'present':
-             '<b style="color:var(--error)">missing</b>'}</dd>
-           <dt>Write token</dt><dd>${esc(tokens.write||'—')}</dd>
-         </dl>`
+           <dt>Reading</dt><dd>${tokens.read
+             ? '<span class="cstate ready">granted</span>'
+             : '<span class="cstate none">not granted</span>'}
+             <span class="ahint2">gmail.readonly — fetch and archive this
+             mailbox.</span></dd>
+           <dt>Sending</dt><dd>${tokens.write==='ok'
+             ? '<span class="cstate ready">granted</span>'
+             : `<span class="cstate ${tokens.write==='under-scoped'
+                 ?'part':'none'}">${esc(tokens.write||'not granted')}</span>`}
+             <span class="ahint2">gmail.modify and gmail.send — mark a
+             message read, and send a reply you pressed send on.</span></dd>
+         </dl>
+         <div class="cactions">
+           <button class="btn${tokens.read?'':' primary'}"
+             onclick="authorise('${esc(a.key)}','read')">${
+             tokens.read?'Re-authorise reading':'Authorise reading'}</button>
+           <button class="btn" onclick="authoriseWrite('${esc(a.key)}',
+             '${esc(a.address||'')}')">${
+             tokens.write==='ok'?'Re-grant sending':'Allow send &amp; mark read'}</button>
+         </div>`
       : `<div class="cfields">${fields}</div>`;
     /* Open when there is something to do. A mailbox that is working is a
        row you read; one that is missing a password is a form you came
@@ -5154,7 +5172,7 @@ function credentialsHtml(j){
           ${gmail?'':`<button class="btn primary"
              onclick="saveCredentials('${esc(a.key)}')">Save</button>`}
           <button class="btn" onclick="testCredentials('${esc(a.key)}')">
-            Test connection</button>
+            ${gmail?'Check tokens':'Test connection'}</button>
           <span class="cresult" id="cres_${esc(a.key)}"></span>
         </div>
       </div>
@@ -5188,6 +5206,75 @@ function credentialsHtml(j){
     <p class="hint" style="display:block;margin-top:14px">Changes take
        effect for the running endpoint immediately. A fetch already in
        flight keeps the settings it started with.</p>`;
+}
+
+/* ---- authorising a Gmail mailbox --------------------------------------
+   The consent screen, opened from here rather than from a terminal.
+
+   serve.py runs Google's own flow and opens the window; this waits for it.
+   The wait is real — a minute or two of reading a Google screen, finding
+   the right account and clicking through the unverified-app warning — so
+   the button says what it is doing rather than looking hung.
+
+   On success the mailbox is fetched and the page rebuilt without being
+   asked, because "authorised" and "actually in the digest" are the same
+   intention and making the second one a separate button was just leaving
+   a job half done. */
+function authorise(key,kind){
+  const out=document.getElementById('cres_'+key);
+  const wait=kind==='write'?'Waiting for consent…':'Waiting for the browser…';
+  if(out){ out.className='cresult'; out.textContent=wait; }
+  notify(kind==='write'?'Consent window opening':'Browser opening',
+    'Sign in as the right account and click through the '
+    + '"Google hasn\'t verified this app" warning. If you lose the window, '
+    + 'press the button again — nothing is granted until you finish.',
+    {kind:'ok'});
+  return fetch(AUTHORISE_URL,{method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({account:key, kind:kind})})
+    .then(r=>r.json().catch(()=>({})).then(j=>{
+      if(!r.ok) throw new Error(j.error||('HTTP '+r.status));
+      return j;
+    }))
+    .then(j=>{
+      if(out){ out.className='cresult '+(j.ok?'ok':'bad');
+               out.textContent=j.detail||''; }
+      notify(j.ok?'Authorised':'Partly authorised', j.detail||'',
+        {kind:j.ok?'ok':'bad'});
+      renderCredentials();
+      /* Reading is what puts mail in the digest, so it is what earns an
+         automatic fetch. A send grant changes nothing to fetch. */
+      if(j.ok && kind==='read') fetchNow();
+    })
+    .catch(err=>{
+      if(out){ out.className='cresult bad';
+               out.textContent=String(err.message||err); }
+      notify('Not authorised',String(err.message||err),{kind:'bad'});
+    });
+}
+
+/* Sending is asked for once, in words, before a window opens. The page
+   already refuses to send anything without showing the whole message and
+   the recipient; this is the same principle one step earlier — the grant
+   itself is the decision, and it should not be one click away by accident. */
+function authoriseWrite(key,address){
+  askModal('Allow sending from ' + (address||key) + '?',
+    `This grants two permissions on this mailbox, in one Google consent
+     screen: <b>mark a message read</b>, and <b>send a message you have
+     written and pressed send on</b>.
+     <br><br>
+     It does not grant drafting, labelling, deleting, trashing, moving or
+     archiving, and nothing in this project does any of those. Sending
+     always shows you the whole message, the account it leaves from and the
+     recipient first, and the recipient comes from the original message —
+     never from anything typed here.
+     <br><br>
+     Take it back at any time with
+     <code class="path">authorise_write.py --revoke</code>, or by deleting
+     <code class="path">token_write_${esc(key)}.json</code>.`,
+    [{label:'Open the consent screen', cls:'primary',
+      fn:()=>authorise(key,'write')},
+     {label:'Cancel', safe:true, fn:()=>{}}]);
 }
 
 /* ---- adding a mailbox --------------------------------------------------
