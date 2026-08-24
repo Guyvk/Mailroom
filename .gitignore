@@ -38,3 +38,8 @@ data/refresh.lock
 data/launchd.*.log
 data/serve.*.log
 whatsapp_links.json
+
+# Guy's idea notebook. Deliberately untracked: it is a private scratchpad,
+# it must exist without anyone merging a branch to get it, and half-formed
+# thoughts should not ship in a repo that may one day be someone else's.
+IDEAS.md

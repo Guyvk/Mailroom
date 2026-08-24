@@ -10,6 +10,12 @@ start of a session: anything under **Inbox** is unsorted and probably
 wants asking about. It is a notebook, not a backlog — nothing in it is a
 commitment, and nothing in it overrides what he asks for now.
 
+It is gitignored on purpose, so it lives in the working copy and nowhere
+else. A tracked notebook would have to arrive by merge, which is exactly
+the friction it exists to avoid, and it would put half-formed thoughts in
+a repo that may one day be someone else's. If it is missing, write a fresh
+one rather than hunting for it in git.
+
 ## Hard invariants
 
 - **Two writes to a mailbox are allowed, and no others: marking a message
