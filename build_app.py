@@ -942,9 +942,12 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 .x:hover{color:var(--primary)}
 .f{margin-bottom:16px}
 .f label{display:block;color:var(--muted);margin-bottom:6px}
-/* Checkboxes are excluded: they are drawn by the rule above, out of a
-   border and a background, and the full-width text-box styling here both
-   stretched them and painted over the box until nothing was visible. */
+/* Checkboxes are excluded rather than patched up afterwards. They are
+   drawn out of a border and a background by the rule above, so this
+   full-width text-box styling both stretches one and paints over the box
+   until nothing of it is left — which is how the Confirmed control came
+   to be invisible for a while. No .f field holds a checkbox today; the
+   exclusion is what stops the next one repeating it. */
 .f input:not([type=checkbox]),.f textarea,.f select{width:100%;padding:9px 12px;
   border:1px solid var(--border);border-radius:var(--r);
   font:400 14px/1.5 var(--font-body);background:var(--surface-lowest);
@@ -953,9 +956,12 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
   border-color:var(--primary);box-shadow:0 0 0 3px rgba(255,255,255,.06)}
 .f textarea{min-height:80px;resize:vertical;font-size:13px}
 .f .hint{font-size:12px;color:var(--muted);margin-top:4px}
-/* Mint glow marks an unsaved local change — an "active" state. */
+/* Mint glow marks an unsaved local change — an "active" state. The glow
+   alone for a button: its border already carries whether it is on, and
+   overwriting that would lose the state to show the change. */
 .f.changed input,.f.changed textarea,.f.changed select{
   border-color:var(--mint);box-shadow:0 0 0 3px rgba(0,229,153,.1)}
+.f.changed .btn{box-shadow:0 0 0 3px rgba(0,229,153,.1)}
 /* ---- view mode ---------------------------------------------------------
    The panel opens showing the contact, not a form. Reading is what you do
    most; a screen of input boxes makes you parse widgets to find a phone
@@ -1018,6 +1024,13 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
   color:var(--on-primary);font-weight:600}
 .btn.primary:hover:not(:disabled){background:#e2e2e2;border-color:#e2e2e2}
 .btn:disabled{opacity:.35;cursor:default}
+/* A button that holds a state rather than firing and forgetting. Mint-on,
+   the same language Handled uses in the digest, so "this is switched on"
+   reads the same wherever it appears. */
+.btn.on{border-color:rgba(0,229,153,.45);color:var(--mint);
+  background:var(--mint-fill)}
+.btn.on:hover:not(:disabled){border-color:var(--mint);
+  background:rgba(0,229,153,.18)}
 .cand button{margin-top:8px;font-size:12px;padding:5px 11px;
   font-family:var(--font-mono);letter-spacing:.04em}
 
@@ -1394,7 +1407,6 @@ ul.pbul li{margin-bottom:5px}
   border-top:1px solid var(--border)}
 .opt:first-of-type{border-top:none}
 .opt input{margin-top:3px;accent-color:var(--mint)}
-.f .opt .t{flex:1;min-width:0}
 .opt .t{font-size:14px;color:var(--ink)}
 .opt .d{font-size:13px;color:var(--muted);display:block}
 
@@ -3906,11 +3918,17 @@ function editFields(c,isNew,listField){
     <input type="date" id="f_follow_up" value="${esc(c.follow_up||'')}"
       onchange="edit('follow_up',this.value)">
     <div class="hint">${followHint(c.follow_up)}</div></div>`;
-  h+=`<div class="f"><label>Confirmed</label>
-    <div class="opt"><input type="checkbox" id="f_confirmed"
-      ${c.confirmed?'checked':''} onchange="edit('confirmed',this.checked)">
-      <span class="t">A human has verified this contact
-      <span class="d">Set by you, never by the matcher.</span></span></div></div>`;
+  /* A button rather than a checkbox. Confirming is an act you perform on a
+     contact, and every other act in this panel is a button; the state also
+     belongs on the control's face, which a 16px box beside a sentence never
+     managed to say. */
+  h+=`<div class="f${draft.confirmed!==undefined?' changed':''}">
+    <label>Confirmed</label>
+    <button type="button" class="btn${c.confirmed?' on':''}" id="f_confirmed"
+      aria-pressed="${c.confirmed?'true':'false'}" onclick="toggleConfirmed()"
+      >${confirmLabel(c.confirmed)}</button>
+    <div class="hint" id="f_confirmed_hint">${confirmHint(c.confirmed)}</div>
+    </div>`;
 
   h+='<div class="fsec">Notes</div>';
   h+=field('notes','Notes',c.notes,null,'textarea');
@@ -4113,6 +4131,26 @@ function edit(key,value){
   const el=document.getElementById('f_'+key);
   if(el&&el.closest('.f')) el.closest('.f').classList.toggle('changed',!same);
   updateDrawerState();
+}
+
+const confirmLabel = on => on ? '&#10003; Confirmed' : 'Mark as confirmed';
+const confirmHint  = on => on
+  ? 'You have verified this contact. Press again to withdraw that.'
+  : 'Press this once you have checked the person yourself. Never set by '
+    + 'the matcher.';
+
+/* The button carries its own state, so it redraws itself: edit() records
+   the change and marks the field, and knows nothing about labels. Reading
+   the state back off aria-pressed keeps one source of truth in the DOM. */
+function toggleConfirmed(){
+  const btn=document.getElementById('f_confirmed');
+  const on=btn.getAttribute('aria-pressed')!=='true';
+  edit('confirmed',on);
+  btn.setAttribute('aria-pressed',on?'true':'false');
+  btn.classList.toggle('on',on);
+  btn.innerHTML=confirmLabel(on);
+  const hint=document.getElementById('f_confirmed_hint');
+  if(hint) hint.textContent=confirmHint(on);
 }
 
 function acceptCandidate(address){
