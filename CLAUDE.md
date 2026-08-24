@@ -228,6 +228,37 @@ Requirements when this is built:
   heuristic, not a security control, and `body_raw` retains everything.
 - Test with fixtures, never with real mail pasted into a test file.
 
+## Working practice
+
+**Running the app.** `scripts/dev.sh` is the only supported way to start
+the server while working on it. Never start `serve.py` directly, and never
+leave one running in a background shell at the end of a session: an
+orphaned process holds port 8765 and keeps serving the code it started
+with, while the next one fails to bind and the wrong thing gets debugged.
+If Guy reports that changes are not showing up, check for that first
+(`lsof -i :8765`) before looking at anything else.
+
+Normally the endpoint runs under launchd (`com.guyvankoolwijk.mailroom.serve`,
+`KeepAlive`), which holds the same port. `dev.sh` stops that job for as
+long as it runs and starts it again on the way out; if it is ever killed
+with `-9`, put it back with
+`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.guyvankoolwijk.mailroom.serve.plist`.
+
+`dev.sh` also sets `MAILROOM_DEV=1`, which is what makes the page reload
+itself: `config.dev_mode()` gates the `/__dev/version` route and the
+one-second poller that `build_app.py` writes into the page. Both are
+absent from a page built without it — a page someone is *using* polls
+nothing. Editing `serve.py` or anything in `mailroom/` restarts the
+server; editing `build_app.py` reloads the browser, because the page is
+generated and that file is its source.
+
+The `no-store` headers are **not** gated on the flag and must not become
+so. The page is rebuilt for the request that asks for it, so a browser
+allowed to reuse a cached copy would silently undo that — which is the
+bug this all exists to stop, in the one place it would be hardest to
+see. The JSON routes have carried `no-store` since long before any of
+this, and answers about live mail should not be cached either.
+
 ## Gotchas
 
 - `cryptography` is pinned `<43`: no wheel for this x86_64 macOS, and building

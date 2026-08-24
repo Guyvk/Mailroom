@@ -11,6 +11,10 @@ without paying for a build, that a touched input does cause one, that a
 failing build shows the failure rather than yesterday's page, and that
 `?stale=1` still gets you in while a build is broken.
 
+The dev reload route is here too: the page polls it a second at a time
+while you are working, so it has to be absent unless dev is asked for, and
+its number has to move when the build's inputs move.
+
 Runs against a temporary directory and a two-line stand-in for
 build_app.py — no real page is built and no real data is read.
 
@@ -18,6 +22,7 @@ build_app.py — no real page is built and no real data is read.
 """
 
 import http.client
+import json
 import os
 import shutil
 import sys
@@ -180,6 +185,34 @@ try:
     check("the escape hatch answers", status, 200)
     ok("with the last good build", "fourth build" in body, body[:200])
     check("and does not try to build", builds(), before + 1)
+
+    # --- the dev reload endpoint ------------------------------------------
+    # Off unless asked for: a page someone is using should not poll, and a
+    # route that reports the state of the source tree is for whoever is
+    # editing it.
+    status, _, body = get("/__dev/version")
+    check("the dev route is not there by default", status, 404)
+
+    os.environ["MAILROOM_DEV"] = "1"
+    try:
+        status, headers, body = get("/__dev/version")
+        check("it answers in dev", status, 200)
+        first = json.loads(body or "{}").get("v")
+        ok("with a version", isinstance(first, int) and first > 0, body[:120])
+
+        # The number has to move when the build's inputs move, or the page
+        # would poll forever and never reload.
+        base = os.path.getmtime(BUILDER)
+        os.utime(BUILDER, (base + 60, base + 60))
+        status, _, body = get("/__dev/version")
+        second = json.loads(body or "{}").get("v")
+        ok("that moves when a source file does", second > first,
+           f"{first} -> {second}")
+    finally:
+        os.environ.pop("MAILROOM_DEV", None)
+
+    status, _, _ = get("/__dev/version")
+    check("and it goes away again when dev is off", status, 404)
 
     # --- everything else is still an endpoint -----------------------------
     status, headers, body = get("/nothing-here")

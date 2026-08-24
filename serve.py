@@ -348,6 +348,10 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 PAGE_ROUTE = "/"
 PAGE_FILE = os.path.join(ROOT, "mailroom.html")
 BUILD_SCRIPT = os.path.join(ROOT, "build_app.py")
+# Dev only, and 404 otherwise. The page polls it while you are working so
+# that saving a file reloads the browser by itself; nothing in the app
+# uses it, and a built page only asks for it when it was built in dev.
+DEV_VERSION_ROUTE = "/__dev/version"
 
 # One rebuild at a time. Two tabs reloading together should wait on one
 # build rather than start two; build_app.py writes by rename, so the cost
@@ -1709,6 +1713,10 @@ class Handler(BaseHTTPRequestHandler):
             self._serve_page(parse_qs(parsed.query))
             return
 
+        if parsed.path == DEV_VERSION_ROUTE:
+            self._dev_version(origin)
+            return
+
         if parsed.path == IMPORT_ROUTE:
             self._import_chats(origin)
             return
@@ -1751,6 +1759,29 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         self._send(200, {"found": record is not None, "record": record}, origin)
+
+    def _dev_version(self, origin):
+        """The newest mtime across everything the page is built from.
+
+        The same files `_page_out_of_date()` compares, so a number that
+        changed here means the next reload rebuilds — the browser is
+        watching exactly what the rebuild watches, and cannot reload to
+        find nothing new.
+
+        An integer, not a hash: it is compared with the previous answer and
+        never read by a person, and stat is free where reading 50 MB of
+        archive to digest it is not.
+        """
+        if not config.dev_mode():
+            self._send(404, {"error": "not found"}, origin)
+            return
+        newest = 0
+        for path in _build_inputs():
+            try:
+                newest = max(newest, os.path.getmtime(path))
+            except OSError:
+                continue
+        self._send(200, {"v": int(newest)}, origin)
 
     def _serve_page(self, query):
         """The app, rebuilt first if it is older than what it is built from.
@@ -2049,6 +2080,9 @@ def main():
 
     httpd = ThreadingHTTPServer((HOST, args.port), Handler)
     print(f"\n  the app on     http://{HOST}:{args.port}/")
+    if config.dev_mode():
+        print(f"  dev reload on  http://{HOST}:{args.port}{DEV_VERSION_ROUTE}"
+              f"  (the page polls this and reloads itself)")
     print(f"  CRM lookup on  http://{HOST}:{args.port}{ROUTE}?email=...")
     print(f"  summarise on   http://{HOST}:{args.port}{SUMMARISE_ROUTE}?contact=...")
     print(f"  import chats   http://{HOST}:{args.port}{IMPORT_ROUTE}")
