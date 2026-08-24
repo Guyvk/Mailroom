@@ -26,6 +26,11 @@
           "$comment": "Primary address. Null is allowed: a contact may be real and known but unresolved."
         },
         "alternate_emails": {"type": "array", "items": {"type": "string"}},
+        "email_tags": {
+          "type": "object",
+          "additionalProperties": {"type": "string"},
+          "$comment": "Lowercased address -> a label the reader chose (personal, business, anything typed). Free text, not an enum: the vocabulary is whatever is in use, so it grows without a migration."
+        },
         "display_name": {"type": ["string", "null"]},
         "company": {
           "type": ["string", "null"],

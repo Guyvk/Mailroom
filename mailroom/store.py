@@ -76,7 +76,7 @@ SCALARS = (
 # their own tables would buy nothing and would make the round-trip lossy,
 # which is the one thing this must not be.
 BLOBS = (
-    "alternate_emails", "phone", "links", "match_evidence",
+    "alternate_emails", "email_tags", "phone", "links", "match_evidence",
     "same_company_others", "unconfirmed_candidates", "source",
     "meetings", "whatsapp", "merged_from",
     # The chat summary summarise_chat.py writes: a dict of lists, not a

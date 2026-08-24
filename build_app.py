@@ -194,7 +194,14 @@ def initials(name, address):
     return "".join(p[0] for p in parts[:2]).upper() or "?"
 
 
-EDITABLE_FIELDS = ("display_name", "job_title", "email", "company",
+# `email` is the primary address and `alternate_emails` the rest; the page
+# edits them as one list with one row marked primary. `email_tags` labels
+# them — a map of lowercased address -> free text the reader chose. Kept
+# beside the addresses rather than folded into them because the matcher,
+# the digest and crm_lookup all read `email` and `alternate_emails`, and a
+# third shape would have to be taught to every one of them.
+EDITABLE_FIELDS = ("display_name", "job_title", "email", "alternate_emails",
+                   "email_tags", "company",
                    "discipline", "kind", "stage", "notes", "phone", "links",
                    "confirmed", "profile", "follow_up")
 
@@ -222,6 +229,7 @@ def load_contacts():
             "display_name": contact.get("display_name"),
             "email": contact.get("email"),
             "alternate_emails": contact.get("alternate_emails") or [],
+            "email_tags": contact.get("email_tags") or {},
             "company": contact.get("company"),
             "kind": contact.get("kind"),
             "discipline": contact.get("discipline"),
@@ -986,6 +994,27 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
   border-color:var(--primary);box-shadow:0 0 0 3px rgba(255,255,255,.06)}
 .f textarea{min-height:80px;resize:vertical;font-size:13px}
 .f .hint{font-size:12px;color:var(--muted);margin-top:4px}
+
+/* ---- addresses ---------------------------------------------------------
+   A contact is one person with several ways to reach them, so they are a
+   list and not a field. The tag box is narrow and the buttons are small
+   on purpose: the address is what you read down the column, and the row
+   should not make its own controls the loudest thing in it. */
+.arow{display:grid;grid-template-columns:1fr 132px auto auto;gap:7px;
+  align-items:center;margin-bottom:7px}
+.arow .amini{font:500 12px/1 var(--font-body);padding:8px 10px;
+  border:1px solid var(--border);border-radius:var(--r-sm);
+  background:transparent;color:var(--muted);cursor:pointer;white-space:nowrap;
+  transition:border-color .12s,color .12s,background .12s}
+.arow .amini:hover:not(:disabled){border-color:var(--border-strong);
+  color:var(--ink)}
+.arow .amini:disabled{cursor:default}
+/* The primary is stated, not implied by position: a list where the first
+   row is special looks like a list where the order is arbitrary. */
+.arow .amini.on{border-color:rgba(0,229,153,.45);color:var(--mint);
+  background:var(--mint-fill);opacity:1}
+.arow .amini.drop:hover{border-color:rgba(255,180,171,.5);color:var(--error)}
+.aadd{margin-top:2px}
 /* Mint glow marks an unsaved local change — an "active" state. The glow
    alone for a button: its border already carries whether it is on, and
    overwriting that would lose the state to show the change. */
@@ -2342,8 +2371,8 @@ function newContactFrom(row){
       email:row.email,
       match_evidence:['added from a message in the digest'],
     });
-    current=NEW_ID; draft={display_name:byId[NEW_ID].display_name,
-                           email:row.email};
+    current=NEW_ID; EXTRA_ADDR=0;
+    draft={display_name:byId[NEW_ID].display_name, email:row.email};
     drawContact();
     openDrawer();
     const name=document.getElementById('f_display_name');
@@ -3073,6 +3102,16 @@ function unionInto(primary, others){
 
   /* An address that became the primary must not also sit in alternates. */
   out.alternate_emails=uniq(alt.filter(a=>lower(a)!==lower(out.email)));
+  /* Labels come along, the primary's winning a collision — the same rule
+     apply_edits.py uses, because the page's preview of a merge and the
+     merge itself have to agree. */
+  const tags={};
+  others.forEach(c=>Object.assign(tags, c.email_tags||{}));
+  Object.assign(tags, out.email_tags||{});
+  const keep=new Set([out.email].concat(out.alternate_emails||[])
+    .filter(Boolean).map(lower));
+  out.email_tags={};
+  Object.keys(tags).forEach(a=>{ if(keep.has(lower(a))) out.email_tags[a]=tags[a]; });
   out.merged_from=others.map(o=>o.id);
   return out;
 }
@@ -3631,7 +3670,7 @@ function field(key,label,value,hint,type,extra){
 }
 
 function openContact(id){
-  current=id; draft={};
+  current=id; draft={}; EXTRA_ADDR=0;
   const base=byId[id];
   if(!base) return;
   panelMode='view';
@@ -3929,12 +3968,7 @@ function editFields(c,isNew,listField){
   h+='</div>';
 
   h+='<div class="fsec">How to reach them</div>';
-  h+=field('email','Primary address',c.email,
-    c.email ? ''
-      : (isNew ? 'Optional, but then give it a name.'
-         : ((c.candidates||[]).length
-            ? 'Empty. Accept a candidate below, or type one.'
-            : 'Empty. Type one if you know it.')));
+  h+=addressField(c,isNew);
   h+=listField('phone','Phone',
     'Comma separated. Reformatted when you leave the box.',
     'onblur="normalisePhone(this)"');
@@ -3965,6 +3999,185 @@ function editFields(c,isNew,listField){
   return h;
 }
 
+/* ---- addresses ---------------------------------------------------------
+
+   One person, several addresses, one of them the one you would use first.
+   That is stored as it always was — `email` plus `alternate_emails` —
+   because the matcher, the digest, crm_lookup and the CSV export all read
+   those two fields, and a single list of objects would have to be taught
+   to every one of them for no gain.
+
+   The tag is a separate map, address -> label, so a label follows its
+   address through being promoted, demoted, or carried into a merge. It is
+   free text with suggestions rather than a fixed list: the vocabulary is
+   whatever is already in use, so a new one is typed rather than declared,
+   and it shows up as a suggestion everywhere from then on.
+   ------------------------------------------------------------------------ */
+const TAG_SEED=['personal','business'];
+
+/* Blank rows the reader has asked for and not yet typed into. They cannot
+   live in the draft: commitAddresses() drops blanks deliberately, so that
+   half an address is never saved and never counted as a change. So the
+   invitation to type lives here instead, for as long as the panel is
+   open. */
+let EXTRA_ADDR=0;
+
+/* What the data alone would draw: one row per address, or a single empty
+   row when there are none. Anything beyond that is a blank someone asked
+   for, which is what EXTRA_ADDR counts. */
+function syncExtra(rows){
+  const real=rows.filter(r=>r.address).length;
+  EXTRA_ADDR=Math.max(0, rows.length - Math.max(real,1));
+}
+
+/* Every label anyone has typed, plus the two to start from. Drawn from the
+   stored contacts and from unsaved edits alike — a tag you invented a
+   minute ago should suggest itself on the next contact. */
+function knownTags(){
+  const seen=new Set(TAG_SEED);
+  const add=map=>Object.values(map||{}).forEach(t=>{ if(t) seen.add(t); });
+  baseContacts().forEach(c=>{ add(c.email_tags); add((EDITS[c.id]||{}).email_tags); });
+  add(draft.email_tags);
+  return [...seen].sort((a,b)=>a.toLowerCase().localeCompare(b.toLowerCase()));
+}
+
+/* The rows as they should be drawn: primary first, then the alternates,
+   each with whatever label it carries. */
+/* One box, several addresses. Until there was a way to add a second one,
+   the only way to record two was to type both into the single box, so a
+   stored `email` can be "one@example.com, two@example.com". Splitting on
+   the way in turns that into the two rows it always meant, and splitting
+   on the way out does the same for a pasted pair. Nothing is rewritten in
+   the store until the contact is saved: the panel shows what it would
+   save, which is the honest order to do this in. */
+function splitAddresses(value){
+  return String(value==null?'':value).split(/[,;]+/)
+    .map(a=>a.trim()).filter(Boolean);
+}
+
+function addressRows(c){
+  /* The draft wins where it has an opinion, the same way field() reads it:
+     a redraw happens after promoting or removing a row, and rebuilding
+     from the stored contact would throw away the rows just edited. */
+  const from=k=>draft[k]!==undefined ? draft[k] : c[k];
+  const tags=from('email_tags')||{};
+  const rows=[];
+  const push=a=>rows.push({address:a||'', tag:tags[lower(a)]||''});
+  const primary=splitAddresses(from('email'));
+  if(primary.length) primary.forEach(push); else push('');
+  (from('alternate_emails')||[]).forEach(a=>splitAddresses(a).forEach(push));
+  /* Never draw nothing. An empty first row is the invitation to type one,
+     and is also the honest picture of a contact with no address. */
+  if(!rows.length) rows.push({address:'', tag:''});
+  return rows;
+}
+
+function addressField(c,isNew){
+  const rows=addressRows(c);
+  for(let i=0;i<EXTRA_ADDR;i++) rows.push({address:'',tag:''});
+  const changed=['email','alternate_emails','email_tags']
+    .some(k=>draft[k]!==undefined);
+  const only=rows.length===1;
+  const hint = rows[0].address
+    ? 'The primary is the address a reply goes to. Tag them anything you '
+      + 'like — what you type here is suggested on every other contact.'
+    : (isNew ? 'Optional, but then give it a name.'
+       : ((c.candidates||[]).length
+          ? 'Empty. Accept a candidate below, or type one.'
+          : 'Empty. Type one if you know it.'));
+  return `<div class="f${changed?' changed':''}" id="f_addresses">
+    <label>Addresses</label>
+    <div id="addrList">${rows.map((r,i)=>`
+      <div class="arow">
+        <input class="aaddr" type="email" value="${esc(r.address)}"
+          placeholder="name@example.com" oninput="addressesChanged()">
+        <input class="atag" list="tagsuggest" value="${esc(r.tag)}"
+          placeholder="tag" oninput="addressesChanged()">
+        <button type="button" class="amini${i===0?' on':''}"
+          onclick="makePrimary(${i})" ${i===0?'disabled':''}
+          title="${i===0?'This is the primary address'
+                        :'Use this one first instead'}">primary</button>
+        <button type="button" class="amini drop" onclick="removeAddress(${i})"
+          ${only?'disabled':''}
+          title="${only?'The last row stays; clear it instead'
+                       :'Remove this address'}">&times;</button>
+      </div>`).join('')}</div>
+    <datalist id="tagsuggest">${knownTags().map(t=>
+      `<option value="${esc(t)}">`).join('')}</datalist>
+    <button type="button" class="btn aadd" onclick="addAddress()"
+      >+ Add an address</button>
+    <div class="hint">${hint}</div></div>`;
+}
+
+/* Read back from the DOM rather than keeping a parallel array: the inputs
+   are the state while the panel is open, and two copies of it would be one
+   copy too many. */
+function readAddressRows(){
+  return [...document.querySelectorAll('#addrList .arow')].map(row=>({
+    address:row.querySelector('.aaddr').value.trim(),
+    tag:row.querySelector('.atag').value.trim()}));
+}
+
+/* Blanks and duplicates are dropped on the way to the draft, not while
+   typing: removing a row under someone's cursor because they have not
+   finished the address yet is the worst thing this could do. */
+function commitAddresses(rows){
+  const seen=new Set(), kept=[];
+  rows.forEach(r=>{
+    /* A row holding two addresses becomes two, each keeping the label the
+       row carried — a pasted "a@x, b@x" is two addresses filed the same
+       way, which is the only reading of it that is not a guess. */
+    splitAddresses(r.address).forEach(address=>{
+      const key=lower(address);
+      if(!key || seen.has(key)) return;
+      seen.add(key); kept.push({address:address, tag:r.tag});
+    });
+  });
+  const tags={};
+  kept.forEach(r=>{ if(r.tag) tags[lower(r.address)]=r.tag; });
+  edit('email', kept.length?kept[0].address:'');
+  edit('alternate_emails', kept.slice(1).map(r=>r.address));
+  edit('email_tags', tags);
+  const box=document.getElementById('f_addresses');
+  if(box) box.classList.toggle('changed',
+    ['email','alternate_emails','email_tags'].some(k=>draft[k]!==undefined));
+}
+
+/* Typing changes the draft and nothing else. Redrawing on every keystroke
+   would take the caret out of the box being typed into. */
+function addressesChanged(){
+  const rows=readAddressRows();
+  syncExtra(rows);
+  commitAddresses(rows);
+}
+
+function addAddress(){
+  const rows=readAddressRows().concat([{address:'',tag:''}]);
+  syncExtra(rows);
+  commitAddresses(rows);
+  drawContact();
+  const boxes=document.querySelectorAll('#addrList .aaddr');
+  if(boxes.length) boxes[boxes.length-1].focus();
+}
+
+function removeAddress(i){
+  const rows=readAddressRows();
+  if(rows.length<2) return;
+  rows.splice(i,1);
+  syncExtra(rows);
+  commitAddresses(rows);
+  drawContact();
+}
+
+function makePrimary(i){
+  const rows=readAddressRows();
+  if(i<=0 || i>=rows.length) return;
+  rows.unshift(rows.splice(i,1)[0]);
+  syncExtra(rows);
+  commitAddresses(rows);
+  drawContact();
+}
+
 /* Reading. Empty fields are left out entirely rather than shown as blanks
    — a column of dashes is noise, and the Edit button is where you go to
    fill one in. */
@@ -3982,11 +4195,14 @@ function viewFields(c){
     c.job_title&&c.company?' <span class="at">at</span> ':''}${
     esc(c.company||'')}</div>`;
 
-  if(c.email) row('Email',
-    `<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>`);
-  const alts=list(c.alternate_emails);
-  if(alts.length) row('Also', alts.map(a=>
-    `<div><a href="mailto:${esc(a)}">${esc(a)}</a></div>`).join(''),'multi');
+  /* One row for all of them, primary first, each saying what it is for.
+     Two rows labelled Email and Also said which was primary and nothing
+     about why a contact has three. */
+  const addrs=addressRows(c).filter(r=>r.address);
+  if(addrs.length) row('Email', addrs.map(r=>
+    `<div><a href="mailto:${esc(r.address)}">${esc(r.address)}</a>${
+      r.tag?` <span class="vtag">${esc(r.tag)}</span>`:''}</div>`).join(''),
+    'multi');
   const phones=list(c.phone);
   if(phones.length) row('Phone', phones.map(v=>
     `<div><a href="tel:${esc(String(v).replace(/[^\d+]/g,''))}">${
@@ -4148,14 +4364,35 @@ function drawContact(){
   updateDrawerState();
 }
 
+/* Two values are the same field if they read the same. Objects are sorted
+   before comparing because `email_tags` is rebuilt from the rows on every
+   keystroke: a map with the same pairs in a different order is not a
+   change, and treating it as one would leave the panel permanently
+   claiming unsaved work. */
+function isEmptyish(v){
+  if(v==null || v==='') return true;
+  if(Array.isArray(v)) return v.length===0;
+  if(typeof v==='object') return Object.keys(v).length===0;
+  return false;
+}
+
+function canon(v){
+  if(Array.isArray(v)) return JSON.stringify(v);
+  if(v && typeof v==='object')
+    return JSON.stringify(Object.keys(v).sort().map(k=>[k,v[k]]));
+  return null;
+}
+
 function edit(key,value){
   const base=byId[current];
   let stored=value;
   if(key==='phone'||key==='links')
     stored=String(value).split(',').map(s=>s.trim()).filter(Boolean);
   const original=base[key];
-  const same=Array.isArray(original)
-    ? JSON.stringify(original)===JSON.stringify(stored)
+  const structured=canon(original)!==null || canon(stored)!==null;
+  const same=structured
+    ? canon(original)===canon(stored)
+      || (isEmptyish(original) && isEmptyish(stored))
     : (original||'')===(stored||'') || original===stored;
   if(same) delete draft[key]; else draft[key]=stored;
   const el=document.getElementById('f_'+key);
@@ -4183,8 +4420,15 @@ function toggleConfirmed(){
   if(hint) hint.textContent=confirmHint(on);
 }
 
+/* Accepting a candidate promotes it; it does not replace what is there.
+   The address that was primary is still an address this person uses, and
+   losing it silently because a guess was accepted would be a bad trade. */
 function acceptCandidate(address){
-  draft.email=address;
+  const c=merged(byId[current])||{};
+  const rows=addressRows(c).filter(r=>r.address
+    && lower(r.address)!==lower(address));
+  commitAddresses([{address:address, tag:(c.email_tags||{})[lower(address)]||''}]
+    .concat(rows));
   drawContact();
 }
 
@@ -4223,7 +4467,8 @@ function updateDrawerState(){
    ---------------------------------------------------------------------- */
 function blankContact(){
   return {id:NEW_ID, _added:true, display_name:'', job_title:'', email:'',
-    alternate_emails:[], company:'', kind:'person', discipline:'', stage:'',
+    alternate_emails:[], email_tags:{}, company:'', kind:'person',
+    discipline:'', stage:'',
     follow_up:'',
     notes:'', phone:[], links:[], confirmed:false, confirmed_at:null,
     match_confidence:null, match_evidence:['added by hand'], candidates:[],
@@ -4234,7 +4479,7 @@ function blankContact(){
 function newContact(){
   guard(()=>{
     byId[NEW_ID]=blankContact();
-    current=NEW_ID; draft={};
+    current=NEW_ID; draft={}; EXTRA_ADDR=0;
     panelMode='edit';      /* nothing to read yet */
     drawContact();
     openDrawer();

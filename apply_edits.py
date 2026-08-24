@@ -64,7 +64,8 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 CONTACTS_FILE = crm_store.CONTACTS_FILE
 
 # Must match EDITABLE_FIELDS in build_app.py.
-EDITABLE = {"display_name", "job_title", "email", "company", "discipline",
+EDITABLE = {"display_name", "job_title", "email", "alternate_emails",
+            "email_tags", "company", "discipline",
             "kind", "stage", "notes", "phone", "links", "confirmed",
             "profile", "follow_up"}
 
@@ -194,6 +195,16 @@ def union_into(primary, others):
 
     out["alternate_emails"] = uniq(
         [a for a in alternates if lower(a) != lower(out.get("email"))])
+    # Address labels survive a merge. The primary's win a collision:
+    # everything else here is additive with the primary on top, and an
+    # address labelled twice has to end up called one thing.
+    tags = {}
+    for other in others:
+        tags.update(other.get("email_tags") or {})
+    tags.update(out.get("email_tags") or {})
+    kept = {lower(a) for a in [out.get("email")]
+            + list(out.get("alternate_emails") or []) if a}
+    out["email_tags"] = {a: t for a, t in tags.items() if lower(a) in kept}
     out["merged_from"] = uniq(list(out.get("merged_from") or [])
                               + [o.get("id") for o in others])
     return out

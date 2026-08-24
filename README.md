@@ -246,6 +246,25 @@ sighting is kept in `seen_in`. A message is `unread` only if unread everywhere.
 `data/mailroom.db` is the CRM. `contacts.json` is generated from it and is
 what the page reads — do not edit it by hand, the next export overwrites it.
 
+### Several addresses, each labelled
+
+A contact is one person with several ways to reach them. The **Addresses**
+block in the contact panel is a list: add as many as you like, press
+**primary** on the one a reply should go to, and tag each with whatever
+word fits — `personal`, `business`, or anything you type. A new tag is
+suggested on every other contact from then on, so the vocabulary is
+whatever you actually use rather than a list someone declared.
+
+Underneath it is still `email` for the primary and `alternate_emails` for
+the rest, which is what the matcher, the digest and `crm_lookup.py` read.
+The labels live beside them in `email_tags`, a map of lowercased address to
+the word you chose, and they follow an address when it is promoted,
+demoted or carried through a merge.
+
+If you ever typed two addresses into the single box separated by a comma —
+the only way to record a second one before this existed — the panel now
+shows them as two rows. Saving that contact writes them properly apart.
+
 The CRM tab writes through on every change: an edit goes to `serve.py`,
 which puts it in the database before answering, and comes back from there
 the next time any browser loads the page. Nothing waits in localStorage for
