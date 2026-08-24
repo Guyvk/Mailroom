@@ -35,6 +35,7 @@ import tempfile
 from collections import Counter, defaultdict
 
 from mailroom import classify as classify_mod
+from mailroom import config as config_mod
 from mailroom import crm_lookup
 from mailroom import store as store_mod
 from mailroom import whatsapp
@@ -417,7 +418,9 @@ def render_page(rows, stats, contacts, corrections):
     payload = payload.replace("</", "<\\/")
     return (TEMPLATE.replace("__DATA__", payload)
             .replace("__MAX_DROP_MB__",
-                     str(whatsapp.MAX_EXPORT_BYTES // (1024 * 1024))))
+                     str(whatsapp.MAX_EXPORT_BYTES // (1024 * 1024)))
+            .replace("__DEV_RELOAD__",
+                     DEV_RELOAD_SCRIPT if config_mod.dev_mode() else ""))
 
 
 def report(rows, stats):
@@ -437,6 +440,8 @@ def report(rows, stats):
           f"{stats['distinct_senders']} distinct")
     print(f"  rows carrying context {stats['crm_rows']} of {stats['total']}")
     print(f"  messages redacted     {stats['redacted_messages']}")
+    if config_mod.dev_mode():
+        print("  built in dev mode     the page reloads itself on a change")
     print(f"  redactions by kind    {stats['redaction'] or 'none'}")
 
     threads = defaultdict(list)
@@ -6028,9 +6033,40 @@ render();
 Promise.resolve(hydrate()).catch(()=>{}).then(resumePanel);
 hydrateCorrections();
 </script>
+__DEV_RELOAD__
 </body>
 </html>
 """
+
+# Emitted only into a page built in dev, so a page someone is *using*
+# never polls anything. It watches what the rebuild watches: the endpoint
+# answers with the newest mtime across the build's inputs, so a number
+# that moved means a reload will produce a different page.
+#
+# A poll rather than a websocket, and no watcher process: one stat sweep a
+# second against a server already running is cheaper than a second process
+# to keep alive, and it recovers from the endpoint restarting by doing
+# nothing special.
+DEV_RELOAD_SCRIPT = """<script>
+/* Dev only. Saving a file reloads this page about a second later. */
+(() => {
+  /* Ask the server that served this page, so a dev run on another port
+     watches itself rather than whatever is on the default one. Opened as
+     a file there is no such server, so fall back to where it lives. */
+  const base = location.protocol.indexOf('http') === 0
+    ? location.origin : 'http://127.0.0.1:8765';
+  let seen = null;
+  setInterval(async () => {
+    try {
+      const r = await fetch(base + '/__dev/version', {cache:'no-store'});
+      if(!r.ok) return;                       /* built in dev, served not */
+      const {v} = await r.json();
+      if(seen === null){ seen = v; return; }  /* first answer is the baseline */
+      if(v !== seen) location.reload();
+    } catch (e) { /* endpoint restarting; the next tick will find it */ }
+  }, 1000);
+})();
+</script>"""
 
 
 if __name__ == "__main__":

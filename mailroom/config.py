@@ -19,6 +19,21 @@ class ConfigError(Exception):
     pass
 
 
+def dev_mode():
+    """True while the app is being worked on, false when it is being used.
+
+    Read at call time rather than captured at import, because serve.py runs
+    build_app.py as a child: the page and the endpoint have to agree about
+    this, and the environment is what carries the answer between them.
+
+    Off unless asked for. `scripts/dev.sh` is what asks — everything that
+    hangs off this flag is a convenience for someone editing the code, and
+    a cost for someone using it.
+    """
+    return os.environ.get("MAILROOM_DEV", "").strip().lower() \
+        not in ("", "0", "false", "no", "off")
+
+
 def load_dotenv(path=ENV_FILE):
     """Minimal .env reader. Does not overwrite already-set env vars."""
     if not os.path.exists(path):
