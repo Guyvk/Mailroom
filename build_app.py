@@ -942,11 +942,14 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 .x:hover{color:var(--primary)}
 .f{margin-bottom:16px}
 .f label{display:block;color:var(--muted);margin-bottom:6px}
-.f input,.f textarea,.f select{width:100%;padding:9px 12px;
+/* Checkboxes are excluded: they are drawn by the rule above, out of a
+   border and a background, and the full-width text-box styling here both
+   stretched them and painted over the box until nothing was visible. */
+.f input:not([type=checkbox]),.f textarea,.f select{width:100%;padding:9px 12px;
   border:1px solid var(--border);border-radius:var(--r);
   font:400 14px/1.5 var(--font-body);background:var(--surface-lowest);
   color:var(--ink);transition:border-color .12s,box-shadow .12s}
-.f input:focus,.f textarea:focus,.f select:focus{outline:none;
+.f input:not([type=checkbox]):focus,.f textarea:focus,.f select:focus{outline:none;
   border-color:var(--primary);box-shadow:0 0 0 3px rgba(255,255,255,.06)}
 .f textarea{min-height:80px;resize:vertical;font-size:13px}
 .f .hint{font-size:12px;color:var(--muted);margin-top:4px}
@@ -1391,11 +1394,6 @@ ul.pbul li{margin-bottom:5px}
   border-top:1px solid var(--border)}
 .opt:first-of-type{border-top:none}
 .opt input{margin-top:3px;accent-color:var(--mint)}
-/* A checkbox inside a .f field is still an input, so the full-width text-box
-   rule above was stretching it across the panel and squeezing its label into
-   a one-word column. Checkboxes are their own size. */
-.f .opt input[type=checkbox]{width:auto;flex:none;padding:0;
-  border:none;background:none;border-radius:0}
 .f .opt .t{flex:1;min-width:0}
 .opt .t{font-size:14px;color:var(--ink)}
 .opt .d{font-size:13px;color:var(--muted);display:block}
