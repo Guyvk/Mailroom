@@ -31,6 +31,7 @@ import json
 import os
 import sqlite3
 import sys
+import tempfile
 from collections import Counter, defaultdict
 
 from mailroom import classify as classify_mod
@@ -363,11 +364,40 @@ def build():
     }
 
     page = render_page(rows, stats, contacts, corrections)
-    with open(OUT_FILE, "w") as handle:
-        handle.write(page)
-    os.chmod(OUT_FILE, 0o600)
+    write_page(page)
 
     report(rows, stats)
+
+
+def write_page(page):
+    """Write the page by rename, the way envfile.py writes .env.
+
+    serve.py hands this file straight to a browser and rebuilds it on
+    demand, so a reader can now arrive in the middle of a write. A rename
+    is atomic: they get the previous page or the new one, never half of
+    each. It also means two builds racing cost work rather than a file.
+
+    0600 on the temporary file rather than on the result, so the page —
+    which carries the whole archive — is never briefly readable by anyone
+    else under another name.
+    """
+    handle = tempfile.NamedTemporaryFile(
+        "w", encoding="utf-8", dir=ROOT, prefix=".mailroom.", suffix=".tmp",
+        delete=False)
+    try:
+        os.chmod(handle.name, 0o600)
+        handle.write(page)
+        handle.flush()
+        os.fsync(handle.fileno())
+        handle.close()
+        os.replace(handle.name, OUT_FILE)
+    except BaseException:
+        handle.close()
+        try:
+            os.unlink(handle.name)
+        except OSError:
+            pass
+        raise
 
 
 def render_page(rows, stats, contacts, corrections):

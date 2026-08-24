@@ -1,6 +1,18 @@
 #!/usr/bin/env python3
 """Localhost-only endpoints for the Mailroom page.
 
+    GET /
+
+    200  the app itself, rebuilt first if anything it is built from has
+         changed since the last build
+    500  the rebuild failed — the error is the page, and ?stale=1 serves
+         the last good build instead
+
+    The page is generated, so "am I looking at what the code says?" used
+    to be something you had to remember to check. Here it is the server's
+    job and a reload is the whole ritual. Opening mailroom.html as a file
+    still works and is still never rebuilt for you.
+
     GET /crm/lookup?email=<address>
 
     200  {"found": true,  "record": {...}}
@@ -269,6 +281,7 @@ never allowed.
 import argparse
 import base64
 import binascii
+import html
 import json
 import os
 import re
@@ -331,6 +344,15 @@ MESSAGES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 LINKS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                           "whatsapp_links.json")
 ROOT = os.path.dirname(os.path.abspath(__file__))
+
+PAGE_ROUTE = "/"
+PAGE_FILE = os.path.join(ROOT, "mailroom.html")
+BUILD_SCRIPT = os.path.join(ROOT, "build_app.py")
+
+# One rebuild at a time. Two tabs reloading together should wait on one
+# build rather than start two; build_app.py writes by rename, so the cost
+# of losing this race would be the work, not the file.
+_PAGE_LOCK = threading.Lock()
 
 # Where a dropped export is filed. The same folder import_whatsapp.py
 # scans, because the export must stay the only durable copy of the
@@ -884,6 +906,85 @@ def gmail_credential_state(key):
     return {"ok": True,
             "detail": "Read token present. "
                       + write_state.get(state, state)}
+
+
+def _build_inputs():
+    """Everything build_app.py reads that can leave its output behind.
+
+    data/mailroom.db is deliberately not here. Every /crm/save writes to
+    it and almost nothing it holds is baked into the page — the two routes
+    that do change what is baked in, apply-edits and reclassify, rebuild
+    the page themselves. Watching it would mean a rebuild after every edit
+    that was saved, to produce the same bytes.
+    """
+    yield BUILD_SCRIPT
+    yield summarise_chat.CONTACTS_FILE
+    yield MESSAGES_FILE
+    package = os.path.join(ROOT, "mailroom")
+    try:
+        names = sorted(os.listdir(package))
+    except OSError:
+        names = []
+    for name in names:
+        if name.endswith(".py"):
+            yield os.path.join(package, name)
+
+
+def _page_out_of_date():
+    """True if the page is missing, or older than something it is built from."""
+    try:
+        built = os.path.getmtime(PAGE_FILE)
+    except OSError:
+        return True
+    for path in _build_inputs():
+        try:
+            if os.path.getmtime(path) > built:
+                return True
+        except OSError:
+            # A missing input is build_app.py's complaint to make, with a
+            # better error than anything this could invent.
+            continue
+    return False
+
+
+def _rebuild_page():
+    """(ok, output). The output is only read when it failed."""
+    try:
+        result = subprocess.run(
+            [sys.executable, BUILD_SCRIPT], cwd=ROOT,
+            capture_output=True, text=True, timeout=600)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, f"could not run build_app.py: {exc}"
+    if result.returncode == 0:
+        return True, ""
+    return False, ((result.stderr or "") + "\n"
+                   + (result.stdout or "")).strip()[-4000:]
+
+
+def _build_failed_html(detail):
+    """The failure, rather than a page that quietly is not what the code says."""
+    return BUILD_FAILED_PAGE.replace(
+        "%DETAIL%", html.escape(detail or "no output")).encode("utf-8")
+
+
+BUILD_FAILED_PAGE = """<!doctype html>
+<meta charset="utf-8"><title>Mailroom — rebuild failed</title>
+<style>
+ body{background:#0e0e0e;color:#e5e2e1;margin:0;padding:56px 28px;
+   font:14px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;max-width:940px}
+ h1{font:600 19px/1.4 -apple-system,system-ui,sans-serif;margin:0 0 8px;
+   color:#ffb4ab}
+ p{color:#8b8b8b;margin:0 0 20px}
+ a{color:#00e599}
+ pre{background:#131313;border:1px solid #2a2a2a;border-radius:8px;
+   padding:16px;overflow-x:auto;white-space:pre-wrap}
+</style>
+<h1>The page could not be rebuilt</h1>
+<p>build_app.py failed, so here is what it said — better than a page that
+  quietly is not what the code says. The last good build is still on disk:
+  <a href="/?stale=1">open it anyway</a>.</p>
+<pre>%DETAIL%</pre>
+"""
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1604,6 +1705,10 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         parsed = urlparse(self.path)
 
+        if parsed.path in (PAGE_ROUTE, "/mailroom.html"):
+            self._serve_page(parse_qs(parsed.query))
+            return
+
         if parsed.path == IMPORT_ROUTE:
             self._import_chats(origin)
             return
@@ -1646,6 +1751,48 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         self._send(200, {"found": record is not None, "record": record}, origin)
+
+    def _serve_page(self, query):
+        """The app, rebuilt first if it is older than what it is built from.
+
+        This is the whole point of serving the page rather than leaving it
+        to be opened as a file: a generated page can be older than the code
+        that generates it, and a stale page is indistinguishable from a
+        change that did not work. Comparing a handful of mtimes costs
+        nothing, the rebuild costs about a second, and it happens on the
+        reload you were going to do anyway.
+
+        `?stale=1` skips all of it and serves whatever is on disk. That is
+        the way back in while a build is failing: a broken build should not
+        also take the CRM away.
+        """
+        stale_ok = (query.get("stale") or [""])[0] not in ("", "0", "false")
+        if not stale_ok:
+            with _PAGE_LOCK:
+                if _page_out_of_date():
+                    ok, output = _rebuild_page()
+                    if not ok:
+                        self._send_page(500, _build_failed_html(output))
+                        return
+        try:
+            with open(PAGE_FILE, "rb") as handle:
+                body = handle.read()
+        except OSError as exc:
+            self._send_page(500, _build_failed_html(
+                f"there is no page to serve: {exc}"))
+            return
+        self._send_page(200, body)
+
+    def _send_page(self, status, body):
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        # The page is rebuilt for this request; a cached copy of the last
+        # one would undo that silently.
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
 
     def _refresh(self, origin):
         """Fetch new mail now, then rebuild the page.
@@ -1901,7 +2048,8 @@ def main():
         indexed = unreachable = "?"
 
     httpd = ThreadingHTTPServer((HOST, args.port), Handler)
-    print(f"\n  CRM lookup on  http://{HOST}:{args.port}{ROUTE}?email=...")
+    print(f"\n  the app on     http://{HOST}:{args.port}/")
+    print(f"  CRM lookup on  http://{HOST}:{args.port}{ROUTE}?email=...")
     print(f"  summarise on   http://{HOST}:{args.port}{SUMMARISE_ROUTE}?contact=...")
     print(f"  import chats   http://{HOST}:{args.port}{IMPORT_ROUTE}")
     print(f"  {indexed} addresses indexed, {unreachable} contacts unreachable "
