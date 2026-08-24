@@ -43,3 +43,7 @@ whatsapp_links.json
 # it must exist without anyone merging a branch to get it, and half-formed
 # thoughts should not ship in a repo that may one day be someone else's.
 IDEAS.md
+
+# The one-word updater. Untracked for the same reason as IDEAS.md: it has
+# to be there without merging anything to get it.
+update.sh
