@@ -582,6 +582,12 @@ TEMPLATE = r"""<!doctype html>
   /* accents */
   --primary:#ffffff;
   --on-primary:#2f3131;
+  /* Tell the browser this is a dark page, so the controls it draws itself
+     follow: the date field's calendar button and the panel it opens, the
+     select popups, the scrollbars. Without it Chrome draws a light-mode
+     calendar glyph, which on this background is a dark shape on a dark
+     field — present, invisible, and reported as "the date picker is gone". */
+  color-scheme:dark;
   --mint:#00e599;
   --mint-bright:#70ffba;
   --indigo:#6366f1;
@@ -998,6 +1004,14 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 .f input:not([type=checkbox]):focus,.f textarea:focus,.f select:focus{outline:none;
   border-color:var(--primary);box-shadow:0 0 0 3px rgba(255,255,255,.06)}
 .f textarea{min-height:80px;resize:vertical;font-size:13px}
+/* And lift the button out of the background: it is the only affordance the
+   field has and it should read as one. No filter — color-scheme has already
+   made the glyph light, and inverting it here put it straight back into the
+   dark it came from. */
+.f input[type=date]::-webkit-calendar-picker-indicator{
+  opacity:.75;cursor:pointer;transition:opacity .12s}
+.f input[type=date]:hover::-webkit-calendar-picker-indicator,
+.f input[type=date]:focus::-webkit-calendar-picker-indicator{opacity:1}
 .f .hint{font-size:12px;color:var(--muted);margin-top:4px}
 
 /* ---- addresses ---------------------------------------------------------
@@ -3229,9 +3243,9 @@ function renderCrm(){
     `<b>${live.total} contacts.</b> ${live.with_email} with an address.`;
   document.getElementById('crmSub').textContent =
     `${live.with_candidates} still carry candidate addresses to accept or reject. `
-    + (live.added ? `${live.added} added by hand, in this browser only until `
-                  + `you export and apply. ` : '')
-    + `Click any contact to open it. Edits are stored in this browser only.`;
+    + (live.added ? `${live.added} added, not yet applied. ` : '')
+    + `Click any contact to open it. Changes are saved as you make them and `
+    + `become part of the contacts when you press Apply in Settings.`;
 
   const q=(document.getElementById('q').value||'').trim().toLowerCase();
   const f=document.getElementById('filter').value;
@@ -4071,6 +4085,21 @@ function addressRows(c){
   const primary=splitAddresses(from('email'));
   if(primary.length) primary.forEach(push); else push('');
   (from('alternate_emails')||[]).forEach(a=>splitAddresses(a).forEach(push));
+  /* The same address can reach here twice — a comma-typed primary holding
+     one that is also an alternate is the case that happens. commitAddresses
+     drops duplicates on the way out, so a duplicate drawn here is a row you
+     cannot delete: removing it recomputes the identical set, the redraw puts
+     it straight back, and the button looks broken. Read and write have to
+     agree about what one address list is. */
+  const seen=new Set(), unique=[];
+  rows.forEach(r=>{
+    const key=lower(r.address);
+    if(key && seen.has(key)) return;
+    if(key) seen.add(key);
+    unique.push(r);
+  });
+  rows.length=0;
+  unique.forEach(r=>rows.push(r));
   /* Never draw nothing. An empty first row is the invitation to type one,
      and is also the honest picture of a contact with no address. */
   if(!rows.length) rows.push({address:'', tag:''});
