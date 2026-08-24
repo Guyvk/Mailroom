@@ -5,6 +5,11 @@ merged into one normalised dataset. The fetcher is read-only; two narrow
 writes are permitted and are described below. See README.md for setup and
 schema.
 
+`IDEAS.md` is where Guy parks ideas he has no time for yet. Read it at the
+start of a session: anything under **Inbox** is unsorted and probably
+wants asking about. It is a notebook, not a backlog — nothing in it is a
+commitment, and nothing in it overrides what he asks for now.
+
 ## Hard invariants
 
 - **Two writes to a mailbox are allowed, and no others: marking a message
