@@ -47,3 +47,6 @@ IDEAS.md
 # The one-word updater. Untracked for the same reason as IDEAS.md: it has
 # to be there without merging anything to get it.
 update.sh
+whatsapp_contacts_review.md
+.claude/settings.local.json
+.claude/worktrees/
