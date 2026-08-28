@@ -191,10 +191,27 @@ pressed deliberately, on one thing at a time, and both redact first:
   **Draft a reply** on a message, or `POST /mail/draft-reply`.
 
 Adding a third is a decision, not an edit. What makes these two safe is that
-each is per-item, asked for out loud, and redacted inside the function that
-builds the prompt — so there is no path to the API that skips it. Keep that
-shape: **redaction belongs in `build_prompt`, not in the caller.** A caller
-that can forget is a caller that will.
+each is per-item and redacted inside the function that builds the prompt —
+so there is no path to the API that skips it. Keep that shape: **redaction
+belongs in `build_prompt`, not in the caller.** A caller that can forget is
+a caller that will.
+
+**Draft a reply no longer confirms before each call** (asked for
+2026-08-29). The button press is the deliberate act; a dialog on every
+draft was friction on the ordinary way of starting a reply. What must not
+go with it is the disclosure *after*: the note under the box says what was
+removed before sending and what the model left for you to fill in, and
+Settings still names both outbound routes. The chat summary keeps its
+dialog, because that one sends a whole conversation rather than one
+message, and it is pressed rarely enough that asking costs nothing.
+
+The four openings — Acknowledge, Yes will do, Need more, Not now — are
+drafts too now, each with a stance from `draft_reply.INTENTS`. **The intent
+is a key into that dict, never text passed through**; an unknown one is
+treated as no intent. That is what stops the page, or anything that can
+reach the endpoint, appending its own instructions to the prompt. If the
+call fails the canned sentence goes in instead, so the button always does
+something.
 
 `draft_reply.py` writes nothing, to any mailbox or any file. A draft is text
 in the reply box with the same standing as the four canned scaffolds, and

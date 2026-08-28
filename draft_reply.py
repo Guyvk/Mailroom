@@ -62,6 +62,31 @@ TONES = {
     "brief": "as short as the question allows, one or two sentences",
 }
 
+# The four openings the page has always offered, as instructions rather
+# than as constants. Same four intentions; the words now come from the
+# message instead of from a fixed sentence, which is the whole point —
+# "Thanks for this, received and noted" answered every mail identically.
+#
+# Each one still says what NOT to do, because the failure mode of a stance
+# is overshooting it: an acknowledgement that accepts, a decline that
+# explains itself into a negotiation.
+INTENTS = {
+    "ack": "Acknowledge what they sent and say it is noted, referring to "
+           "what it actually was. Commit to nothing, propose nothing, and "
+           "do not offer to do anything.",
+    "yes": "Agree to what they asked. Say what you are agreeing to, in "
+           "their terms, so it is clear you read it. Do not invent a date, "
+           "a price or a scope they did not state — leave any of those as "
+           "a gap.",
+    "more": "Ask for what you would actually need before picking this up, "
+            "drawn from what is missing in their message rather than a "
+            "general request for detail. One or two specific questions, "
+            "not a list.",
+    "no": "Decline, warmly and briefly. Name what you are declining so it "
+          "does not read as a form reply. Give no reason you cannot "
+          "support from the message, and do not soften it into a maybe.",
+}
+
 PROMPT = """You are drafting a reply that Guy van Koolwijk will edit and
 send himself from his own mail client. You are not sending anything.
 
@@ -72,7 +97,7 @@ reply.
 
 Write the reply in {language_name}. Match the register of the message you
 are answering. The tone should be {tone}.
-
+{intent}
 Rules, all of them load-bearing:
 
 - Answer only what the message actually asks or says. If it asks a
@@ -157,7 +182,7 @@ def sender_of(message):
     return "(unknown sender)"
 
 
-def build_prompt(message, language="en", tone="neutral"):
+def build_prompt(message, language="en", tone="neutral", intent=None):
     """The exact bytes that would leave this machine, and the tally of what
     was removed to make them. Returns (prompt, tally).
 
@@ -171,18 +196,22 @@ def build_prompt(message, language="en", tone="neutral"):
     for kind, count in subject_hits.items():
         tally[kind] = tally.get(kind, 0) + count
 
+    stance = INTENTS.get(intent)
     prompt = PROMPT.format(
         language_name=LANGUAGE_NAMES.get(language, "English"),
         tone=TONES.get(tone, TONES["neutral"]),
+        intent=(f"\nThe reply must take this position: {stance}\n"
+                if stance else ""),
         sender=sender_of(message),
         subject=subject or "(no subject)",
         body=body or "(no body stored)")
     return prompt, tally
 
 
-def draft(message, language="en", tone="neutral", model=DEFAULT_MODEL):
+def draft(message, language="en", tone="neutral", model=DEFAULT_MODEL,
+          intent=None):
     """One draft. Returns a dict the page can render as-is."""
-    prompt, tally = build_prompt(message, language, tone)
+    prompt, tally = build_prompt(message, language, tone, intent)
     result, _response = call_model(prompt, model=model, max_tokens=1200)
 
     text = (result.get("reply") or "").strip()
@@ -202,6 +231,7 @@ def draft(message, language="en", tone="neutral", model=DEFAULT_MODEL):
         "unanswerable": bool(result.get("unanswerable")),
         "redacted": tally,
         "model": model,
+        "intent": intent or "",
     }
 
 
@@ -212,6 +242,8 @@ def main():
                         help="Message-ID or source id of the message")
     parser.add_argument("--language", default="en", choices=["en", "nl"])
     parser.add_argument("--tone", default="neutral", choices=sorted(TONES))
+    parser.add_argument("--intent", default=None, choices=sorted(INTENTS),
+                        help="the position the reply should take")
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--dry-run", action="store_true",
                         help="print what would be sent and call nothing")
@@ -224,13 +256,15 @@ def main():
             raise SummariseError(f"no archived message with id {args.id}")
 
         if args.dry_run:
-            prompt, tally = build_prompt(message, args.language, args.tone)
+            prompt, tally = build_prompt(message, args.language,
+                                         args.tone, args.intent)
             print(prompt)
             print("\n--- removed before sending ---")
             print(json.dumps(tally, indent=2) if tally else "nothing matched")
             return 0
 
-        result = draft(message, args.language, args.tone, args.model)
+        result = draft(message, args.language, args.tone, args.model,
+                       args.intent)
     except SummariseError as exc:
         sys.stderr.write(f"draft_reply: {exc}\n")
         return 1

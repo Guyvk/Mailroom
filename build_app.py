@@ -151,6 +151,17 @@ def account_labels(messages):
             for m in messages if m.get("account_key")}
 
 
+def account_addresses(messages):
+    """account_key -> the address that account receives at.
+
+    The reply box says who a reply goes to; it should also say which of
+    the four mailboxes it leaves from, because that is the half you cannot
+    infer and the half that decides how the reply is signed.
+    """
+    return {m["account_key"]: m.get("account_address") or ""
+            for m in messages if m.get("account_key")}
+
+
 def received_by(message, labels):
     """The account a message ARRIVED at, and its label.
 
@@ -285,6 +296,7 @@ def build():
     corrections = load_corrections()
     classify_mod.set_corrections(corrections)
     labels = account_labels(archive["messages"])
+    addresses = account_addresses(archive["messages"])
 
     inbox = [m for m in archive["messages"] if m["direction"] == "inbox"]
     inbox.sort(key=lambda m: m.get("date") or "", reverse=True)
@@ -308,6 +320,8 @@ def build():
             "email": address,
             "initials": initials(name, address),
             "account": received_by(message, labels)[1],
+            "account_address": addresses.get(
+                received_by(message, labels)[0], ""),
             "date": (message.get("date") or "")[:10],
             "time": (message.get("date") or "")[11:16],
             "unread": bool(message.get("unread")),
@@ -902,12 +916,15 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
    rather than widened. Give the width back instead: it is what lets seven
    bucket buttons sit on one row, and the mail reads better for it too. */
 .msg.expanded .body{padding-left:22px}
-.msg.expanded.tall .mbody{flex:2 1 0;min-height:0;overflow-y:auto;
+/* The mail takes what is left, not a fixed two-thirds: the reply is as
+   tall as its own text, so a four-line answer shows four lines of box and
+   gives the rest back to the message it is answering. */
+.msg.expanded.tall .mbody{flex:1 1 auto;min-height:80px;overflow-y:auto;
   padding-right:10px}
-.msg.expanded.tall .reply{flex:1 1 0;min-height:0;display:flex;
+.msg.expanded.tall .reply{flex:0 0 auto;display:flex;
   flex-direction:column;margin-top:0}
 .msg.expanded.tall .rlbl,.msg.expanded.tall .rscaf{flex:none}
-.msg.expanded.tall .rtext{flex:1;min-height:0;resize:none}
+.msg.expanded.tall .rtext{flex:none;resize:none}
 .msg.expanded.tall .ractions{flex:none;border-top:1px solid var(--border);
   margin-top:0;padding:11px 0 14px}
 pre.txt{white-space:pre-wrap;word-wrap:break-word;
@@ -1258,7 +1275,22 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
    copy and one button and there is nothing to align to the top of. */
 .thead .acts{align-self:center;flex-direction:row;margin-right:11px}
 .tag.count{background:rgba(126,231,183,.10);color:var(--mint)}
-.tmsgs{padding:8px 10px 10px}
+/* Folded by default. The head is the newest message in the thread and is
+   a summary of it; opening one is a decision, the way opening a message
+   is. */
+.thead{cursor:pointer}
+.thead:hover{background:var(--surface-highest)}
+.tmsgs{display:none;padding:8px 10px 10px}
+.thread.unfolded .tmsgs{display:block}
+.thread.unfolded .thead .snip{display:none}
+/* A caret, so the head reads as something that opens. */
+.thead .mid{position:relative}
+.thead .subj::after{content:"";display:inline-block;width:6px;height:6px;
+  margin-left:9px;vertical-align:2px;border-right:1.5px solid var(--muted);
+  border-bottom:1.5px solid var(--muted);transform:rotate(45deg);
+  transition:transform .14s}
+.thread.unfolded .thead .subj::after{transform:rotate(-135deg)
+  translate(-2px,-2px)}
 .tmsgs .msg{margin-bottom:6px;background:transparent}
 .tmsgs .msg:last-child{margin-bottom:0}
 /* The thread head carries one CRM button, so the messages under it would
@@ -1331,6 +1363,16 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 .act.drafter{border-color:rgba(126,231,183,.4);color:var(--mint)}
 .act.drafter:hover:not(:disabled){background:rgba(126,231,183,.10);
   border-color:var(--mint)}
+.redwrap{display:none}
+.redwrap.on{display:block}
+/* The redacted tag is a button now, so it has to be told what the spans
+   beside it get for free: `font:inherit` picked up the row's 16px Inter
+   and drew it half again the size of every other tag. */
+button.tag{font:inherit;cursor:pointer;border:1px solid transparent;
+  font-family:var(--font-mono);font-size:11px;font-weight:600;
+  line-height:1;padding:3px 8px;
+  letter-spacing:.1em;text-transform:uppercase}
+button.tag.red:hover{border-color:var(--error)}
 .rnote{display:none;font-size:12px;color:var(--muted);margin-bottom:8px;
   line-height:1.5}
 .rnote.on,.rnote.bad{display:block}
@@ -1343,7 +1385,7 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 .act.send{border-color:rgba(126,231,183,.45);color:var(--mint)}
 .act.send:hover{background:rgba(126,231,183,.10)}
 .rto{font-family:var(--font-mono);font-size:11px;color:var(--muted);
-  margin-left:auto}
+  margin-left:auto;text-align:right;line-height:1.6}
 .msg.done{opacity:.42}
 .msg.done .subj{text-decoration:line-through;text-decoration-color:var(--muted)}
 /* The buttons were a column beside the message, with the date and time
@@ -1918,7 +1960,10 @@ function msgHtml(r,i){
           ${r.unread?'<span class="tag unread">unread</span>':''}
           ${r.thread?`<span class="tag">${esc(r.thread)}</span>`:''}
           <span class="tag acct">${esc(r.account||'')}</span>
-          ${Object.keys(r.redacted||{}).length?'<span class="tag red">redacted</span>':''}
+          ${Object.keys(r.redacted||{}).length?`<button class="tag red"
+            onclick="event.stopPropagation();toggleRed(${i})"
+            title="What was removed, and the caveat that comes with it"
+            >redacted</button>`:''}
           ${moved?`<span class="tag moved" title="You filed this here, not a rule">moved</span>`:''}
           <span class="when">${esc(r.date)} ${esc(r.time)}</span>
         </div>
@@ -1944,7 +1989,7 @@ function msgHtml(r,i){
       <div class="mbody">
         ${fixHtml(r,i)}
         ${crmBlock(r.crm)}
-        ${redBlock(r)}
+        <div class="redwrap" id="red-${i}">${redBlock(r)}</div>
         <pre class="txt">${withMarks(r.body)||'<i>No plain-text body stored.</i>'}</pre>
         <div class="meta">
           ${esc(r.email)} &middot; filed here because ${esc(reasonOf(r))}
@@ -2071,23 +2116,27 @@ function replyBlock(r,i){
   return `<div class="reply" onclick="event.stopPropagation()">
     <div class="rlbl">Your reply</div>
     <div class="rscaf">
-      ${SCAFFOLDS.map(s=>`<button class="act" onclick="useScaffold(${i},'${s.id}')"
+      ${SCAFFOLDS.map(s=>`<button class="act" onclick="runDraft(${i},'${s.id}')"
+        title="Write this reply from the message itself. Falls back to the
+               canned opening if the model cannot be reached."
         >${esc(s.label)}</button>`).join('')}
-      <button class="act drafter" id="dr-${i}" onclick="askDraft(${i})"
+      <button class="act drafter" id="dr-${i}" onclick="runDraft(${i})"
         title="Read this message and write a reply to edit. Sends the
                message, redacted, to the Anthropic API.">Draft a reply</button>
+      <button class="act" onclick="copyReply(${i})"
+        title="Put the text of this reply on the clipboard">Copy text</button>
       <button class="act rlang" id="rl-${i}" onclick="flipLang(${i})"
         title="The language the openings are written in. Press to switch."
         >${replyLang(r)==='nl'?'Dutch':'English'}</button>
     </div>
     <div class="rnote" id="rn-${i}"></div>
-    <textarea class="rtext" id="rt-${i}" rows="6" spellcheck="true"
+    <textarea class="rtext" id="rt-${i}" rows="4" spellcheck="true"
+      oninput="growBox(this)"
       placeholder="Write a reply, or pick an opening above."></textarea>
     <div class="ractions">
       <button class="act send" onclick="sendReply(${i})">Send</button>
-      <button class="act" onclick="copyReply(${i})"
-        title="Put the text of this reply on the clipboard">Copy</button>
-      <span class="rto">to ${esc(r.email||'')}</span>
+      <span class="rto">from ${esc(r.account_address||r.account||'')}<br>
+        to ${esc(r.email||'')}</span>
     </div>
   </div>`;
 }
@@ -2104,12 +2153,12 @@ function useScaffold(i,which){
       'The reply box already has text in it that you typed.',
       [{label:'Replace it', cls:'danger', fn:()=>{
           box.value=text; box.dataset.scaffold=text.trim();
-          box.dataset.scaffoldId=which; box.focus(); }},
+          box.dataset.scaffoldId=which; growBox(box); box.focus(); }},
        {label:'Keep it', safe:true}]);
     return;
   }
   box.value=text; box.dataset.scaffold=text.trim();
-  box.dataset.scaffoldId=which; box.focus();
+  box.dataset.scaffoldId=which; growBox(box); box.focus();
 }
 
 /* ---- drafting one reply ------------------------------------------------
@@ -2125,39 +2174,48 @@ function useScaffold(i,which){
    ------------------------------------------------------------------------ */
 const DRAFT_URL='http://127.0.0.1:8765/mail/draft-reply';
 
-function askDraft(i){
+/* One path for all five buttons. `which` is a scaffold id — the stance
+   the reply should take — or nothing, for a draft that decides for
+   itself. The four openings are the same four intentions they always
+   were; what changed is that the words now come from the message rather
+   than from a constant.
+
+   No dialog. It used to ask every time, which was right when the button
+   was new and is friction now that it is the ordinary way to start a
+   reply; the button *is* the deliberate act, and what left the machine is
+   still reported underneath the box afterwards.
+
+   If the model cannot be reached, the canned opening goes in instead —
+   the button did something either way, which matters most on the plane
+   or with the endpoint down. */
+function runDraft(i,which){
   const r=DATA.rows[i];
   if(!r) return;
-  const lang=replyLang(r)==='nl'?'Dutch':'English';
-  askModal('Draft a reply to this message?',
-    `<b>${esc(r.subject||'(no subject)')}</b> — the message from
-     <b>${esc(r.from||'')}</b> will be redacted and sent to the Anthropic
-     API once, and a draft comes back into the box for you to edit.
-     <br><br>
-     It includes what <b>${esc(r.from||'the sender')}</b> wrote, not only
-     what you wrote. Redaction is best-effort: it removes what looks like
-     a password, a key, a code or an IBAN, and an unlabelled secret can
-     still get through.
-     <br><br>
-     Nothing is sent to anyone and nothing is saved. Sending is still the
-     Send button, with the recipient on screen.
-     <br><br>
-     It will be written in <b>${lang}</b> — close this and press the
-     language button first if that is wrong.`,
-    [{label:'Draft it', cls:'primary', fn:()=>runDraft(i)},
-     {label:'Cancel', safe:true}]);
-}
-
-function runDraft(i){
-  const r=DATA.rows[i];
-  const btn=document.getElementById('dr-'+i);
+  const btn=which ? null : document.getElementById('dr-'+i);
   const note=document.getElementById('rn-'+i);
+  const label=which
+    ? (SCAFFOLDS.find(x=>x.id===which)||{}).label
+    : 'a reply';
   if(btn){ btn.disabled=true; btn.textContent='Drafting…'; }
   if(note){ note.className='rnote on'; note.textContent=
-    'Reading the message and waiting on the model. A few seconds.'; }
+    'Reading the message and writing ' + label.toLowerCase()
+    + '. A few seconds.'; }
 
   const done=()=>{ if(btn){ btn.disabled=false;
                             btn.textContent='Draft a reply'; } };
+  /* Never leave the box empty because a network call failed. */
+  const fallback=why=>{
+    done();
+    if(which){
+      useScaffold(i,which);
+      if(note){ note.className='rnote bad';
+                note.textContent='Could not reach the model, so the '
+                  + 'standard opening went in instead. '+why; }
+    }else{
+      if(note){ note.className='rnote bad'; note.textContent=why; }
+    }
+    notify('No draft', why, {kind:'bad'});
+  };
 
   fetch(DRAFT_URL,{method:'POST',
       headers:{'Content-Type':'application/json'},
@@ -2166,25 +2224,19 @@ function runDraft(i){
          app's URL scheme. Sending that asked the endpoint for a message
          it does not index, which came back as "no archived message with
          that id" on a message plainly sitting on the screen. */
-      body:JSON.stringify({id:r.id, language:replyLang(r)})})
+      body:JSON.stringify({id:r.id, language:replyLang(r), intent:which||''})})
     .then(res=>res.json().catch(()=>({})).then(d=>({ok:res.ok,
                                                     status:res.status,d})))
     .then(({ok,status,d})=>{
-      done();
       if(!ok||!d.reply){
-        const why=String((d&&d.error)||('the endpoint returned '+status));
-        if(note){ note.className='rnote bad'; note.textContent=why; }
-        notify('No draft', why, {kind:'bad'});
+        fallback(String((d&&d.error)||('the endpoint returned '+status)));
         return;
       }
+      done();
       putDraft(i,d);
     })
-    .catch(err=>{
-      done();
-      const why='Nothing answered on 127.0.0.1:8765. '+String(err.message||'');
-      if(note){ note.className='rnote bad'; note.textContent=why; }
-      notify('No draft', why, {kind:'bad'});
-    });
+    .catch(err=>fallback('Nothing answered on 127.0.0.1:8765. '
+                         + String(err.message||'')));
 }
 
 /* The same rule the scaffolds follow: a box with something you typed in
@@ -2196,6 +2248,7 @@ function putDraft(i,d){
     box.value=d.reply;
     box.dataset.scaffold=d.reply.trim();
     delete box.dataset.scaffoldId;   /* a flip must not rewrite a draft */
+    growBox(box);
     box.focus();
     showDraftNote(i,d);
   };
@@ -2228,6 +2281,18 @@ function showDraftNote(i,d,kept){
   bits.push('Written by '+esc(d.model||'the model')+'. Check it before you send.');
   note.className='rnote on';
   note.innerHTML=bits.join(' ');
+}
+
+/* The reply takes the height its text needs and the mail gives it up,
+   rather than the two splitting the frame two-thirds to one. A draft is
+   four lines or twelve depending on the message, and a fixed third was
+   either a box with a scrollbar in it or a lot of empty grey under three
+   lines of text. Capped, so a long one still leaves the mail on screen. */
+function growBox(box){
+  if(!box) return;
+  box.style.height='auto';
+  box.style.height=Math.min(box.scrollHeight+2,
+                            Math.round(window.innerHeight*0.42))+'px';
 }
 
 function copyReply(i){
@@ -2958,6 +3023,14 @@ function threadGroups(rows){
   return [...byThread.values()];
 }
 
+/* A thread is folded, and the banner is the newest message in it: its
+   sender, its subject, its snippet, its date. Rows come newest-first from
+   build_app.py, so group[0] is the latest.
+
+   Unfolded, it listed every message in full whether or not you wanted
+   them — a six-message thread was six rows of the same subject line
+   before the next conversation started. The head is the summary now, and
+   the rest is one click away. */
 function threadHtml(group){
   const head=group[0];
   if(group.length===1) return msgHtml(head, DATA.rows.indexOf(head));
@@ -2974,16 +3047,20 @@ function threadHtml(group){
                              .filter(Boolean));
   const oneSender=senders.size<=1;
   return `<div class="thread${done?' done':''}" id="t-${esc(key)}">
-    <div class="thead">
+    <div class="thead" onclick="foldThread('${esc(key)}')">
       <div class="av">${esc(head.initials)}</div>
       <div class="mid">
         <div class="top">
-          <span class="who">${esc(threadWho(group))}</span>
+          <span class="who">${esc(head.from)}</span>
           <span class="tag count">${group.length} messages</span>
+          ${oneSender?'':`<span class="tag">+${senders.size-1} other${
+            senders.size===2?'':'s'}</span>`}
           ${unread?`<span class="tag unread">${unread} unread</span>`:''}
           ${head.thread?`<span class="tag">${esc(head.thread)}</span>`:''}
+          <span class="when">${esc(head.date)} ${esc(head.time)}</span>
         </div>
         <div class="subj">${withMarks(head.subject)}</div>
+        <div class="snip">${withMarks(head.snippet)}</div>
       </div>
       <div class="acts" onclick="event.stopPropagation()">
         ${oneSender?`<button class="act crm"
@@ -3004,12 +3081,12 @@ function threadHtml(group){
   </div>`;
 }
 
-/* Everyone in the thread except you, newest first, deduplicated. */
-function threadWho(group){
-  const names=[];
-  group.forEach(r=>{ if(names.indexOf(r.from)===-1) names.push(r.from); });
-  return names.length>2 ? `${names[0]} and ${names.length-1} others`
-                        : names.join(', ');
+/* The head shows the latest sender and a count of the others, so the
+   banner names one person rather than a list that grew a comma every time
+   someone replied. */
+function foldThread(key){
+  const el=document.getElementById('t-'+key);
+  if(el) el.classList.toggle('unfolded');
 }
 
 function handleThread(key){
@@ -3316,6 +3393,20 @@ function stripTags(html){
   const d=document.createElement('div');
   d.innerHTML=html||'';
   return d.textContent||'';
+}
+
+/* The tag already says a redaction happened; the four lines of caveat
+   under it said so again, at the top of every message that had one, in a
+   block the size of a paragraph. Same words, one click away, on the tag
+   that was already there to be read. */
+function toggleRed(i){
+  const msg=document.getElementById('m'+i);
+  if(msg && !msg.classList.contains('expanded')) toggle(i);
+  const wrap=document.getElementById('red-'+i);
+  if(!wrap) return;
+  wrap.classList.toggle('on');
+  if(wrap.classList.contains('on'))
+    wrap.scrollIntoView({block:'nearest',behavior:'smooth'});
 }
 
 function openFix(i){
@@ -3938,10 +4029,16 @@ function colHead(){
       <span class="ar">${on?(SORT.dir>0?'&#9650;':'&#9660;'):''}</span></button>`;
   };
   return `<div class="chead">
+    <!-- No checked attribute here on purpose: renderCrm() sets it from
+         the visible list immediately after this html is written, the
+         one place that knows what the filter is showing. An earlier
+         version called a helper that does not exist, and the
+         ReferenceError took the whole re-render down with it: select all
+         filled SELECTED, then nothing redrew, so every row stayed
+         unticked and the bulk bar never appeared. -->
     <span><input type="checkbox" class="selbox" id="selAll"
       title="Select everything the filter is showing"
-      onchange="pickAll(this.checked)"${SELECTED.size&&
-        SELECTED.size===shownContacts().length?' checked':''}></span>
+      onchange="pickAll(this.checked)"></span>
     ${th('tick','&#10003;')}
     ${th('name','Name')}
     ${th('co','Company','co')}

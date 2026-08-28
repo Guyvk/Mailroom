@@ -1107,6 +1107,12 @@ class Handler(BaseHTTPRequestHandler):
         tone = body.get("tone")
         if tone not in draft_reply.TONES:
             tone = "neutral"
+        # An unknown intent is no intent, not an error: the page's four
+        # openings are the only ones there are, and a typo should produce
+        # an ordinary draft rather than a 400 on a button press.
+        intent = body.get("intent")
+        if intent not in draft_reply.INTENTS:
+            intent = None
 
         try:
             messages = draft_reply.load_messages()
@@ -1121,7 +1127,8 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         try:
-            result = draft_reply.draft(message, language, tone)
+            result = draft_reply.draft(message, language, tone,
+                                       intent=intent)
         except summarise_chat.SummariseError as exc:
             text = str(exc)
             code = 424 if "ANTHROPIC_API_KEY" in text or \
