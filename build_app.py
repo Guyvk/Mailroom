@@ -771,6 +771,53 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
 .corr .cs{color:var(--muted);font-size:12px}
 .corr .cx{margin-left:auto}
 
+/* ---- things that moved into the header and the toast stack ------------ */
+.hslot{display:flex;align-items:center;gap:10px;flex:1;margin-left:8px}
+.hsearch{flex:1;max-width:420px;background:var(--surface);
+  border:1px solid var(--btn-line);border-radius:var(--r-sm);
+  color:var(--ink);padding:7px 12px;font:400 13px/1 var(--font-body)}
+.hsearch:focus{outline:none;border-color:var(--mint)}
+.hslot .btn{margin-left:auto;font-size:13px;padding:7px 14px;white-space:nowrap}
+
+/* The CRM's count line and its filters on one row. */
+.crmhead{display:flex;align-items:flex-end;gap:18px;flex-wrap:wrap;
+  justify-content:space-between}
+/* The sentence gets the room first and the filters take what is left: at
+   32px the count wraps to two lines long before the dropdowns would have
+   to, and a headline broken across two lines to keep a select box on one
+   is the wrong trade. Both wrap onto separate rows on a narrow window. */
+.crmhead .crmwords{min-width:min(560px,100%);flex:1 1 560px}
+.crmhead .toolbar{margin-bottom:14px;flex:0 1 auto}
+
+/* A pill you can put away. The button only appears on hover or focus, so
+   a row of pills does not read as a row of close buttons. */
+.hpill summary{position:relative}
+.hpill .hx{background:none;border:0;color:var(--muted);cursor:pointer;
+  font-size:15px;line-height:1;padding:0 2px;margin-left:8px;opacity:0;
+  transition:opacity .12s,color .12s}
+.hpill:hover .hx,.hpill .hx:focus{opacity:1}
+.hpill .hx:hover{color:var(--ink)}
+
+/* Reminders, in the toast stack, with no timer on them. */
+.toast.rem{border-color:rgba(126,231,183,.34);
+  background:rgba(23,28,26,.95)}
+.toast.rem .tt{color:var(--mint)}
+.toast.rem .rwhen{margin-left:auto;font:400 11px/1 var(--font-mono);
+  color:var(--muted)}
+.toast.rem .tx a{color:var(--ink);text-decoration:none;
+  border-bottom:1px solid rgba(126,231,183,.45)}
+.toast.rem .tx a:hover{border-bottom-color:var(--mint)}
+
+/* Warnings, listed in Settings whether or not they are showing. */
+.wrow{display:flex;gap:14px;align-items:flex-start;justify-content:space-between;
+  padding:11px 0;border-bottom:1px solid var(--border);font-size:14px}
+.wrow:last-child{border-bottom:0}
+.wrow.off{opacity:.55}
+.wrow .wtag{font:400 10.5px/1 var(--font-mono);letter-spacing:.08em;
+  text-transform:uppercase;color:var(--muted);border:1px solid var(--border);
+  border-radius:9999px;padding:3px 7px;margin-left:6px}
+.wrow .btn{flex:none;font-size:12px;padding:6px 12px}
+
 .msg{background:var(--surface);border:1px solid var(--border);
   border-radius:var(--r);margin-bottom:8px;overflow:hidden;
   transition:border-color .14s,background .14s}
@@ -1214,8 +1261,16 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
    something: a dialog for "sent" makes you acknowledge a thing you already
    knew, in the middle of the next thing you were doing. */
 .toasts{position:fixed;top:74px;left:18px;z-index:60;display:flex;
-  flex-direction:column;gap:9px;width:min(340px,calc(100vw - 36px));
+  flex-direction:column;gap:9px;width:min(300px,calc(100vw - 36px));
   pointer-events:none}
+/* A reminder stays until it is answered, so unlike every other toast it
+   cannot be allowed to sit on top of the page. The page moves over for
+   it — but only on a window wide enough to give the column away without
+   squeezing the mail. Narrower than that and they overlay, which is what
+   a toast has always done and is the lesser of the two problems. */
+@media (min-width:1330px){
+  body.reminders{padding-left:330px}
+}
 .toast{pointer-events:auto;background:rgba(23,23,23,.94);
   backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
   border:1px solid var(--border-strong);border-radius:var(--r);
@@ -1251,6 +1306,13 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 .rscaf{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:9px}
 .rlang{font-family:var(--font-mono);font-size:11px;margin-left:auto;
   min-height:26px;letter-spacing:.04em}
+.act.drafter{border-color:rgba(126,231,183,.4);color:var(--mint)}
+.act.drafter:hover:not(:disabled){background:rgba(126,231,183,.10);
+  border-color:var(--mint)}
+.rnote{display:none;font-size:12px;color:var(--muted);margin-bottom:8px;
+  line-height:1.5}
+.rnote.on,.rnote.bad{display:block}
+.rnote.bad{color:var(--error);white-space:pre-wrap}
 .rtext{width:100%;background:var(--surface);border:1px solid var(--border);
   border-radius:var(--r-sm);color:var(--ink);padding:11px 13px;
   font:400 14px/1.6 var(--font-body);resize:vertical;box-sizing:border-box}
@@ -1598,14 +1660,15 @@ ul.pbul li{margin-bottom:5px}
 <header>
   <h1>The <span>Mailroom</span></h1>
   <nav class="tabs" id="tabs"></nav>
-  <span class="chip live" id="srcChip">real mail</span>
-  <span class="chip" id="redChip"></span>
-  <span class="spacer" id="stamp"></span>
+  <!-- Filled by the tab that has something to put here; empty on the rest.
+       What used to live along this bar — "real mail", the redaction tally
+       and the fetch stamp — said the same three things on every page load
+       and is all in Settings, where a fact you check occasionally belongs. -->
+  <div class="hslot" id="hslot"></div>
 </header>
 
 <main>
   <div id="health"></div>
-  <div id="followups"></div>
 
   <section class="view on" id="view-digest">
     <p class="lede" id="lede"></p>
@@ -1616,11 +1679,12 @@ ul.pbul li{margin-bottom:5px}
   </section>
 
   <section class="view" id="view-crm">
-    <p class="lede" id="crmLede"></p>
-    <p class="sub" id="crmSub"></p>
+    <div class="crmhead">
+      <div class="crmwords">
+        <p class="lede" id="crmLede"></p>
+        <p class="sub" id="crmSub"></p>
+      </div>
     <div class="toolbar">
-      <input type="search" id="q" placeholder="Search name, company, address or note…"
-             oninput="renderCrm()">
       <select id="filter" onchange="renderCrm()">
         <option value="all">All contacts</option>
         <option value="addressed">Has an address</option>
@@ -1634,20 +1698,16 @@ ul.pbul li{margin-bottom:5px}
         <option value="added">Added, not yet applied</option>
         <option value="merged">Merged</option>
         <option value="deleted">Deleted (restorable)</option>
-        <option value="due">Follow-up due</option>
-        <option value="followup">Has a follow-up date</option>
+        <option value="due">Reminder due</option>
+        <option value="followup">Has a reminder</option>
       </select>
       <select id="fdisc" onchange="renderCrm()"
               title="Filter by discipline">
         <option value="">Any discipline</option>
         <option value="none">No discipline set</option>
       </select>
-      <button class="btn" onclick="newContact()">+ New contact</button>
-      <label class="selall" title="Select everything the filter is showing">
-        <input type="checkbox" class="selbox" id="selAll"
-               onchange="pickAll(this.checked)"> select all
-      </label>
       <span class="count" id="crmCount"></span>
+    </div>
     </div>
     <div class="bulk" id="bulk"></div>
     <div class="clist" id="clist"></div>
@@ -1993,10 +2053,14 @@ function replyBlock(r,i){
     <div class="rscaf">
       ${SCAFFOLDS.map(s=>`<button class="act" onclick="useScaffold(${i},'${s.id}')"
         >${esc(s.label)}</button>`).join('')}
+      <button class="act drafter" id="dr-${i}" onclick="askDraft(${i})"
+        title="Read this message and write a reply to edit. Sends the
+               message, redacted, to the Anthropic API.">Draft a reply</button>
       <button class="act rlang" id="rl-${i}" onclick="flipLang(${i})"
         title="The language the openings are written in. Press to switch."
         >${replyLang(r)==='nl'?'Dutch':'English'}</button>
     </div>
+    <div class="rnote" id="rn-${i}"></div>
     <textarea class="rtext" id="rt-${i}" rows="6" spellcheck="true"
       placeholder="Write a reply, or pick an opening above."></textarea>
     <div class="ractions">
@@ -2026,6 +2090,119 @@ function useScaffold(i,which){
   }
   box.value=text; box.dataset.scaffold=text.trim();
   box.dataset.scaffoldId=which; box.focus();
+}
+
+/* ---- drafting one reply ------------------------------------------------
+   The four openings above are the same four sentences whatever the mail
+   says. This reads the message and answers it — which is the one thing on
+   this page that needs the message to leave the machine, so it asks
+   first, every time, and says what is being sent and to whom.
+
+   It is still a suggestion in a text box. Nothing is stored, nothing is
+   queued, and sending is unchanged: the whole message, the account it
+   leaves from and the recipient, on screen, before anything goes. "Never
+   auto-drafted" on the digest stays true — nothing here runs on its own.
+   ------------------------------------------------------------------------ */
+const DRAFT_URL='http://127.0.0.1:8765/mail/draft-reply';
+
+function askDraft(i){
+  const r=DATA.rows[i];
+  if(!r) return;
+  const lang=replyLang(r)==='nl'?'Dutch':'English';
+  askModal('Draft a reply to this message?',
+    `<b>${esc(r.subject||'(no subject)')}</b> — the message from
+     <b>${esc(r.from||'')}</b> will be redacted and sent to the Anthropic
+     API once, and a draft comes back into the box for you to edit.
+     <br><br>
+     It includes what <b>${esc(r.from||'the sender')}</b> wrote, not only
+     what you wrote. Redaction is best-effort: it removes what looks like
+     a password, a key, a code or an IBAN, and an unlabelled secret can
+     still get through.
+     <br><br>
+     Nothing is sent to anyone and nothing is saved. Sending is still the
+     Send button, with the recipient on screen.
+     <br><br>
+     It will be written in <b>${lang}</b> — close this and press the
+     language button first if that is wrong.`,
+    [{label:'Draft it', cls:'primary', fn:()=>runDraft(i)},
+     {label:'Cancel', safe:true}]);
+}
+
+function runDraft(i){
+  const r=DATA.rows[i];
+  const btn=document.getElementById('dr-'+i);
+  const note=document.getElementById('rn-'+i);
+  if(btn){ btn.disabled=true; btn.textContent='Drafting…'; }
+  if(note){ note.className='rnote on'; note.textContent=
+    'Reading the message and waiting on the model. A few seconds.'; }
+
+  const done=()=>{ if(btn){ btn.disabled=false;
+                            btn.textContent='Draft a reply'; } };
+
+  fetch(DRAFT_URL,{method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({id:r.mail_id||r.id, language:replyLang(r)})})
+    .then(res=>res.json().catch(()=>({})).then(d=>({ok:res.ok,
+                                                    status:res.status,d})))
+    .then(({ok,status,d})=>{
+      done();
+      if(!ok||!d.reply){
+        const why=String((d&&d.error)||('the endpoint returned '+status));
+        if(note){ note.className='rnote bad'; note.textContent=why; }
+        notify('No draft', why, {kind:'bad'});
+        return;
+      }
+      putDraft(i,d);
+    })
+    .catch(err=>{
+      done();
+      const why='Nothing answered on 127.0.0.1:8765. '+String(err.message||'');
+      if(note){ note.className='rnote bad'; note.textContent=why; }
+      notify('No draft', why, {kind:'bad'});
+    });
+}
+
+/* The same rule the scaffolds follow: a box with something you typed in
+   it is never overwritten without being asked. */
+function putDraft(i,d){
+  const box=document.getElementById('rt-'+i);
+  if(!box) return;
+  const place=()=>{
+    box.value=d.reply;
+    box.dataset.scaffold=d.reply.trim();
+    delete box.dataset.scaffoldId;   /* a flip must not rewrite a draft */
+    box.focus();
+    showDraftNote(i,d);
+  };
+  if(box.value.trim() && box.value.trim()!==box.dataset.scaffold){
+    askModal('Replace what you have written?',
+      'The reply box already has text in it that you typed.',
+      [{label:'Replace it', cls:'danger', fn:place},
+       {label:'Keep it', safe:true, fn:()=>showDraftNote(i,d,true)}]);
+    return;
+  }
+  place();
+}
+
+/* What the model was not able to do, and what was taken out before it
+   read anything. Both are things the reader has to know before pressing
+   Send, and neither is visible in the text itself. */
+function showDraftNote(i,d,kept){
+  const note=document.getElementById('rn-'+i);
+  if(!note) return;
+  const bits=[];
+  if(kept) bits.push('Draft discarded — your text is untouched.');
+  if(d.unanswerable)
+    bits.push('This looks like mail that does not need a reply.');
+  if((d.gaps||[]).length)
+    bits.push('Left for you: '+d.gaps.join('; ')+'.');
+  const marks=Object.keys(d.redacted||{});
+  if(marks.length)
+    bits.push('Removed before sending: '
+      + marks.map(k=>`${d.redacted[k]}\u00d7 ${k}`).join(', ')+'.');
+  bits.push('Written by '+esc(d.model||'the model')+'. Check it before you send.');
+  note.className='rnote on';
+  note.innerHTML=bits.join(' ');
 }
 
 function copyReply(i){
@@ -2065,18 +2242,6 @@ function render(){
     `${s.total} inbox messages across ${(s.accounts||[]).length||'all'} accounts. `+
     `<b>${human} written by a person</b>, ${s.total-human} declare themselves `+
     `as list mail.`;
-  document.getElementById('stamp').textContent =
-    'fetched ' + String(s.fetched_at||'').slice(0,16).replace('T',' ');
-  /* Never "no secrets found" — the redactor cannot know that, and a chip
-     claiming it would be read as a clean bill of health. State the count
-     of messages where a rule matched, which is all that is actually
-     known. */
-  const chip=document.getElementById('redChip');
-  chip.textContent = s.redacted_messages
-    ? `patterns matched in ${s.redacted_messages}/${s.total}`
-    : `no patterns matched in ${s.total}`;
-  chip.title = 'Best-effort pattern matching, not a guarantee. '
-    + 'Unlabelled secrets can pass through.';
 
   document.getElementById('triage').innerHTML = `
     <button class="btn" onclick="fetchNow()" id="fetchBtn">Fetch new mail</button>
@@ -2162,10 +2327,69 @@ function fetchAgeHours(){
    fetch" is not a smaller statement for being one line — and what folds
    away is the raw error, which is read once and then re-read every day
    for no reason. The red pill is what keeps it impossible to miss. */
+/* The × is keyed on the pill's own wording, which is the useful
+   behaviour: put "1 warning on 1 account" away and it stays away, but if
+   the warning changes to something else, that is a different sentence and
+   it comes back. Dismissing is a display preference, so it lives with the
+   others and never reaches the store — and Settings lists every health
+   item whether or not it was dismissed, so putting one away hides it
+   without losing it. */
 function hPill(cls,label,body,open){
+  const key=String(label).replace(/<[^>]*>/g,'').trim();
+  if((PREFS.healthOff||[]).indexOf(key)>-1) return '';
   return `<details class="hpill${cls?' '+cls:''}"${open?' open':''}>
-    <summary>${label}</summary>
+    <summary>${label}<button class="hx" title="Put this away. It stays in
+        Settings." onclick="event.preventDefault();event.stopPropagation();
+        dismissHealth('${esc(key).replace(/'/g,"\\'")}')">&times;</button>
+      </summary>
     <div class="hbody">${body}</div></details>`;
+}
+
+function dismissHealth(key){
+  const off=(PREFS.healthOff||[]).slice();
+  if(off.indexOf(key)===-1) off.push(key);
+  setPref('healthOff',off);
+  renderHealth();
+  if(view==='settings') renderSettings();
+  notify('Put away', key + ' — still in Settings, under Warnings.',
+    {kind:'ok', ms:6000});
+}
+
+function restoreHealth(key){
+  setPref('healthOff',(PREFS.healthOff||[]).filter(k=>k!==key));
+  renderHealth();
+  renderSettings();
+}
+
+/* Every health item, dismissed or not, with what it says and a way back.
+   Built from the same data renderHealth uses, so the two cannot disagree
+   about what is wrong. */
+function healthItems(){
+  const s=DATA.stats;
+  const out=[];
+  const age=fetchAgeHours();
+  if(age!==null && age>14){
+    const days=Math.floor(age/24);
+    out.push({cls:'warn', label:`This page is ${days>=1
+      ? `${days} day${days===1?'':'s'}` : `${Math.round(age)} hours`} old`});
+  }
+  const bad=(s.accounts_detail||[]).filter(a=>!a.ok);
+  if(bad.length) out.push({cls:'bad',
+    label:`${bad.length} of ${(s.accounts_detail||[]).length} accounts did `
+        + `not fetch`,
+    lines:bad.map(a=>`${a.key} ${a.address||''} — `
+      + String(a.error||'failed').replace(/^\w*Error:\s*/,''))});
+  const warned=(s.accounts_detail||[])
+    .filter(a=>a.ok&&(a.warnings||[]).length);
+  if(warned.length){
+    const n=warned.reduce((t,a)=>t+(a.warnings||[]).length,0);
+    out.push({cls:'warn',
+      label:`${n} warning${n===1?'':'s'} on ${warned.length} account${
+        warned.length===1?'':'s'}`,
+      lines:[].concat(...warned.map(a=>(a.warnings||[])
+        .map(w=>`${a.key} ${w}`)))});
+  }
+  return out;
 }
 
 function renderHealth(){
@@ -2204,13 +2428,14 @@ function renderHealth(){
       ).join('')).join(''), false));
   }
 
+  const shown=pills.filter(Boolean);
   document.getElementById('health').innerHTML =
-    pills.length?`<div class="health"><div class="hrow">${
-      pills.join('')}</div></div>`:'';
+    shown.length?`<div class="health"><div class="hrow">${
+      shown.join('')}</div></div>`:'';
 }
 
-/* ---- follow-up dates ---------------------------------------------------
-   A date on a contact, and a banner when it comes due. Local dates
+/* ---- reminders ---------------------------------------------------------
+   A date on a contact, and a notification when it comes due. Local dates
    throughout: a follow-up is a day in the reader's calendar, not an
    instant, so comparing YYYY-MM-DD strings is both correct and cheap.
    Parsing them as Date would drag UTC into it and make a morning
@@ -2240,39 +2465,62 @@ function whenText(date){
   return `in ${n} days`;
 }
 
-function followHint(date){
-  if(!date) return 'Empty. Set a date and it shows up as a banner when due.';
-  return `Due ${whenText(date)}. A banner appears on the day, and stays `
-       + `until you clear or move the date.`;
+function reminderHint(date){
+  if(!date) return 'Empty. Set a date and a reminder appears on the day.';
+  return `Due ${whenText(date)}. A reminder appears on the left on the day, `
+       + `and stays there until you press Done or set a new date.`;
 }
 
 /* Rendered from the merged contacts, so a date typed in the drawer and
    saved locally counts immediately — the same as every other edit. */
-function dueFollowUps(){
+function dueReminders(){
   ABSORBED=absorbed();
   return baseContacts().map(merged)
     .filter(c=>!DELETED.has(c.id) && !ABSORBED.has(c.id) && isDue(c.follow_up))
     .sort((a,b)=>a.follow_up<b.follow_up?-1:1);
 }
 
-function renderFollowUps(){
-  const due=dueFollowUps();
-  const box=document.getElementById('followups');
-  if(!due.length){ box.innerHTML=''; return; }
-  box.innerHTML=`<div class="health"><div class="hbar due"><div>
-    <b>${due.length} follow-up${due.length===1?'':'s'} due.</b>
-    ${due.map(c=>`<div class="hdet"><a href="#" onclick="goToContact('${
-      esc(c.id)}');return false;">${esc(contactLabel(c))}</a>
-      <span class="when">${esc(whenText(c.follow_up))}</span>
-      ${c.company?`<span class="who">${esc(c.company)}</span>`:''}
-      <span class="hacts">
-        <button class="act" onclick="followUpDone('${esc(c.id)}')"
+/* One notification per reminder, on the left, staying until it is
+   answered. It was a banner across the top of every tab, which is space
+   the mail wants and which said the same thing on every page load whether
+   or not you were going to act on it. A notification is the right shape
+   for this: it is addressed to you, there are exactly two things to do
+   with it, and doing either makes it go away.
+
+   They live in the same stack as every other toast, so a "Saved" arriving
+   underneath them behaves normally. What is different is that these have
+   no timer — nothing clears a reminder except Done or New date. */
+function renderReminders(){
+  const box=document.getElementById('toasts');
+  if(!box) return;
+  const due=dueReminders();
+  const wanted=new Set(due.map(c=>'rem-'+c.id));
+
+  [...box.querySelectorAll('.toast.rem')].forEach(el=>{
+    if(!wanted.has(el.id)) el.remove();
+  });
+
+  document.body.classList.toggle('reminders', due.length>0);
+
+  due.forEach(c=>{
+    if(document.getElementById('rem-'+c.id)) return;
+    const el=document.createElement('div');
+    el.className='toast rem';
+    el.id='rem-'+c.id;
+    el.innerHTML=`<div class="tt">Reminder
+        <span class="rwhen">${esc(whenText(c.follow_up))}</span></div>
+      <div class="tx"><a href="#" onclick="goToContact('${esc(c.id)}');
+          return false;">${esc(contactLabel(c))}</a>${
+        c.company?` &middot; ${esc(c.company)}`:''}</div>
+      <div class="tact">
+        <button class="tbtn" onclick="reminderDone('${esc(c.id)}')"
           title="Clear the date. Only the reminder goes; the contact is
                  untouched.">Done</button>
-        <button class="act" onclick="followUpNew('${esc(c.id)}')"
+        <button class="tbtn" onclick="reminderNew('${esc(c.id)}')"
           title="Open the contact and pick the next date">New date</button>
-      </span></div>`).join('')}
-    </div></div></div>`;
+      </div>`;
+    box.appendChild(el);
+  });
 }
 
 /* Both buttons write through the same path a typed edit does — EDITS, then
@@ -2299,23 +2547,23 @@ function patchContact(id,patch){
 /* Done clears the date and nothing else. It is one press with no dialog,
    so it carries its own undo for as long as the banner would have been
    there — the date it removed is not written down anywhere else. */
-function followUpDone(id){
+function reminderDone(id){
   const was=(merged(byId[id]||{}).follow_up)||'';
   const name=contactLabel(merged(byId[id]||{}));
   const ok=patchContact(id,{follow_up:''});
   if(id===current){ delete draft.follow_up; drawContact(); }
-  reindex(); renderCrm(); renderFollowUps();
+  reindex(); renderCrm(); renderReminders();
   if(!ok){
     notify('Could not save','This browser refused to write to localStorage, '
       + 'so the change is in memory only.',{kind:'bad'});
     return;
   }
-  notify('Follow-up cleared', name + ' had ' + was + '.',
+  notify('Reminder cleared', name + ' had ' + was + '.',
     {kind:'ok', countdown:true, ms:12000,
      action:{label:'Undo', fn:t=>{
        patchContact(id,{follow_up:was});
        if(id===current){ delete draft.follow_up; drawContact(); }
-       reindex(); renderCrm(); renderFollowUps(); dropToast(t);
+       reindex(); renderCrm(); renderReminders(); dropToast(t);
      }}});
 }
 
@@ -2327,7 +2575,7 @@ function followUpDone(id){
    guard() first, because switching contacts with an unsaved draft is
    exactly what it exists to catch — and it runs the rest synchronously,
    which is what keeps the click alive as the gesture showPicker needs. */
-function followUpNew(id){
+function reminderNew(id){
   guard(()=>{
     if(view!=='crm') show('crm');
     if(id!==current) openContact(id);
@@ -2870,7 +3118,7 @@ function saveJson(key,value){
 let EDITS = loadJson(EDIT_KEY,{});
 let DELETED = new Set(loadJson(DEL_KEY,[]));
 let PREFS = Object.assign({density:'comfortable',showEvidence:true,
-                           showHandled:false},
+                           showHandled:false,healthOff:[]},
                           loadJson(PREF_KEY,{}));
 
 /* Contacts added by hand, and merges, live alongside the edits. All three
@@ -3285,7 +3533,7 @@ function hydrate(){
       saveJson(HANDLED_KEY,[...HANDLED]);
       render();
       renderHealth();
-      renderFollowUps();
+      renderReminders();
     })
     .catch(err=>syncFailed(err));
 }
@@ -3462,13 +3710,32 @@ function renderTabs(){
     return `<button class="tab${view===id?' on':''}" onclick="show('${id}')">${label}${n}</button>`;
   }).join('');
 }
+/* The bar carries the controls of the tab you are on, and nothing on the
+   tabs that have none. The CRM's search and New contact sat below two
+   paragraphs of prose you had already read, which is a long way down for
+   the two things you actually came to use. */
+function renderHeaderSlot(){
+  const slot=document.getElementById('hslot');
+  if(!slot) return;
+  if(view!=='crm'){ slot.innerHTML=''; slot.dataset.for=''; return; }
+  /* Rebuilt only when it is not already the CRM's, so typing in the box
+     survives every redraw of the list underneath it. */
+  if(slot.dataset.for==='crm') return;
+  slot.dataset.for='crm';
+  slot.innerHTML=`<input type="search" id="q" class="hsearch"
+      placeholder="Search name, company, address or note…"
+      oninput="renderCrm()">
+    <button class="btn" onclick="newContact()">+ New contact</button>`;
+}
+
 function show(id){
   view=id;
   VIEWS.forEach(([v])=>document.getElementById('view-'+v)
     .classList.toggle('on', v===id));
+  renderHeaderSlot();
   renderTabs();
   if(id==='crm'){ syncHeaderOffset(); renderCrm(); }
-  renderFollowUps();
+  renderReminders();
   if(id==='settings') renderSettings();
   window.scrollTo(0,0);
 }
@@ -3541,7 +3808,9 @@ function renderCrm(){
                   + `you export and apply. ` : '')
     + `Click any contact to open it. Edits are stored in this browser only.`;
 
-  const q=(document.getElementById('q').value||'').trim().toLowerCase();
+  renderHeaderSlot();
+  const qbox=document.getElementById('q');
+  const q=((qbox&&qbox.value)||'').trim().toLowerCase();
   const f=document.getElementById('filter').value;
   ABSORBED=absorbed();
   fillDisciplines();
@@ -3587,7 +3856,7 @@ function renderCrm(){
   const box=document.getElementById('selAll');
   if(box) box.checked = visible.length>0 && visible.every(v=>SELECTED.has(v));
   renderBulk();
-  renderFollowUps();
+  renderReminders();
   renderTabs();
 }
 
@@ -3642,7 +3911,10 @@ function colHead(){
       <span class="ar">${on?(SORT.dir>0?'&#9650;':'&#9660;'):''}</span></button>`;
   };
   return `<div class="chead">
-    <span></span>
+    <span><input type="checkbox" class="selbox" id="selAll"
+      title="Select everything the filter is showing"
+      onchange="pickAll(this.checked)"${SELECTED.size&&
+        SELECTED.size===shownContacts().length?' checked':''}></span>
     ${th('tick','&#10003;')}
     ${th('name','Name')}
     ${th('co','Company','co')}
@@ -4207,8 +4479,9 @@ function askSummarise(){
   askModal('Summarise this chat?',
     `The transcript of <b>${esc(c.whatsapp.file)}</b> — ${c.whatsapp.messages}
      messages — will be redacted and sent to the Anthropic API once, to
-     build a profile.<br><br>This is the only thing in this tool that sends
-     anything off your machine. It includes what
+     build a profile.<br><br>This is one of two things in this tool that
+     send anything off your machine; the other is <b>Draft a reply</b>, on
+     a single message in the digest. It includes what
      <b>${esc(contactLabel(c))}</b> wrote, not only what you wrote.
      <br><br>Needs <code class="path">serve.py</code> running.`,
     [{label:'Summarise', cls:'primary', fn:()=>runSummarise(current)},
@@ -4291,11 +4564,11 @@ function editFields(c,isNew,listField){
   h+=field('stage','Stage',c.stage,
     'Free text from the sheet. Nothing branches on it.');
   h+=`<div class="f${draft.follow_up!==undefined?' changed':''}">
-    <label for="f_follow_up">Follow up on</label>
+    <label for="f_follow_up">Remind me on</label>
     <input type="date" id="f_follow_up" value="${esc(c.follow_up||'')}"
       onclick="openPicker(this)"
       onchange="edit('follow_up',this.value)">
-    <div class="hint">${followHint(c.follow_up)}</div></div>`;
+    <div class="hint">${reminderHint(c.follow_up)}</div></div>`;
   /* A button rather than a checkbox. Confirming is an act you perform on a
      contact, and every other act in this panel is a button; the state also
      belongs on the control's face, which a 16px box beside a sentence never
@@ -4534,8 +4807,8 @@ function viewFields(c){
   if(c.confirmed) tags.push('<span class="vtag on">confirmed</span>');
   if(tags.length) row('Filed', tags.join(''));
 
-  if(c.follow_up) row('Follow up',
-    `${esc(c.follow_up)} <span class="at">${followHint(c.follow_up)}</span>`);
+  if(c.follow_up) row('Reminder',
+    `${esc(c.follow_up)} <span class="at">${reminderHint(c.follow_up)}</span>`);
   if(c.notes) row('Notes', esc(c.notes).replace(/\n/g,'<br>'),'multi');
 
   h += rows.length ? `<dl style="margin:0">${rows.join('')}</dl>`
@@ -5606,7 +5879,31 @@ function renderSettings(){
         <dt>Distinct senders</dt><dd>${s.distinct_senders}</dd>
         <dt>Messages file</dt><dd><code class="path">${esc(f.messages||'')}</code></dd>
         <dt>Contacts file</dt><dd><code class="path">${esc(f.contacts||'')}</code></dd>
+        <dt>Redaction</dt><dd>${s.redacted_messages
+          ? `patterns matched in ${s.redacted_messages} of ${s.total}`
+          : `no patterns matched in ${s.total}`} <span class="hint"
+          style="display:inline">— best-effort matching, not a guarantee.
+          Unlabelled secrets can pass through.</span></dd>
       </dl>
+    </div>
+
+    <div class="card">
+      <h3>Warnings</h3>
+      <p>Everything the page knows is wrong, whether or not it is showing.
+         Putting one away with its &times; hides the pill above the digest;
+         it stays here until the thing it is about is actually fixed.</p>
+      ${healthItems().length ? healthItems().map(item=>{
+        const offList=PREFS.healthOff||[];
+        const off=offList.indexOf(item.label)>-1;
+        return `<div class="wrow${off?' off':''}">
+          <div><b>${esc(item.label)}</b>${off?' <span class="wtag">put '
+            + 'away</span>':''}
+            ${(item.lines||[]).map(l=>`<div class="hint"
+              style="display:block">${esc(l)}</div>`).join('')}</div>
+          ${off?`<button class="btn" onclick="restoreHealth('${
+            esc(item.label).replace(/'/g,"\\'")}')">Show again</button>`:''}
+        </div>`;}).join('')
+      : '<p class="hint" style="display:block">Nothing is wrong right now.</p>'}
     </div>
 
     <div class="card">
@@ -5719,15 +6016,24 @@ function renderSettings(){
 
     <div class="card">
       <h3>What this page can and cannot do</h3>
-      <p>There is no send path and no drafting. Nothing here can reply,
-         forward, label, delete, trash, move or archive, and no code in the
-         project does either.</p>
-      <p><b>One thing does write to your mailbox:</b> Handled marks a
-         message read — the Gmail <code class="path">UNREAD</code> label is
-         removed, or IMAP <code class="path">\Seen</code> is set. That is
-         the whole of it, it lives in
-         <code class="path">mailroom/mark_read.py</code>, and it does
-         nothing until you grant access with
+      <p><b>Two things write to your mailbox, and there are no others.</b>
+         Nothing here can draft into it, label, delete, trash, move or
+         archive, and no code in the project does either.</p>
+      <p><b>Handled</b> marks a message read — the Gmail
+         <code class="path">UNREAD</code> label is removed, or IMAP
+         <code class="path">\Seen</code> is set. That is the whole of it,
+         and it lives in <code class="path">mailroom/mark_read.py</code>.</p>
+      <p><b>Send</b> sends a reply you wrote and pressed send on, from
+         <code class="path">mailroom/send_mail.py</code>. The recipient
+         comes from the original message's Reply-To or From and from
+         nowhere else, and the page shows you the whole message, the
+         account it leaves from and the recipient first. No bulk send, no
+         scheduled send, no draft saved anywhere.</p>
+      <p><b>Draft a reply</b> is not one of these.</b> It writes text into
+         the box on the page for you to edit; it touches no mailbox and
+         saves nothing. What it does do is send that one message, redacted,
+         to the Anthropic API — see below.</p>
+      <p>Both writes do nothing until you grant access with
          <code class="path">authorise_write.py</code>. Take it back with
          <code class="path">authorise_write.py --revoke</code>.</p>
       <p>Fetching is still read-only and separate: it authorises with
@@ -5735,8 +6041,10 @@ function renderSettings(){
          <code class="path">BODY.PEEK[]</code>, using a different token that
          cannot change anything.</p>
       <p>The page itself talks only to <code class="path">127.0.0.1:8765</code>
-         on this machine. The one route that leaves it is the per-contact chat
-         summary, which you press deliberately and which redacts first.</p>
+         on this machine. Two routes leave it, both pressed deliberately on
+         one thing at a time, both redacting first: the per-contact chat
+         summary, and <b>Draft a reply</b> on a single message. Each says
+         what it is about to send, and what was removed, before and after.</p>
     </div>`;
 
   renderCredentials();
@@ -6332,7 +6640,7 @@ function hydrateCorrections(){
 
 renderTabs();
 renderHealth();
-renderFollowUps();
+renderReminders();
 syncHeaderOffset();
 document.body.style.setProperty('--row-pad',
   PREFS.density==='compact'?'8px':'15px');
