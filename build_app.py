@@ -795,10 +795,11 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
 .subj{margin-top:4px;color:var(--ink)}
 .snip{color:var(--muted);font-size:14px;margin-top:3px;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-/* Centred, so the two lines sit against the middle of the button row
-   rather than starting level with the sender's name above it. */
-.when{color:var(--muted);font:400 12px/1.5 var(--font-mono);flex:none;
-  align-self:center;text-align:right;font-variant-numeric:tabular-nums}
+/* On the copy side, at the end of the tag line: the row reads as one
+   block of text on the left and one group of buttons on the right,
+   instead of the date sitting between them. */
+.when{color:var(--muted);font:400 11.5px/1.5 var(--font-mono);
+  font-variant-numeric:tabular-nums;white-space:nowrap}
 .body{display:none;padding:2px 17px 20px 67px;border-top:1px solid var(--border)}
 .msg.expanded{background:var(--surface-high)}
 .msg.expanded .body{display:block}
@@ -1186,9 +1187,12 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
   align-items:flex-start;border-bottom:1px solid var(--border);
   background:var(--surface-high)}
 .thead .subj{font-weight:600;margin-top:3px}
-.thead .acts{align-self:flex-start;flex-direction:row}
-.thead .when{font-family:var(--font-mono);font-size:11px;color:var(--muted);
-  text-align:right;flex:none;line-height:1.5}
+/* Level with the buttons on the messages underneath, not with the edge of
+   the thread: .tmsgs insets each row by 10, its border by 1 and .row's own
+   padding by 17, where .thead stops at 17. The 11 is the difference, so
+   the whole column lines up. Centred, because the head is one line of
+   copy and one button and there is nothing to align to the top of. */
+.thead .acts{align-self:center;flex-direction:row;margin-right:11px}
 .tag.count{background:rgba(126,231,183,.10);color:var(--mint)}
 .tmsgs{padding:8px 10px 10px}
 .tmsgs .msg{margin-bottom:6px;background:transparent}
@@ -1245,8 +1249,8 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 .rlbl{font-family:var(--font-mono);font-size:11px;letter-spacing:.06em;
   text-transform:uppercase;color:var(--muted);margin-bottom:8px}
 .rscaf{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:9px}
-.rlang{font-family:var(--font-mono);font-size:11px;color:var(--muted);
-  margin-left:auto}
+.rlang{font-family:var(--font-mono);font-size:11px;margin-left:auto;
+  min-height:26px;letter-spacing:.04em}
 .rtext{width:100%;background:var(--surface);border:1px solid var(--border);
   border-radius:var(--r-sm);color:var(--ink);padding:11px 13px;
   font:400 14px/1.6 var(--font-body);resize:vertical;box-sizing:border-box}
@@ -1514,17 +1518,32 @@ ul.pbul li{margin-bottom:5px}
    themed, and it is the one thing on the page that would still be light. */
 .mscrim{position:fixed;inset:0;background:rgba(0,0,0,.7);display:none;z-index:40}
 .mscrim.on{display:block}
+/* A column with a fixed head and foot and a scrolling middle, capped at
+   the height of the window. An apply plan is as long as the number of
+   changes in it, and without the cap a big one ran off the bottom of the
+   screen taking Apply and Cancel with it — a dialog you cannot read is
+   bad; one whose buttons you cannot reach is a trap. */
 .modal{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%) scale(.97);
-  width:min(440px,92vw);background:var(--surface);border:1px solid var(--border);
+  width:min(440px,92vw);max-height:88vh;background:var(--surface);
+  border:1px solid var(--border);
   border-radius:var(--r-md);z-index:41;padding:22px 24px 18px;display:none;
-  opacity:0;transition:opacity .12s,transform .12s}
-.modal.on{display:block;opacity:1;transform:translate(-50%,-50%) scale(1)}
+  opacity:0;transition:opacity .12s,transform .12s;flex-direction:column}
+.modal.on{display:flex;opacity:1;transform:translate(-50%,-50%) scale(1)}
+.modal h3{flex:none}
+#mBody{flex:1 1 auto;min-height:0;overflow-y:auto;margin:0 -4px 18px;
+  padding:0 4px;color:var(--muted);font-size:14px;line-height:1.55}
+#mBody b{color:var(--ink);font-weight:600}
+.modal .mfoot{flex:none}
 .modal h3{margin:0 0 8px;font:600 18px/1.3 var(--font-display);
   letter-spacing:-0.02em;color:var(--primary)}
 .modal p{margin:0 0 18px;color:var(--muted);font-size:14px;line-height:1.55}
 .modal p b{color:var(--ink);font-weight:600}
 .modal.wide{width:min(720px,94vw)}
 .rev{max-height:52vh;overflow:auto;margin:0 -4px 16px;padding:0 4px}
+/* The dialog scrolls as a whole now, so the sections inside it must not
+   also try to: two nested scrollbars on one list is how you lose track of
+   which end you are at. */
+.modal.wide .asec{max-height:none;overflow:visible}
 .rev .ch{border:1px solid var(--border);border-radius:var(--r-sm);
   padding:11px 13px;margin-bottom:8px;font-size:14px}
 .rev .ch.open{border-color:rgba(245,197,99,.42);background:rgba(245,197,99,.05)}
@@ -1651,7 +1670,7 @@ ul.pbul li{margin-bottom:5px}
 <div class="modal" id="modal" role="dialog" aria-modal="true"
      aria-labelledby="mTitle">
   <h3 id="mTitle"></h3>
-  <p id="mBody"></p>
+  <div id="mBody"></div>
   <div class="mfoot" id="mFoot"></div>
 </div>
 <aside class="drawer" id="drawer" aria-label="Contact detail">
@@ -1821,6 +1840,7 @@ function msgHtml(r,i){
           <span class="tag acct">${esc(r.account||'')}</span>
           ${Object.keys(r.redacted||{}).length?'<span class="tag red">redacted</span>':''}
           ${moved?`<span class="tag moved" title="You filed this here, not a rule">moved</span>`:''}
+          <span class="when">${esc(r.date)} ${esc(r.time)}</span>
         </div>
         <div class="subj">${withMarks(r.subject)}</div>
         <div class="snip">${withMarks(r.snippet)}</div>
@@ -1839,7 +1859,6 @@ function msgHtml(r,i){
           title="${done?'Put it back':'Mark handled, and read in the mailbox'}"
           >${done?'&#10003; done':'Handled'}</button>
       </div>
-      <div class="when">${esc(r.date)}<br>${esc(r.time)}</div>
     </div>
     <div class="body">
       <div class="mbody">
@@ -1880,13 +1899,74 @@ const SCAFFOLDS=[
    nl:'Dank voor het denken aan mij. Dit kan ik nu even niet oppakken.'},
 ];
 
-/* Crude on purpose: a handful of Dutch function words decide the greeting
-   and sign-off. Getting it wrong costs one edit; building a language
-   detector for a four-line reply costs more than it returns. */
-const NL_RE=/\b(het|een|van|niet|graag|even|hoi|hallo|bedankt|groet|je|jij|wij)\b/i;
+/* Still crude, and deliberately so — but it counts now instead of
+   triggering. One Dutch function word anywhere in a long English mail used
+   to decide the whole reply was Dutch, and "je" and "even" turn up in
+   English text often enough (and in every German quote, and in half the
+   newsletters) that the answer was wrong a lot.
+
+   Two lists, whichever side scores higher wins, and English takes a tie —
+   an English reply to a Dutch speaker is a smaller mistake than the other
+   way round. Only the subject and the first 400 characters count: the
+   opening of the message is what the reply answers, and a quoted chain
+   below it is somebody else's language. */
+/* No word that is also an ordinary English one. `even`, `over`, `door`,
+   `die` and `met` were all in here at first and all of them are English
+   too — they are how a wholly English mail scores as Dutch, which is the
+   fault being fixed, not one to reintroduce. */
+const NL_LIST=['het','een','van','niet','graag','hoi','hallo',
+  'bedankt','groet','groeten','je','jij','wij','ook','maar','nog','zijn',
+  'heb','hebben','kunnen','kun','zou','wel','dus','voor','naar',
+  'deze','dit','dat','als','bij','onze','jullie','geachte','beste',
+  'alvast','hartelijk','uw','wordt','worden','naar','mvg'];
+const EN_LIST=['the','and','you','your','for','with','this','that','have',
+  'has','will','would','from','are','was','were','our','their','about',
+  'please','thanks','hi','hello','regards','best','been','just','know',
+  'like','make','time','when','what','there','here','they','can','could',
+  'should','its'];
+/* Built rather than written as literals: a list this long does not fit on
+   one line, and a regex literal cannot be wrapped onto a second. */
+const NL_WORDS=new RegExp('\\b(' + NL_LIST.join('|') + ')\\b','gi');
+const EN_WORDS=new RegExp('\\b(' + EN_LIST.join('|') + ')\\b','gi');
+
+/* A language the reader has set by hand, keyed by message id. It is a
+   stated fact and it outranks the counting, the same way a bucket
+   correction outranks the rules. Not stored: it is about this reply, and
+   the reply does not outlive the page either. */
+const REPLY_LANG={};
+
+function detectLang(r){
+  const text=`${r.subject||''} ${(r.body||r.snippet||'').slice(0,400)}`;
+  const nl=(text.match(NL_WORDS)||[]).length;
+  const en=(text.match(EN_WORDS)||[]).length;
+  /* Two hits at least, and English takes a tie. One stray match should not
+     carry a whole reply, and mail that is neither language — there is
+     German and Portuguese in this inbox — scores low on both sides and
+     should come out English rather than Dutch by default. */
+  return (nl>en && nl>=2) ? 'nl' : 'en';
+}
 
 function replyLang(r){
-  return NL_RE.test(`${r.snippet||''} ${r.body||''}`) ? 'nl' : 'en';
+  return REPLY_LANG[r.id] || detectLang(r);
+}
+
+/* The label was a statement the reader could not argue with. It is the
+   one control here that always knows better than the detector, so it is a
+   button: press it and the reply changes language, including a scaffold
+   already in the box — as long as the box still holds exactly what the
+   scaffold put there, so nothing typed is ever overwritten. */
+function flipLang(i){
+  const row=DATA.rows[i];
+  if(!row) return;
+  REPLY_LANG[row.id] = replyLang(row)==='nl' ? 'en' : 'nl';
+  const btn=document.getElementById('rl-'+i);
+  if(btn) btn.textContent=replyLang(row)==='nl'?'Dutch':'English';
+  const box=document.getElementById('rt-'+i);
+  if(box && box.dataset.scaffoldId
+        && box.value.trim()===(box.dataset.scaffold||'')){
+    const text=scaffoldText(row, box.dataset.scaffoldId);
+    box.value=text; box.dataset.scaffold=text.trim();
+  }
 }
 
 function firstName(r){
@@ -1913,7 +1993,9 @@ function replyBlock(r,i){
     <div class="rscaf">
       ${SCAFFOLDS.map(s=>`<button class="act" onclick="useScaffold(${i},'${s.id}')"
         >${esc(s.label)}</button>`).join('')}
-      <span class="rlang">${replyLang(r)==='nl'?'Dutch':'English'}</span>
+      <button class="act rlang" id="rl-${i}" onclick="flipLang(${i})"
+        title="The language the openings are written in. Press to switch."
+        >${replyLang(r)==='nl'?'Dutch':'English'}</button>
     </div>
     <textarea class="rtext" id="rt-${i}" rows="6" spellcheck="true"
       placeholder="Write a reply, or pick an opening above."></textarea>
@@ -1937,11 +2019,13 @@ function useScaffold(i,which){
     askModal('Replace what you have written?',
       'The reply box already has text in it that you typed.',
       [{label:'Replace it', cls:'danger', fn:()=>{
-          box.value=text; box.dataset.scaffold=text.trim(); box.focus(); }},
+          box.value=text; box.dataset.scaffold=text.trim();
+          box.dataset.scaffoldId=which; box.focus(); }},
        {label:'Keep it', safe:true}]);
     return;
   }
-  box.value=text; box.dataset.scaffold=text.trim(); box.focus();
+  box.value=text; box.dataset.scaffold=text.trim();
+  box.dataset.scaffoldId=which; box.focus();
 }
 
 function copyReply(i){
@@ -2634,8 +2718,6 @@ function threadHtml(group){
         </div>
         <div class="subj">${withMarks(head.subject)}</div>
       </div>
-      <div class="when">${esc(group[group.length-1].date)}<br>&rarr;
-        ${esc(head.date)}</div>
       <div class="acts" onclick="event.stopPropagation()">
         ${oneSender?`<button class="act crm"
           onclick="crmFor(${DATA.rows.indexOf(head)})"
@@ -2646,7 +2728,7 @@ function threadHtml(group){
           onclick="handleThread('${esc(key)}')"
           title="${done?'Put the whole thread back'
                        :'Mark the whole thread handled'}"
-          >${done?'&#10003; done':`Handled &times;${group.length}`}</button>
+          >${done?'&#10003; All handled':'All handled'}</button>
       </div>
     </div>
     <div class="tmsgs${oneSender?' onesender':''}">
@@ -4827,8 +4909,10 @@ function closeContact(){
    ---------------------------------------------------------------------- */
 let modalActions=[];
 
-function askModal(title, body, actions, choices){
+function askModal(title, body, actions, choices, opts){
   modalActions=actions;
+  document.getElementById('modal').classList.toggle('wide',
+    !!(opts && opts.wide));
   document.getElementById('mTitle').textContent=title;
   document.getElementById('mBody').innerHTML=body
     + (choices ? `<div class="choices">` + choices.map((c,i)=>
@@ -5585,7 +5669,7 @@ function renderSettings(){
         <dt>Marked deleted</dt><dd>${DELETED.size}</dd></dl>
       <div style="margin-top:12px;display:flex;gap:9px;flex-wrap:wrap">
         <button class="btn primary" onclick="applyEdits()"
-          id="applyBtn">Apply to contacts.json</button>
+          id="applyBtn">Review and apply</button>
         <button class="btn" onclick="exportEdits()">Export edits</button>
         <button class="btn" onclick="clearEdits()">Discard all</button>
       </div>
@@ -5884,7 +5968,7 @@ function applyEdits(){
       + '\n\nIf nothing answered, check that serve.py is running.',
       {kind:'bad'}))
     .finally(()=>{ if(btn){ btn.disabled=false;
-      btn.textContent='Apply to contacts.json'; } });
+      btn.textContent='Review and apply'; } });
 }
 
 function applyLine(c){
@@ -5942,7 +6026,8 @@ function showApplyPlan(plan,error){
         }
         runApply(needs?'delete':true);
       }},
-     {label:'Cancel', safe:true, fn:()=>{}}]);
+     {label:'Cancel', safe:true, fn:()=>{}}],
+    null, {wide:true});
 }
 
 function runApply(confirm){
