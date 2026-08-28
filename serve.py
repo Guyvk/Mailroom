@@ -299,6 +299,7 @@ from datetime import datetime, timezone
 
 import import_whatsapp
 import socket
+import draft_reply
 import summarise_chat
 
 from google_auth_oauthlib.flow import InstalledAppFlow
@@ -316,6 +317,7 @@ DROP_ROUTE = "/crm/drop-chat"
 SAVE_ROUTE = "/crm/save"
 APPLY_ROUTE = "/crm/apply-edits"
 PENDING_ROUTE = "/crm/pending"
+DRAFT_ROUTE = "/mail/draft-reply"
 MARK_ROUTE = "/mail/mark-read"
 RECLASSIFY_ROUTE = "/mail/reclassify"
 CORRECTIONS_ROUTE = "/mail/corrections"
@@ -1026,7 +1028,8 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path not in (LINK_ROUTE, DROP_ROUTE, MARK_ROUTE, SEND_ROUTE,
                                CANCEL_ROUTE, SAVE_ROUTE, RECLASSIFY_ROUTE,
                                CREDENTIALS_ROUTE, TEST_CREDENTIALS_ROUTE,
-                               ACCOUNTS_ROUTE, AUTHORISE_ROUTE, APPLY_ROUTE):
+                               ACCOUNTS_ROUTE, AUTHORISE_ROUTE, APPLY_ROUTE,
+                               DRAFT_ROUTE):
             self._send(404, {"error": "not found"}, origin)
             return
         try:
@@ -1071,7 +1074,62 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == DROP_ROUTE:
             self._drop_chat(body, origin)
             return
+        if parsed.path == DRAFT_ROUTE:
+            self._draft_reply(body, origin)
+            return
         self._link_chat(body, origin)
+
+    def _draft_reply(self, body, origin):
+        """Draft a reply to one archived message, with the API.
+
+        The second route that sends message content off this machine, after
+        /crm/summarise, and the reasoning is the same. POST rather than GET
+        because it spends API credit and puts a stranger's words on a wire;
+        neither is something a link should be able to do by being followed.
+
+        It writes nothing. Not to a mailbox, not to a draft folder, not to
+        disk. What comes back is text for the reply box, with the same
+        standing as the four canned scaffolds — and sending it is still
+        send_mail.py, still with the whole message and the recipient on
+        screen, still refusing anything without confirm: true.
+
+        Redaction happens inside draft_reply.build_prompt, so there is no
+        path from here to the API that skips it. One code path with the
+        CLI, for the reason the summarise route gives.
+        """
+        message_id = str(body.get("id") or "").strip()
+        if not message_id:
+            self._send(400, {"error": "id required"}, origin)
+            return
+        language = body.get("language")
+        if language not in ("en", "nl"):
+            language = "en"
+        tone = body.get("tone")
+        if tone not in draft_reply.TONES:
+            tone = "neutral"
+
+        try:
+            messages = draft_reply.load_messages()
+        except summarise_chat.SummariseError as exc:
+            self._send(503, {"error": str(exc)}, origin)
+            return
+
+        message = draft_reply.message_for(message_id, messages)
+        if not message:
+            self._send(404, {"error": "no archived message with that id"},
+                       origin)
+            return
+
+        try:
+            result = draft_reply.draft(message, language, tone)
+        except summarise_chat.SummariseError as exc:
+            text = str(exc)
+            code = 424 if "ANTHROPIC_API_KEY" in text or \
+                          "anthropic package" in text else 502
+            self._send(code, {"error": text}, origin)
+            return
+
+        self._send(200, dict(result, ok=True), origin)
 
     # --- the write-through store ------------------------------------------
     #

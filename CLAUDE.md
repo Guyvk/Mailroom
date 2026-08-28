@@ -174,33 +174,56 @@ archive because you edited a note.
   a key stored next to what it protects is not protecting it. Without one,
   `refresh.py` logs a skip rather than failing four times a day.
 
-## TODO: redact secrets before any message text reaches an API
+## Redaction, and the two paths off this machine
 
-**Not built yet. Required before message bodies are sent to the Anthropic API
-or any other external service.**
+**Built, and load-bearing.** `mailroom/redact.py` is the pass that was once a
+TODO here. Real mail in this archive contains live credentials — confirmed:
+the "Samenvatting situatie hosting Antagonist" thread quotes a hosting
+control-panel login and password in a reply chain — so nothing containing
+message text may leave without going through it.
 
-Real mail here contains live credentials — confirmed: the "Samenvatting
-situatie hosting Antagonist" thread with Kees Hendriks quotes a hosting
-control-panel login and password in a reply chain. There will be others
-(password resets, one-time codes, API keys pasted between collaborators,
-IBANs). Requirements:
+**Exactly two things send message content off this machine.** Both are
+pressed deliberately, on one thing at a time, and both redact first:
 
-- Redact secret-shaped strings in `body_text`, `body_raw`, `body_html`,
-  `snippet` and `subject` — every field that could be transmitted, not just
-  the primary body.
-- Cover at minimum: passwords following a label (`password:`, `wachtwoord:`,
-  `pwd`), control-panel credential blocks (`<host> <user> <password>` on one
-  line), API keys and tokens (long high-entropy strings, `sk-`/`ghp_`/`AKIA`
-  prefixes), one-time codes, IBANs, and anything adjacent to a login URL.
-- Redact on the **outbound path**, not in the stored archive — the local
-  dataset stays complete and truthful; only what leaves the machine is
-  scrubbed. Do not silently mutate `data/`.
-- Replace with a typed marker (`[REDACTED:password]`) so downstream reasoning
-  can tell a redaction happened, and what kind.
+- `summarise_chat.py` — one WhatsApp transcript, for a CRM profile. Reached
+  from the page by **Summarise chat**, or `GET /crm/summarise`.
+- `draft_reply.py` — one archived message, for a reply draft. Reached by
+  **Draft a reply** on a message, or `POST /mail/draft-reply`.
+
+Adding a third is a decision, not an edit. What makes these two safe is that
+each is per-item, asked for out loud, and redacted inside the function that
+builds the prompt — so there is no path to the API that skips it. Keep that
+shape: **redaction belongs in `build_prompt`, not in the caller.** A caller
+that can forget is a caller that will.
+
+`draft_reply.py` writes nothing, to any mailbox or any file. A draft is text
+in the reply box with the same standing as the four canned scaffolds, and
+sending is still `send_mail.py` with the whole message and the recipient on
+screen. "Never auto-drafted" on the digest stays true because nothing calls
+it on its own. It also refuses a draft that echoes a `[REDACTED:` marker back,
+because that text would otherwise be pasted into a real mail.
+
+What redaction covers, and what it does not:
+
+- Fields: `body_text`, `body_raw`, `body_html`, `snippet` and `subject` —
+  `OUTBOUND_FIELDS`. Every field that could be transmitted, not just the
+  primary body.
+- Kinds: passwords following a label (`password:`, `wachtwoord:`, `pwd`),
+  control-panel credential blocks, API keys and tokens (high-entropy
+  strings, `sk-`/`ghp_`/`AKIA` prefixes), one-time codes, IBANs, addresses,
+  and anything adjacent to a login URL.
+- **On the outbound path only.** The stored archive stays complete and
+  truthful; `data/` is never mutated. `redact_record` returns a new dict.
+- Typed markers (`[REDACTED:password]`), so downstream reasoning can tell a
+  redaction happened and what kind — and so the page can show a tally.
+- **It is best-effort and must be described that way.** An unlabelled secret
+  can pass through. Never write copy that reads as a clean bill of health;
+  state what matched, which is all that is actually known.
 - `body_text` already strips quoted chains, removing the Kees password by
   side effect. **Do not rely on that** — it is a formatting heuristic, not a
   security control, and `body_raw` retains everything.
-- Test with fixtures, never with real mail pasted into a test file.
+- Test with fixtures (`tests/fixtures_redaction.py`), never with real mail
+  pasted into a test file.
 
 ## Working practice
 
