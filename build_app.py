@@ -565,6 +565,13 @@ TEMPLATE = r"""<!doctype html>
   src:local('Hanken Grotesk'),local('HankenGrotesk-Regular');font-display:swap}
 
 :root{
+  /* Declared, not implied. Without this the browser assumes a light page
+     and draws its own controls for one: the date field's calendar button
+     came out dark grey on a dark field, invisible, and the follow-up date
+     could only be typed. Every native control on the page depends on it,
+     so it belongs here rather than on the one input that showed it. */
+  color-scheme:dark;
+
   /* surfaces, low to high */
   --bg:#131313;
   --surface-lowest:#0e0e0e;
@@ -773,9 +780,45 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
 .when{color:var(--muted);font:400 12px/1.5 var(--font-mono);flex:none;
   text-align:right;font-variant-numeric:tabular-nums}
 .body{display:none;padding:2px 17px 20px 67px;border-top:1px solid var(--border)}
-.msg.open{background:var(--surface-high)}
-.msg.open .body{display:block}
-.msg.open .snip{display:none}
+.msg.expanded{background:var(--surface-high)}
+.msg.expanded .body{display:block}
+.msg.expanded .snip{display:none}
+
+/* ---- an opened message is a frame, not a page ---------------------------
+   The banner at the top carries every button, the reply and its Send sit
+   at the bottom, and the mail scrolls between them. Both bars stay on
+   screen, so Handled and Send are where they were when you opened it. A
+   long thread used to put its own Send button two screens below the fold,
+   and reaching it meant scrolling past the mail you had just read.
+
+   `tall` is set by toggle(), and only for a message that would not fit
+   anyway. Short mail keeps the old behaviour and grows to what it needs:
+   a three-line notification does not want two thirds of the screen, and
+   giving it that is how a frame turns into empty space.
+
+   The height has to be definite rather than a max: the two panes below
+   have flex-basis 0, so with an auto height there is no free space to
+   share out and both collapse to nothing. That is also what makes the
+   split exactly two thirds and one third instead of the ratio of however
+   long the mail happens to be. */
+/* What the card has to clear: the page header, the bucket header that
+   sticks under it, and a little air. One number, read back by fitOpen()
+   so the measurement and the layout cannot drift apart. */
+:root{--frame-chrome:116px}
+.msg{scroll-margin-top:108px}
+.msg.expanded.tall{display:flex;flex-direction:column;
+  height:calc(100vh - var(--frame-chrome))}
+.msg.expanded.tall>.row{flex:none}
+.msg.expanded.tall>.body{flex:1;min-height:0;display:flex;flex-direction:column;
+  overflow:hidden;padding-bottom:0}
+.msg.expanded.tall .mbody{flex:2 1 0;min-height:0;overflow-y:auto;
+  padding-right:10px}
+.msg.expanded.tall .reply{flex:1 1 0;min-height:0;display:flex;
+  flex-direction:column;margin-top:0}
+.msg.expanded.tall .rlbl,.msg.expanded.tall .rscaf{flex:none}
+.msg.expanded.tall .rtext{flex:1;min-height:0;resize:none}
+.msg.expanded.tall .ractions{flex:none;border-top:1px solid var(--border);
+  margin-top:0;padding:11px 0 14px}
 pre.txt{white-space:pre-wrap;word-wrap:break-word;
   font:400 13px/1.6 var(--font-mono);margin:16px 0;color:var(--muted-bright)}
 .meta{font-size:13px;color:var(--muted);margin-top:14px;
@@ -1185,8 +1228,16 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
   margin-left:auto}
 .msg.done{opacity:.42}
 .msg.done .subj{text-decoration:line-through;text-decoration-color:var(--muted)}
-.acts{display:flex;flex-direction:column;gap:6px;flex:none;
-  align-self:center;padding-left:4px}
+/* The buttons were a column beside the message, with the date and time
+   sitting between them and the text. One row of buttons, then the date
+   hard right: the things you press are together, and the thing you only
+   read is not in the middle of them. */
+.acts{display:flex;flex-direction:row;gap:6px;flex:none;
+  align-self:center;padding-left:4px;flex-wrap:wrap;
+  justify-content:flex-end}
+/* Wrong bucket? asks about the message you are reading, so it turns up
+   when there is one. On every closed row it was four words of noise. */
+.msg:not(.expanded) .acts .rebucket{display:none}
 .act{background:transparent;border:1px solid var(--border);color:var(--muted);
   border-radius:var(--r-sm);padding:5px 10px;font:inherit;font-size:12px;
   cursor:pointer;white-space:nowrap;transition:border-color .12s,color .12s,
@@ -1210,6 +1261,11 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 .hbar.due a:hover{border-bottom-color:var(--mint)}
 .hbar .when{color:var(--mint);margin-left:8px}
 .hbar .who{color:var(--muted);margin-left:8px}
+.hbar .hacts{display:inline-flex;gap:6px;margin-left:10px;
+  vertical-align:middle}
+.hbar .hacts .act{padding:2px 9px;font-size:11px}
+.hbar .hdet{display:flex;align-items:center;flex-wrap:wrap;gap:2px}
+.hbar .hdet .hacts{margin-left:auto}
 .hbar.warn{border-color:rgba(245,197,99,.32);
   background:rgba(245,197,99,.1);color:#f5c563}
 .hbar b{display:block;margin-bottom:2px}
@@ -1732,7 +1788,6 @@ function msgHtml(r,i){
         <div class="subj">${withMarks(r.subject)}</div>
         <div class="snip">${withMarks(r.snippet)}</div>
       </div>
-      <div class="when">${esc(r.date)}<br>${esc(r.time)}</div>
       <div class="acts" onclick="event.stopPropagation()">
         <button class="act crm" onclick="crmFor(${i})"
           title="${settled(r.crm)?'Open this contact in the CRM'
@@ -1740,22 +1795,25 @@ function msgHtml(r,i){
           settled(r.crm)?'CRM':'+ CRM'}</button>
         <button class="act mail" onclick="openInMail('${esc(r.mail_id||r.id)}')"
           title="Open this message in Mail">Mail</button>
+        <button class="act rebucket" onclick="openFix(${i})"
+          title="Move this to another bucket, and teach the classifier"
+          >Wrong bucket?</button>
         <button class="act tick${done?' on':''}" onclick="handle(${i})"
           title="${done?'Put it back':'Mark handled, and read in the mailbox'}"
           >${done?'&#10003; done':'Handled'}</button>
       </div>
+      <div class="when">${esc(r.date)}<br>${esc(r.time)}</div>
     </div>
     <div class="body">
-      ${crmBlock(r.crm)}
-      ${redBlock(r)}
-      <pre class="txt">${withMarks(r.body)||'<i>No plain-text body stored.</i>'}</pre>
-      <div class="meta">
-        ${esc(r.email)} &middot; filed here because ${esc(reasonOf(r))}
-        <button class="fixb" onclick="event.stopPropagation();openFix(${i})"
-          title="Move this to another bucket, and teach the classifier"
-          >Wrong bucket?</button>
+      <div class="mbody">
+        ${crmBlock(r.crm)}
+        ${redBlock(r)}
+        <pre class="txt">${withMarks(r.body)||'<i>No plain-text body stored.</i>'}</pre>
+        <div class="meta">
+          ${esc(r.email)} &middot; filed here because ${esc(reasonOf(r))}
+        </div>
+        ${fixHtml(r,i)}
       </div>
-      ${fixHtml(r,i)}
       ${replyBlock(r,i)}
     </div>
   </div>`;
@@ -1824,9 +1882,8 @@ function replyBlock(r,i){
       placeholder="Write a reply, or pick an opening above."></textarea>
     <div class="ractions">
       <button class="act send" onclick="sendReply(${i})">Send</button>
-      <button class="act" onclick="copyReply(${i})">Copy</button>
-      <button class="act" onclick="openInMail('${esc(r.mail_id||r.id)}')"
-        >Open in Mail</button>
+      <button class="act" onclick="copyReply(${i})"
+        title="Put the text of this reply on the clipboard">Copy</button>
       <span class="rto">to ${esc(r.email||'')}</span>
     </div>
   </div>`;
@@ -2086,8 +2143,89 @@ function renderFollowUps(){
     ${due.map(c=>`<div class="hdet"><a href="#" onclick="goToContact('${
       esc(c.id)}');return false;">${esc(contactLabel(c))}</a>
       <span class="when">${esc(whenText(c.follow_up))}</span>
-      ${c.company?`<span class="who">${esc(c.company)}</span>`:''}</div>`).join('')}
+      ${c.company?`<span class="who">${esc(c.company)}</span>`:''}
+      <span class="hacts">
+        <button class="act" onclick="followUpDone('${esc(c.id)}')"
+          title="Clear the date. Only the reminder goes; the contact is
+                 untouched.">Done</button>
+        <button class="act" onclick="followUpNew('${esc(c.id)}')"
+          title="Open the contact and pick the next date">New date</button>
+      </span></div>`).join('')}
     </div></div></div>`;
+}
+
+/* Both buttons write through the same path a typed edit does — EDITS, then
+   the debounced push to /crm/save — so a date cleared from the banner is
+   the same proposal as one cleared in the panel. Nothing here reaches
+   contacts.json; apply_edits.py still does that, and still sees one kind
+   of change rather than two.
+
+   A patch that restores the built value removes the override instead of
+   recording it, the way edit() does. Without that, pressing Done and then
+   Undo would leave "follow_up: unchanged" sitting in the pending set,
+   which every later diff would have to show and no one could act on. */
+function patchContact(id,patch){
+  const added=ADDED.find(c=>c.id===id);
+  if(added){ Object.assign(added,patch); return saveJson(ADD_KEY,ADDED); }
+  const base=byId[id]||{};
+  const next=Object.assign({}, EDITS[id]||{}, patch);
+  for(const k of Object.keys(patch))
+    if((base[k]||'')===(patch[k]||'')) delete next[k];
+  if(Object.keys(next).length) EDITS[id]=next; else delete EDITS[id];
+  return saveJson(EDIT_KEY,EDITS);
+}
+
+/* Done clears the date and nothing else. It is one press with no dialog,
+   so it carries its own undo for as long as the banner would have been
+   there — the date it removed is not written down anywhere else. */
+function followUpDone(id){
+  const was=(merged(byId[id]||{}).follow_up)||'';
+  const name=contactLabel(merged(byId[id]||{}));
+  const ok=patchContact(id,{follow_up:''});
+  if(id===current){ delete draft.follow_up; drawContact(); }
+  reindex(); renderCrm(); renderFollowUps();
+  if(!ok){
+    notify('Could not save','This browser refused to write to localStorage, '
+      + 'so the change is in memory only.',{kind:'bad'});
+    return;
+  }
+  notify('Follow-up cleared', name + ' had ' + was + '.',
+    {kind:'ok', countdown:true, ms:12000,
+     action:{label:'Undo', fn:t=>{
+       patchContact(id,{follow_up:was});
+       if(id===current){ delete draft.follow_up; drawContact(); }
+       reindex(); renderCrm(); renderFollowUps(); dropToast(t);
+     }}});
+}
+
+/* New date lands on the job rather than beside it: the CRM tab, this
+   contact, the panel already in edit, the field scrolled to and the
+   calendar open. Opening the contact in view mode with the field three
+   sections down was four clicks to do the one thing the button is for.
+
+   guard() first, because switching contacts with an unsaved draft is
+   exactly what it exists to catch — and it runs the rest synchronously,
+   which is what keeps the click alive as the gesture showPicker needs. */
+function followUpNew(id){
+  guard(()=>{
+    if(view!=='crm') show('crm');
+    if(id!==current) openContact(id);
+    if(panelMode!=='edit') enterEdit();
+    const el=document.getElementById('f_follow_up');
+    if(!el) return;
+    el.scrollIntoView({block:'center'});
+    openPicker(el);
+  });
+}
+
+/* Both browsers hide the picker behind a glyph a few pixels wide inside
+   the field. showPicker() puts it on the whole box instead, which is what
+   clicking a date field is asking for. It throws without a user gesture
+   and is missing in older browsers, and neither may take the field down
+   with it — typing the date still has to work. */
+function openPicker(el){
+  el.focus();
+  try{ if(el.showPicker) el.showPicker(); }catch(e){}
 }
 
 /* From the banner on any tab: switch to the CRM and open the contact, so
@@ -2518,7 +2656,48 @@ function goBucket(id){
      reads as a dead button rather than as a missing animation. */
   window.scrollTo(0, Math.max(0, top));
 }
-function toggle(i){ document.getElementById('m'+i).classList.toggle('open'); }
+function frameChrome(){
+  const v=parseFloat(getComputedStyle(document.documentElement)
+    .getPropertyValue('--frame-chrome'));
+  return v||116;
+}
+
+/* The class is `expanded`, not `open`. A browser extension injecting CSS
+   into the page — Claude's, here — carries a rule for `.open`, a class
+   name generic enough that something eventually will, and injected sheets
+   do not appear in document.styleSheets: nothing in this file, and nothing
+   in devtools' stylesheet list, explains why `height` on the card is
+   ignored while `height !important` works. It cost an hour to find. Keep
+   layout-critical state under a name that is ours. */
+function toggle(i){
+  const el=document.getElementById('m'+i);
+  if(el.classList.contains('expanded')){
+    el.classList.remove('expanded','tall');
+    return;
+  }
+  el.classList.add('expanded');
+  fitOpen(el);
+  /* 'start' with the scroll margin above, so the banner lands under the
+     two sticky headers rather than behind them. */
+  el.scrollIntoView({block:'start',behavior:'smooth'});
+}
+
+/* Measured with the body already shown and `tall` off, because a hidden
+   element has no height to compare and a framed one reports the frame. */
+function fitOpen(el){
+  el.classList.remove('tall');
+  if(el.scrollHeight > window.innerHeight - frameChrome())
+    el.classList.add('tall');
+}
+
+/* A window that changes size changes the answer, in both directions: a
+   framed message that would now fit, and a loose one that no longer does. */
+let fitTimer=null;
+window.addEventListener('resize',()=>{
+  clearTimeout(fitTimer);
+  fitTimer=setTimeout(
+    ()=>document.querySelectorAll('.msg.expanded').forEach(el=>fitOpen(el)), 150);
+});
 
 /* ==================================================================
    LOCAL EDITS
@@ -2757,6 +2936,11 @@ function openFix(i){
   const box=document.getElementById('fix'+i);
   if(!box) return;
   box.classList.toggle('on');
+  /* The button is up in the banner now and the panel is at the foot of a
+     pane that scrolls, so opening one without going to it reads as the
+     button having done nothing at all. */
+  if(box.classList.contains('on'))
+    box.scrollIntoView({block:'nearest',behavior:'smooth'});
 }
 function closeFix(i){
   const box=document.getElementById('fix'+i);
@@ -3985,6 +4169,7 @@ function editFields(c,isNew,listField){
   h+=`<div class="f${draft.follow_up!==undefined?' changed':''}">
     <label for="f_follow_up">Follow up on</label>
     <input type="date" id="f_follow_up" value="${esc(c.follow_up||'')}"
+      onclick="openPicker(this)"
       onchange="edit('follow_up',this.value)">
     <div class="hint">${followHint(c.follow_up)}</div></div>`;
   /* A button rather than a checkbox. Confirming is an act you perform on a

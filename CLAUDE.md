@@ -252,3 +252,12 @@ branch, and what is on it.
   instead of reporting a clean zero. Do not "fix" that by removing it.
 - Accounts fetch independently; one failure must never lose the others.
   `data/messages.json` carries `complete: false` when any account failed.
+- **Do not name a class `open`, `fix`, or anything else generic, when CSS
+  depends on it.** A browser extension injecting styles into the page —
+  Claude's, at least — carries rules for both, and stylesheets added with
+  `chrome.scripting.insertCSS` do not appear in `document.styleSheets`. So
+  nothing in `build_app.py`, and nothing in devtools' stylesheet list,
+  explains why `height` on `.msg.open` is ignored while the same `height
+  !important` works. The digest card is `expanded` and the bucket button is
+  `rebucket` for that reason. If a rule mysteriously will not apply, test
+  the class name on a bare `<div>` before doubting the CSS.
