@@ -580,6 +580,14 @@ TEMPLATE = r"""<!doctype html>
   --surface-highest:#252525;
   --border:#262626;
   --border-strong:#444748;
+  /* Controls and dividers were drawing the same 1px of #262626, and at
+     that value a button is a rectangle you have to look for. Dividers are
+     supposed to recede; a thing you can press is not. So the edge of
+     anything clickable comes from here, and every hairline that only
+     separates two blocks keeps --border. */
+  --btn-line:#5c6062;
+  --btn-line-hover:#8b9092;
+  --btn-fill:#1f1f1f;
 
   /* text */
   --ink:#e5e2e1;
@@ -652,12 +660,16 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
 .view.on{display:block}
 
 /* ---- bucket filter pills ---- */
-.pills{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}
-.pill{display:flex;align-items:center;gap:9px;border:1px solid var(--border);
-  background:var(--surface);border-radius:9999px;padding:0 15px;
-  font:400 14px/1 var(--font-body);color:var(--ink);
+/* One row. Six buckets wrapping to a second line put one lonely pill
+   under the other five and made the set read as two groups. The tighter
+   padding below is what makes them fit; wrap stays, so a narrow window
+   folds them rather than cutting the last one in half. */
+.pills{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+.pill{display:flex;align-items:center;gap:7px;border:1px solid var(--btn-line);
+  background:var(--surface);border-radius:9999px;padding:0 11px;
+  font:400 14px/1 var(--font-body);color:var(--ink);white-space:nowrap;
   transition:border-color .12s,background .12s}
-.pill:hover{border-color:var(--border-strong);background:var(--surface-high)}
+.pill:hover{border-color:var(--btn-line-hover);background:var(--surface-high)}
 .pill.off{opacity:.5}
 .pill .lbl{background:none;border:0;color:inherit;font:inherit;cursor:pointer;
   padding:9px 0;display:flex;align-items:center;gap:7px}
@@ -713,24 +725,30 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
    mail lands in the wrong pile. Saying so is one click, on the line that
    already explains why it was filed where it was — the correction belongs
    next to the reasoning it corrects. */
-.fixb{background:none;border:1px solid var(--border);border-radius:9999px;
+.fixb{background:var(--btn-fill);border:1px solid var(--btn-line);
+  border-radius:9999px;
   color:var(--muted);cursor:pointer;margin-left:9px;padding:3px 10px;
   font:400 11px/1.5 var(--font-mono);letter-spacing:.06em;
   text-transform:uppercase}
-.fixb:hover{border-color:var(--border-strong);color:var(--ink)}
-.fix{display:none;margin-top:12px;padding:13px 15px;
+.fixb:hover{border-color:var(--btn-line-hover);color:var(--ink)}
+.fix{display:none;margin:14px 0 4px;padding:13px 11px;
   background:var(--surface-lowest);border:1px solid var(--border);
   border-radius:var(--r)}
 .fix.on{display:block}
 .fix .fl{color:var(--muted);font-size:13px;margin-bottom:9px}
-.fix .fb{display:flex;gap:7px;flex-wrap:wrap;margin-bottom:12px}
-.fix .fb button{display:flex;align-items:center;gap:7px;cursor:pointer;
-  background:var(--surface);border:1px solid var(--border);
-  border-radius:9999px;padding:7px 13px;color:var(--ink);
-  font:400 13px/1 var(--font-body)}
-.fix .fb button:hover{border-color:var(--border-strong);
+/* One row, and it scrolls rather than clipping. Seven of these fit at the
+   width the digest is normally read at; a narrow window is the case where
+   something has to give, and a strip that scrolls gives less than a button
+   sliced in half. */
+.fix .fb{display:flex;gap:5px;flex-wrap:nowrap;margin-bottom:12px;
+  overflow-x:auto;padding-bottom:3px}
+.fix .fb button{display:flex;align-items:center;gap:6px;cursor:pointer;
+  background:var(--btn-fill);border:1px solid var(--btn-line);
+  border-radius:9999px;padding:7px 9px;color:var(--ink);flex:none;
+  font:400 11.5px/1 var(--font-body);white-space:nowrap}
+.fix .fb button:hover{border-color:var(--btn-line-hover);
   background:var(--surface-high)}
-.fix .fb button .dot{flex:none}
+.fix .fb button .dot{flex:none;width:6px;height:6px}
 .fix .fs{display:flex;gap:14px;flex-wrap:wrap;color:var(--muted);
   font-size:13px}
 .fix .fs label{display:flex;align-items:center;gap:7px;cursor:pointer}
@@ -777,8 +795,10 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
 .subj{margin-top:4px;color:var(--ink)}
 .snip{color:var(--muted);font-size:14px;margin-top:3px;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Centred, so the two lines sit against the middle of the button row
+   rather than starting level with the sender's name above it. */
 .when{color:var(--muted);font:400 12px/1.5 var(--font-mono);flex:none;
-  text-align:right;font-variant-numeric:tabular-nums}
+  align-self:center;text-align:right;font-variant-numeric:tabular-nums}
 .body{display:none;padding:2px 17px 20px 67px;border-top:1px solid var(--border)}
 .msg.expanded{background:var(--surface-high)}
 .msg.expanded .body{display:block}
@@ -811,6 +831,12 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
 .msg.expanded.tall>.row{flex:none}
 .msg.expanded.tall>.body{flex:1;min-height:0;display:flex;flex-direction:column;
   overflow:hidden;padding-bottom:0}
+/* The body indents 67px to sit under the avatar, which is a column of
+   nothing once the message is open — and the pane scrolls, so anything
+   pulled back out of that gutter with a negative margin gets clipped
+   rather than widened. Give the width back instead: it is what lets seven
+   bucket buttons sit on one row, and the mail reads better for it too. */
+.msg.expanded .body{padding-left:22px}
 .msg.expanded.tall .mbody{flex:2 1 0;min-height:0;overflow-y:auto;
   padding-right:10px}
 .msg.expanded.tall .reply{flex:1 1 0;min-height:0;display:flex;
@@ -825,11 +851,14 @@ pre.txt{white-space:pre-wrap;word-wrap:break-word;
   border-top:1px solid var(--border);padding-top:11px;
   font-family:var(--font-mono);letter-spacing:0}
 
-/* ---- crm block inside a message ---- */
-.crm{background:var(--surface-lowest);border:1px solid var(--border);
+/* ---- crm block inside a message ----
+   `.crmblock`, not `.crm`: the button in the banner is `.act crm`, so this
+   rule was styling both and giving the button 12px of padding and a mint
+   left border the other three did not have. */
+.crmblock{background:var(--surface-lowest);border:1px solid var(--border);
   border-left:2px solid var(--mint);border-radius:var(--r);
   padding:12px 14px;margin:16px 0;font-size:14px}
-.crm b{color:var(--primary)}
+.crmblock b{color:var(--primary)}
 .crm-sub{color:var(--muted)}
 .crm-span{color:var(--muted);font:400 12px/1.5 var(--font-mono);margin-top:3px;
   font-variant-numeric:tabular-nums}
@@ -837,7 +866,7 @@ pre.txt{white-space:pre-wrap;word-wrap:break-word;
   border-top:1px solid var(--border);font-size:13px}
 /* A guess, drawn as one: the mint left border says "this is who wrote to
    you", and a candidate has not earned it. */
-.crm.guess{border-left-color:var(--muted)}
+.crmblock.guess{border-left-color:var(--muted)}
 .crm-guess{font-family:var(--font-mono);font-size:11px;font-weight:600;
   letter-spacing:.1em;text-transform:uppercase;color:#f5c563;
   margin-bottom:6px}
@@ -1092,7 +1121,8 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 .vtag.on{border-color:rgba(0,229,153,.4);color:var(--mint)}
 /* Edit, in the header rather than the footer: it changes what the panel is,
    which is a different kind of act from the buttons that change the data. */
-.dedit{border:1px solid var(--border);background:none;border-radius:var(--r);
+.dedit{border:1px solid var(--btn-line);background:var(--btn-fill);
+  border-radius:var(--r);
   color:var(--muted-bright);font:500 13px/1 var(--font-body);
   padding:7px 13px;cursor:pointer;transition:border-color .12s,color .12s}
 .dedit:hover{border-color:var(--primary);color:var(--ink)}
@@ -1122,10 +1152,10 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 
 /* ---- buttons: solid white primary, border-only secondary ---- */
 .btn,.cand button{font:500 14px/1 var(--font-body);padding:9px 16px;
-  border-radius:var(--r);border:1px solid var(--border);
-  background:transparent;cursor:pointer;color:var(--ink);
+  border-radius:var(--r);border:1px solid var(--btn-line);
+  background:var(--btn-fill);cursor:pointer;color:var(--ink);
   transition:border-color .12s,background .12s,color .12s}
-.btn:hover:not(:disabled),.cand button:hover{border-color:var(--border-strong);
+.btn:hover:not(:disabled),.cand button:hover{border-color:var(--btn-line-hover);
   background:var(--surface-highest)}
 .btn.primary{background:var(--primary);border-color:var(--primary);
   color:var(--on-primary);font-weight:600}
@@ -1238,11 +1268,18 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 /* Wrong bucket? asks about the message you are reading, so it turns up
    when there is one. On every closed row it was four words of noise. */
 .msg:not(.expanded) .acts .rebucket{display:none}
-.act{background:transparent;border:1px solid var(--border);color:var(--muted);
-  border-radius:var(--r-sm);padding:5px 10px;font:inherit;font-size:12px;
+/* One height for the row, set here rather than left to the padding: the
+   buttons carry one, two and three words, and .crm used to pick up the
+   CRM *block*'s padding as well, so four buttons meant to be a set were
+   three different sizes. inline-flex centres the label inside it. */
+.act{background:var(--btn-fill);border:1px solid var(--btn-line);
+  color:var(--muted-bright);border-radius:var(--r-sm);
+  display:inline-flex;align-items:center;justify-content:center;
+  min-height:30px;padding:0 11px;font:inherit;font-size:12px;
   cursor:pointer;white-space:nowrap;transition:border-color .12s,color .12s,
   background .12s}
-.act:hover{border-color:var(--border-strong);color:var(--ink)}
+.act:hover{border-color:var(--btn-line-hover);color:var(--ink);
+  background:var(--surface-highest)}
 .act.tick.on{border-color:rgba(126,231,183,.45);color:var(--mint);
   background:rgba(126,231,183,.08)}
 .act:disabled{opacity:.5;cursor:default}
@@ -1742,7 +1779,7 @@ function crmBlock(c){
   if(!lines.length) return '';
   if(guess) lines.unshift('<div class="crm-guess">possible match &mdash; '
     + 'not confirmed</div>');
-  return `<div class="crm${guess?' guess':''}">${lines.join('')}</div>`;
+  return `<div class="crmblock${guess?' guess':''}">${lines.join('')}</div>`;
 }
 
 /* The wording here is load-bearing. An earlier version read "Redacted
@@ -1806,13 +1843,13 @@ function msgHtml(r,i){
     </div>
     <div class="body">
       <div class="mbody">
+        ${fixHtml(r,i)}
         ${crmBlock(r.crm)}
         ${redBlock(r)}
         <pre class="txt">${withMarks(r.body)||'<i>No plain-text body stored.</i>'}</pre>
         <div class="meta">
           ${esc(r.email)} &middot; filed here because ${esc(reasonOf(r))}
         </div>
-        ${fixHtml(r,i)}
       </div>
       ${replyBlock(r,i)}
     </div>
@@ -2936,11 +2973,16 @@ function openFix(i){
   const box=document.getElementById('fix'+i);
   if(!box) return;
   box.classList.toggle('on');
-  /* The button is up in the banner now and the panel is at the foot of a
-     pane that scrolls, so opening one without going to it reads as the
-     button having done nothing at all. */
-  if(box.classList.contains('on'))
-    box.scrollIntoView({block:'nearest',behavior:'smooth'});
+  /* It is the first thing in the scrolling pane, so it opens directly
+     under the banner the button is in — but only if the pane is actually
+     showing its top. Opening a panel out of sight, wherever the reader
+     happened to have scrolled to, reads as the button having done
+     nothing at all. */
+  if(box.classList.contains('on')){
+    const pane=box.closest('.mbody');
+    if(pane) pane.scrollTo({top:0,behavior:'smooth'});
+    else box.scrollIntoView({block:'nearest',behavior:'smooth'});
+  }
 }
 function closeFix(i){
   const box=document.getElementById('fix'+i);
