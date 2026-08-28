@@ -19,27 +19,37 @@ import json
 import os
 import re
 
+# One sentence each, and each one says what the rule below actually does
+# rather than what the pile feels like. A description that does not match
+# the code is worse than none: it is the line a reader uses to decide
+# whether a message is filed wrongly, and it was answering a different
+# question — what the mail is about, not why it landed here.
 BUCKETS = [
     {"id": "needsyou", "name": "Needs you", "color": "#00e599",
-     "note": "Live threads with a person waiting on you. "
-             "<span class=\"lock\">Never auto-drafted.</span>"},
+     "note": "Not list mail, and from an address you have written to "
+             "before &mdash; or a thread you named by hand."},
     {"id": "money", "name": "Money &amp; admin", "color": "#f5c563",
-     "note": "Payments, invoices, tax and social security. "
-             "Deadlines hide in here."},
+     "note": "The subject or body mentions a payment, an invoice, or a "
+             "tax or benefits body."},
     {"id": "security", "name": "Security &amp; account alerts", "color": "#a78bfa",
-     "note": "Logins, 2FA changes, account warnings. "
-             "Mostly noise, occasionally not."},
+     "note": "Logins, two-factor changes and account alerts, matched "
+             "ahead of money so a card warning lands here rather than "
+             "there."},
     {"id": "events", "name": "Events &amp; invitations", "color": "#6366f1",
-     "note": "Things with a date attached. These expire."},
+     "note": "An invitation, or mail from an event platform &mdash; "
+             "everything here has a date that expires."},
     {"id": "music", "name": "Music industry", "color": "#22d3ee",
-     "note": "Labels, releases, promos, venues. Reading, not replying."},
+     "note": "A known music domain, or a subject about labels, releases, "
+             "promos or venues."},
     {"id": "product", "name": "Product &amp; service mail", "color": "#94a3b8",
-     "note": "Tools you use, and tools that want you to."},
+     "note": "Matched on the sending domain: a service you use, or one "
+             "that wants you to."},
     {"id": "reading", "name": "Newsletters &amp; reading", "color": "#86efac",
-     "note": "Subscribed reading. Batch it or skip it."},
+     "note": "A subscribed newsletter, or list mail the sender declared "
+             "with no better home to go to."},
     {"id": "unsorted", "name": "Not classified", "color": "#6b7280",
-     "note": "No rule matched. Listed so the gap is visible "
-             "rather than hidden in a wrong pile."},
+     "note": "No rule matched and the sender declared nothing, listed so "
+             "the gap is visible rather than hidden in a wrong pile."},
 ]
 
 # Threads that are live work. Matched on the correspondent, because these

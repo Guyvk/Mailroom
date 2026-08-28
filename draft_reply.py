@@ -127,8 +127,13 @@ def load_messages(path=MESSAGES_FILE):
 
 
 def message_for(message_id, messages):
-    """By Message-ID, then by source id — the page knows it by either."""
-    for key in ("message_id", "source_id"):
+    """By Message-ID, then source id, then the raw <...> form.
+
+    Three keys because the page has three names for the same message and
+    has already sent the wrong one once. Accepting all of them is cheaper
+    than a caller having to know which is which.
+    """
+    for key in ("message_id", "source_id", "message_id_raw"):
         for message in messages:
             if message.get(key) == message_id:
                 return message

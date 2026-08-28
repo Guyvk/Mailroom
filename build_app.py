@@ -772,12 +772,18 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
 .corr .cx{margin-left:auto}
 
 /* ---- things that moved into the header and the toast stack ------------ */
-.hslot{display:flex;align-items:center;gap:10px;flex:1;margin-left:8px}
-.hsearch{flex:1;max-width:420px;background:var(--surface);
+/* Both tabs put the same two controls in the same place: a search box and
+   the tab's one action, together at the right end of the bar. The box is
+   the width of the button beside it rather than the width of the bar —
+   a 420px field for a name is a field that looks like the page's subject. */
+.hslot{display:flex;align-items:center;gap:8px;flex:1;margin-left:8px;
+  justify-content:flex-end}
+.hsearch{width:140px;flex:none;background:var(--surface);
   border:1px solid var(--btn-line);border-radius:var(--r-sm);
   color:var(--ink);padding:7px 12px;font:400 13px/1 var(--font-body)}
-.hsearch:focus{outline:none;border-color:var(--mint)}
-.hslot .btn{margin-left:auto;font-size:13px;padding:7px 14px;white-space:nowrap}
+.hsearch:focus{outline:none;border-color:var(--mint);width:260px}
+.hsearch{transition:width .14s}
+.hslot .btn{font-size:13px;padding:7px 14px;white-space:nowrap}
 
 /* The CRM's count line and its filters on one row. */
 .crmhead{display:flex;align-items:flex-end;gap:18px;flex-wrap:wrap;
@@ -798,12 +804,23 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
 .hpill:hover .hx,.hpill .hx:focus{opacity:1}
 .hpill .hx:hover{color:var(--ink)}
 
+/* Warnings, in the same column and with the same standing as a reminder. */
+.toast.warn{border-color:rgba(245,197,99,.38);
+  background:rgba(30,26,18,.95)}
+.toast.warn .tt{color:#f5c563}
+.toast.warn.bad{border-color:rgba(255,180,171,.42);
+  background:rgba(32,20,20,.95)}
+.toast.warn.bad .tt{color:var(--error)}
+.toast.warn .tx{font-size:12.5px}
+
 /* Reminders, in the toast stack, with no timer on them. */
 .toast.rem{border-color:rgba(126,231,183,.34);
   background:rgba(23,28,26,.95)}
 .toast.rem .tt{color:var(--mint)}
+.toast.rem .tt{flex-wrap:wrap}
 .toast.rem .rwhen{margin-left:auto;font:400 11px/1 var(--font-mono);
   color:var(--muted)}
+.toast.rem .tact{flex-wrap:wrap}
 .toast.rem .tx a{color:var(--ink);text-decoration:none;
   border-bottom:1px solid rgba(126,231,183,.45)}
 .toast.rem .tx a:hover{border-bottom-color:var(--mint)}
@@ -1260,17 +1277,22 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
    These replaced modal dialogs for everything that is only telling you
    something: a dialog for "sent" makes you acknowledge a thing you already
    knew, in the middle of the next thing you were doing. */
-.toasts{position:fixed;top:74px;left:18px;z-index:60;display:flex;
-  flex-direction:column;gap:9px;width:min(300px,calc(100vw - 36px));
+.toasts{position:fixed;top:74px;left:12px;z-index:60;display:flex;
+  flex-direction:column;gap:9px;width:min(300px,calc(100vw - 24px));
   pointer-events:none}
-/* A reminder stays until it is answered, so unlike every other toast it
-   cannot be allowed to sit on top of the page. The page moves over for
-   it — but only on a window wide enough to give the column away without
-   squeezing the mail. Narrower than that and they overlay, which is what
-   a toast has always done and is the lesser of the two problems. */
-@media (min-width:1330px){
-  body.reminders{padding-left:330px}
-}
+/* A reminder and a warning stay until they are answered, so unlike a
+   passing toast they must not sit on top of the page. They take the width
+   of the margin beside the centred column instead: 50vw - 550 is the gap
+   to the content's left edge, less the 12 they start at and 12 of air.
+   Wider window, wider card, up to the same 300 as everything else; below
+   about 1500px the margin runs out and they overlap, which is what a
+   toast has always done and is better than moving the whole page over. */
+.toast.rem,.toast.warn{align-self:flex-start;
+  width:clamp(176px,calc(50vw - 574px),300px)}
+/* The page stays centred. Pushing it right to clear the column moved
+   every page over, including the two with nothing in the column, and a
+   layout that shifts depending on whether you have a reminder is worse
+   than a card overlapping a margin. */
 .toast{pointer-events:auto;background:rgba(23,23,23,.94);
   backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
   border:1px solid var(--border-strong);border-radius:var(--r);
@@ -1668,12 +1690,10 @@ ul.pbul li{margin-bottom:5px}
 </header>
 
 <main>
-  <div id="health"></div>
 
   <section class="view on" id="view-digest">
     <p class="lede" id="lede"></p>
     <p class="sub" id="sub"></p>
-    <div class="triage" id="triage"></div>
     <div class="pills" id="pills"></div>
     <div id="list"></div>
   </section>
@@ -2141,7 +2161,12 @@ function runDraft(i){
 
   fetch(DRAFT_URL,{method:'POST',
       headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({id:r.mail_id||r.id, language:replyLang(r)})})
+      /* r.id, not r.mail_id: the archive is keyed by message_id and
+         source_id, and mail_id is the raw <...> form kept for the Mail
+         app's URL scheme. Sending that asked the endpoint for a message
+         it does not index, which came back as "no archived message with
+         that id" on a message plainly sitting on the screen. */
+      body:JSON.stringify({id:r.id, language:replyLang(r)})})
     .then(res=>res.json().catch(()=>({})).then(d=>({ok:res.ok,
                                                     status:res.status,d})))
     .then(({ok,status,d})=>{
@@ -2224,35 +2249,48 @@ function flashAct(i,word){
   setTimeout(()=>{ btn.textContent=was; }, 1200);
 }
 
+/* Sender, subject, snippet, address and the stored body. The body is in
+   here because the reason you remember a message is usually a word inside
+   it, not the subject line someone else chose. */
+function mailMatches(r,q){
+  if(!q) return true;
+  return [r.from,r.subject,r.snippet,r.email,r.account,r.body]
+    .some(v=>String(v||'').toLowerCase().indexOf(q)>-1);
+}
+
 function render(){
   const s=DATA.stats;
-  const live=DATA.rows.filter(r=>!HANDLED.has(r.id));
+  renderHeaderSlot();
+  const mbox=document.getElementById('mq');
+  const q=((mbox&&mbox.value)||'').trim().toLowerCase();
+  /* Everything below counts the search, not the archive: a bucket heading
+     saying 12 above three rows is the page arguing with itself. */
+  const pool=DATA.rows.filter(r=>mailMatches(r,q));
+  const live=pool.filter(r=>!HANDLED.has(r.id));
   const shown=live.filter(r=>!off.has(bucketOf(r)));
   const need=live.filter(r=>bucketOf(r)==='needsyou').length;
   const unread=shown.filter(r=>r.unread).length;
-  const doneCount=DATA.rows.length-live.length;
+  const doneCount=pool.length-live.length;
 
-  document.getElementById('lede').innerHTML = live.length
-    ? `<b>${need} ${need===1?'thread needs':'threads need'} you.</b> ${unread} unread in what you are showing.`
-    : `<b>Nothing left.</b> All ${DATA.rows.length} messages are handled.`;
+  document.getElementById('lede').innerHTML = q
+    ? (pool.length
+       ? `<b>${pool.length} ${pool.length===1?'message matches'
+                                                :'messages match'}</b>
+          &ldquo;${esc(q)}&rdquo;.`
+       : `<b>Nothing matches</b> &ldquo;${esc(q)}&rdquo;.`)
+    : (live.length
+       ? `<b>${need} ${need===1?'thread needs':'threads need'} you.</b> ${unread} unread in what you are showing.`
+       : `<b>Nothing left.</b> All ${DATA.rows.length} messages are handled.`);
   /* The most useful number on the page: how much of this was written by a
      person. Sender-declared via List-Unsubscribe, not guessed. */
   const human=DATA.rows.filter(r=>!r.bulk).length;
-  document.getElementById('sub').innerHTML =
-    `${s.total} inbox messages across ${(s.accounts||[]).length||'all'} accounts. `+
-    `<b>${human} written by a person</b>, ${s.total-human} declare themselves `+
-    `as list mail.`;
+  document.getElementById('sub').innerHTML = q
+    ? `Searching ${DATA.rows.length} archived messages. `
+      + `${doneCount} of the matches ${doneCount===1?'is':'are'} handled.`
+    : `${s.total} inbox messages across ${(s.accounts||[]).length||'all'} accounts. `+
+      `<b>${human} written by a person</b>, ${s.total-human} declare themselves `+
+      `as list mail.`;
 
-  document.getElementById('triage').innerHTML = `
-    <button class="btn" onclick="fetchNow()" id="fetchBtn">Fetch new mail</button>
-    <button class="btn" onclick="handleAllShown()"${
-      shown.length?'':' disabled'}>Mark everything showing handled</button>
-    ${doneCount?`<span>${doneCount} handled</span>
-      <button class="btn" onclick="clearHandled()">Show them again</button>
-      <label class="selall"><input type="checkbox" class="selbox"
-        id="showDone"${PREFS.showHandled?' checked':''}
-        onchange="setPref('showHandled',this.checked)"> keep them in the
-        list</label>`:''}`;
 
   /* Click goes to the bucket. Hiding it is the dot, which is a separate
      target — using one click for both meant the obvious gesture on a
@@ -2270,7 +2308,7 @@ function render(){
 
   document.getElementById('list').innerHTML = DATA.buckets.map(b=>{
     if(off.has(b.id)) return '';
-    const items=(PREFS.showHandled?DATA.rows:live)
+    const items=((PREFS.showHandled||q)?pool:live)
       .filter(r=>bucketOf(r)===b.id);
     if(!items.length) return '';
     const groups=threadGroups(items);
@@ -2284,9 +2322,10 @@ function render(){
       <div class="bnote">${b.note}</div>
       ${groups.map(threadHtml).join('')}
     </section>`;
-  }).join('') || `<p class="empty">${live.length
-    ? 'Every bucket is hidden.'
-    : 'Everything is handled. Nothing is waiting on you.'}</p>`;
+  }).join('') || `<p class="empty">${
+    q ? 'Nothing matches that search.'
+      : (live.length ? 'Every bucket is hidden.'
+                     : 'Everything is handled. Nothing is waiting on you.')}</p>`;
 
   scheduleStuck();
 
@@ -2327,22 +2366,45 @@ function fetchAgeHours(){
    fetch" is not a smaller statement for being one line — and what folds
    away is the raw error, which is read once and then re-read every day
    for no reason. The red pill is what keeps it impossible to miss. */
-/* The × is keyed on the pill's own wording, which is the useful
-   behaviour: put "1 warning on 1 account" away and it stays away, but if
-   the warning changes to something else, that is a different sentence and
-   it comes back. Dismissing is a display preference, so it lives with the
-   others and never reaches the store — and Settings lists every health
-   item whether or not it was dismissed, so putting one away hides it
-   without losing it. */
-function hPill(cls,label,body,open){
-  const key=String(label).replace(/<[^>]*>/g,'').trim();
-  if((PREFS.healthOff||[]).indexOf(key)>-1) return '';
-  return `<details class="hpill${cls?' '+cls:''}"${open?' open':''}>
-    <summary>${label}<button class="hx" title="Put this away. It stays in
-        Settings." onclick="event.preventDefault();event.stopPropagation();
-        dismissHealth('${esc(key).replace(/'/g,"\\'")}')">&times;</button>
-      </summary>
-    <div class="hbody">${body}</div></details>`;
+/* A warning is a notification, in the same column as the reminders and
+   with the same standing: it is addressed to you, it stays until you deal
+   with it, and dealing with it is one press. It was a bar across the top
+   of every tab, and the one about spacekadett had been sitting there for
+   weeks — long enough that it had stopped being read and was only taking
+   up the top of the page.
+
+   The × puts it away rather than closing it. Dismissal is keyed on the
+   pill's own wording, so a warning that changes to a different sentence
+   comes back, and Settings lists every one whether or not it is showing.
+   Put away is not the same as gone. */
+function healthId(label){
+  return 'hw-'+String(label).toLowerCase().replace(/[^a-z0-9]+/g,'-');
+}
+
+function renderHealth(){
+  const box=document.getElementById('toasts');
+  if(!box) return;
+  const off=PREFS.healthOff||[];
+  const items=healthItems().filter(i=>off.indexOf(i.label)===-1);
+  const wanted=new Set(items.map(i=>healthId(i.label)));
+
+  [...box.querySelectorAll('.toast.warn')].forEach(el=>{
+    if(!wanted.has(el.id)) el.remove();
+  });
+
+  items.forEach(item=>{
+    if(document.getElementById(healthId(item.label))) return;
+    const el=document.createElement('div');
+    el.className='toast warn'+(item.cls==='bad'?' bad':'');
+    el.id=healthId(item.label);
+    el.innerHTML=`<div class="tt">${esc(item.label)}
+        <button class="tclose" title="Put this away. It stays in Settings,
+          under Warnings." onclick="dismissHealth('${
+          esc(item.label).replace(/'/g,"\\'")}')">&times;</button></div>
+      ${(item.lines||[]).length?`<div class="tx">${
+        item.lines.map(l=>esc(l)).join('<br>')}</div>`:''}`;
+    box.appendChild(el);
+  });
 }
 
 function dismissHealth(key){
@@ -2362,8 +2424,8 @@ function restoreHealth(key){
 }
 
 /* Every health item, dismissed or not, with what it says and a way back.
-   Built from the same data renderHealth uses, so the two cannot disagree
-   about what is wrong. */
+   Built from the same data the notifications use, so the two cannot
+   disagree about what is wrong. */
 function healthItems(){
   const s=DATA.stats;
   const out=[];
@@ -2390,48 +2452,6 @@ function healthItems(){
         .map(w=>`${a.key} ${w}`)))});
   }
   return out;
-}
-
-function renderHealth(){
-  const s=DATA.stats;
-  const bad=(s.accounts_detail||[]).filter(a=>!a.ok);
-  const warned=(s.accounts_detail||[]).filter(a=>a.ok&&(a.warnings||[]).length);
-  const age=fetchAgeHours();
-  const pills=[];
-
-  if(age!==null && age>14){
-    const days=Math.floor(age/24);
-    pills.push(hPill('warn',
-      `This page is ${days>=1?`${days} day${days===1?'':'s'}`
-                            :`${Math.round(age)} hours`} old`,
-      `The scheduled refresh runs at 08:00, 12:00, 16:00 and 20:00.
-       If it has stopped, check <code>data/refresh.log</code> or run
-       <code>./venv/bin/python install_agent.py --status</code>.`, false));
-  }
-
-  if(bad.length){
-    pills.push(hPill('',
-      `${bad.length} of ${(s.accounts_detail||[]).length} accounts did not fetch`,
-      `What you see below is missing their mail — it is not an empty inbox.
-       ${bad.map(a=>`<div class="hdet"><code>${esc(a.key)}</code>
-         ${esc(a.address||'')} — ${esc(String(a.error||'failed')
-           .replace(/^\w*Error:\s*/,''))}</div>`).join('')}`, false));
-  }
-
-  if(warned.length){
-    const n=warned.reduce((t,a)=>t+(a.warnings||[]).length,0);
-    pills.push(hPill('warn',
-      `${n} warning${n===1?'':'s'} on ${warned.length} account${
-        warned.length===1?'':'s'}`,
-      warned.map(a=>(a.warnings||[]).map(w=>
-        `<div class="hdet"><code>${esc(a.key)}</code> ${esc(w)}</div>`
-      ).join('')).join(''), false));
-  }
-
-  const shown=pills.filter(Boolean);
-  document.getElementById('health').innerHTML =
-    shown.length?`<div class="health"><div class="hrow">${
-      shown.join('')}</div></div>`:'';
 }
 
 /* ---- reminders ---------------------------------------------------------
@@ -2499,8 +2519,6 @@ function renderReminders(){
   [...box.querySelectorAll('.toast.rem')].forEach(el=>{
     if(!wanted.has(el.id)) el.remove();
   });
-
-  document.body.classList.toggle('reminders', due.length>0);
 
   due.forEach(c=>{
     if(document.getElementById('rem-'+c.id)) return;
@@ -2789,6 +2807,7 @@ function handleAllShown(){
         const unread=shown.filter(r=>r.unread).map(r=>r.id);
         shown.forEach(r=>HANDLED.add(r.id));
         saveHandled(); render();
+        if(view==='settings') renderSettings();
         if(unread.length) markRead(unread);
       }},
      {label:'Cancel', safe:true}]);
@@ -3717,14 +3736,22 @@ function renderTabs(){
 function renderHeaderSlot(){
   const slot=document.getElementById('hslot');
   if(!slot) return;
+  if(view==='digest'){
+    if(slot.dataset.for==='digest') return;
+    slot.dataset.for='digest';
+    slot.innerHTML=`<input type="search" id="mq" class="hsearch"
+        placeholder="Search…" oninput="render()">
+      <button class="btn" id="fetchBtn" onclick="fetchNow()"
+        >Fetch new mail</button>`;
+    return;
+  }
   if(view!=='crm'){ slot.innerHTML=''; slot.dataset.for=''; return; }
   /* Rebuilt only when it is not already the CRM's, so typing in the box
      survives every redraw of the list underneath it. */
   if(slot.dataset.for==='crm') return;
   slot.dataset.for='crm';
   slot.innerHTML=`<input type="search" id="q" class="hsearch"
-      placeholder="Search name, company, address or note…"
-      oninput="renderCrm()">
+      placeholder="Search…" oninput="renderCrm()">
     <button class="btn" onclick="newContact()">+ New contact</button>`;
 }
 
@@ -5885,6 +5912,34 @@ function renderSettings(){
           style="display:inline">— best-effort matching, not a guarantee.
           Unlabelled secrets can pass through.</span></dd>
       </dl>
+    </div>
+
+    <div class="card">
+      <h3>Handled</h3>
+      <p><b>Handled</b> is what you say about a message; <b>unread</b> is
+         what the mailbox says. They usually agree after a Handled press,
+         but a message can be read and still not dealt with, which is most
+         of what makes an inbox feel full. Handled is stored here, per
+         message, and never sent anywhere.</p>
+      <dl class="kv">
+        <dt>Handled</dt><dd>${HANDLED.size} of ${DATA.rows.length}</dd>
+        <dt>Still waiting</dt><dd>${DATA.rows.length-HANDLED.size}</dd>
+      </dl>
+      <div style="margin-top:12px;display:flex;gap:9px;flex-wrap:wrap;
+                  align-items:center">
+        <button class="btn" onclick="handleAllShown()"${
+          DATA.rows.length-HANDLED.size?'':' disabled'}
+          >Mark everything showing handled</button>
+        <button class="btn" onclick="clearHandled()"${
+          HANDLED.size?'':' disabled'}>Show them all again</button>
+      </div>
+      <div class="opt" style="margin-top:12px">
+        <input type="checkbox" id="showDone"${PREFS.showHandled?' checked':''}
+          onchange="setPref('showHandled',this.checked);renderSettings()">
+        <span class="t">Keep handled messages in the digest
+          <span class="d">Struck through and faded, rather than gone.</span>
+        </span>
+      </div>
     </div>
 
     <div class="card">
