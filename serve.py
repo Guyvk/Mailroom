@@ -318,6 +318,7 @@ SAVE_ROUTE = "/crm/save"
 APPLY_ROUTE = "/crm/apply-edits"
 PENDING_ROUTE = "/crm/pending"
 DRAFT_ROUTE = "/mail/draft-reply"
+OPENINGS_ROUTE = "/mail/openings"
 MARK_ROUTE = "/mail/mark-read"
 RECLASSIFY_ROUTE = "/mail/reclassify"
 CORRECTIONS_ROUTE = "/mail/corrections"
@@ -1029,7 +1030,7 @@ class Handler(BaseHTTPRequestHandler):
                                CANCEL_ROUTE, SAVE_ROUTE, RECLASSIFY_ROUTE,
                                CREDENTIALS_ROUTE, TEST_CREDENTIALS_ROUTE,
                                ACCOUNTS_ROUTE, AUTHORISE_ROUTE, APPLY_ROUTE,
-                               DRAFT_ROUTE):
+                               DRAFT_ROUTE, OPENINGS_ROUTE):
             self._send(404, {"error": "not found"}, origin)
             return
         try:
@@ -1077,7 +1078,52 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == DRAFT_ROUTE:
             self._draft_reply(body, origin)
             return
+        if parsed.path == OPENINGS_ROUTE:
+            self._openings(body, origin)
+            return
         self._link_chat(body, origin)
+
+    def _openings(self, body, origin):
+        """The four openings for one message, in one call.
+
+        Same route family as /mail/draft-reply and the same rules: one
+        message, redacted inside the prompt builder, nothing written
+        anywhere. The page asks for these ahead of a press so the four
+        buttons are contextual the moment they are clicked, and caches
+        what comes back — this is a route that costs money, and firing it
+        again for a message already answered would be paying twice for the
+        same four sentences.
+        """
+        message_id = str(body.get("id") or "").strip()
+        if not message_id:
+            self._send(400, {"error": "id required"}, origin)
+            return
+        language = body.get("language")
+        if language not in ("en", "nl"):
+            language = "en"
+
+        try:
+            messages = draft_reply.load_messages()
+        except summarise_chat.SummariseError as exc:
+            self._send(503, {"error": str(exc)}, origin)
+            return
+
+        message = draft_reply.message_for(message_id, messages)
+        if not message:
+            self._send(404, {"error": "no archived message with that id"},
+                       origin)
+            return
+
+        try:
+            result = draft_reply.openings(message, language)
+        except summarise_chat.SummariseError as exc:
+            text = str(exc)
+            code = 424 if "ANTHROPIC_API_KEY" in text or \
+                          "anthropic package" in text else 502
+            self._send(code, {"error": text}, origin)
+            return
+
+        self._send(200, dict(result, ok=True), origin)
 
     def _draft_reply(self, body, origin):
         """Draft a reply to one archived message, with the API.

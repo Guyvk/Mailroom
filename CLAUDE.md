@@ -213,6 +213,25 @@ reach the endpoint, appending its own instructions to the prompt. If the
 call fails the canned sentence goes in instead, so the button always does
 something.
 
+They are written **ahead of the press** (asked for 2026-08-29), by
+`/mail/openings`, which returns all four in one call — a quarter of the
+requests, and four replies written together rather than four that have
+each read the message alone. This is the only thing in the project that
+calls an API without being pressed, so three limits hold it in:
+
+- **Needs you only, and only mail still waiting on you.** That bucket is
+  mail from an address you have written to; spending four sentences on a
+  newsletter spends money for nothing.
+- **Cached, in `mailroom.openings.v1`, keyed by message and language.**
+  The page is rebuilt for every request, so without the cache a reload
+  would pay again for sentences it already had. Capped, oldest evicted.
+- **A switch in Settings** (`autoOpenings`), because a preference that
+  spends money on its own has to be one you can turn off. With it off the
+  four buttons ask when pressed, which is where they started.
+
+One request at a time, and the queue stops on the first failure: if the
+key or the endpoint is gone, the next twenty will fail the same way.
+
 `draft_reply.py` writes nothing, to any mailbox or any file. A draft is text
 in the reply box with the same standing as the four canned scaffolds, and
 sending is still `send_mail.py` with the whole message and the recipient on

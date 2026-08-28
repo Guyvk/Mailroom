@@ -136,6 +136,42 @@ sneaky, _ = draft_reply.build_prompt(
 check("intent: arbitrary text is refused", sneaky, plain)
 
 
+# --- the four openings in one call --------------------------------------
+draft_reply.call_model = lambda *a, **k: (
+    {"ack": "Hoi, genoteerd.", "yes": "Ja, doe ik.",
+     "more": "Kun je iets meer sturen?", "no": "Nu even niet.",
+     "language": "nl", "unanswerable": False}, None)
+four = draft_reply.openings(MESSAGE, "nl")
+check("openings: all four", sorted(four["openings"]), ["ack", "more", "no", "yes"])
+check("openings: language", four["language"], "nl")
+check_true("openings: tally carried", bool(four["redacted"]))
+
+# one that echoes a marker is dropped, the others still come back
+draft_reply.call_model = lambda *a, **k: (
+    {"ack": "Je wachtwoord is [REDACTED:password].", "yes": "Ja, doe ik.",
+     "more": "", "no": "Nu even niet."}, None)
+partial = draft_reply.openings(MESSAGE, "nl")
+check("openings: a marker drops that one only",
+      sorted(partial["openings"]), ["no", "yes"])
+
+# and if none survive, it is an error rather than an empty set
+draft_reply.call_model = lambda *a, **k: (
+    {"ack": "[REDACTED:key]", "yes": "", "more": "", "no": ""}, None)
+try:
+    draft_reply.openings(MESSAGE, "nl")
+    failures.append("openings with nothing usable was allowed")
+except draft_reply.SummariseError:
+    pass
+
+# the outbound prompt for openings is redacted too
+op_prompt = draft_reply.OPENINGS_PROMPT.format(
+    language_name="Dutch", sender=draft_reply.sender_of(MESSAGE),
+    subject="s", body=draft_reply.redact_text(MESSAGE["body_text"])[0])
+for secret in ("Zw3rmvogel!2026", "NL91ABNA0417164300"):
+    if secret in op_prompt:
+        failures.append(f"openings prompt still contains {secret!r}")
+
+
 # --- an unknown tone or language cannot smuggle text into the prompt -----
 odd, _ = draft_reply.build_prompt(MESSAGE, "de", "shouty")
 check_true("unknown language falls back to English", "English" in odd)

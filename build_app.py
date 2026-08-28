@@ -808,6 +808,7 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
    is the wrong trade. Both wrap onto separate rows on a narrow window. */
 .crmhead .crmwords{min-width:min(560px,100%);flex:1 1 560px}
 .crmhead .toolbar{margin-bottom:14px;flex:0 1 auto}
+.btn.shuf{font-size:13px;padding:8px 13px}
 
 /* A pill you can put away. The button only appears on hover or focus, so
    a row of pills does not read as a row of close buttons. */
@@ -1358,8 +1359,15 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 .rlbl{font-family:var(--font-mono);font-size:11px;letter-spacing:.06em;
   text-transform:uppercase;color:var(--muted);margin-bottom:8px}
 .rscaf{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:9px}
-.rlang{font-family:var(--font-mono);font-size:11px;margin-left:auto;
+/* Copy text and the language button are the two controls that are about
+   the box rather than about what goes in it, so they sit together at the
+   right end, away from the four that write something. */
+.act.rcopy{margin-left:auto}
+.rlang{font-family:var(--font-mono);font-size:11px;
   min-height:26px;letter-spacing:.04em}
+/* The four are this message's own words rather than the standard four.
+   A tint, not a badge: worth knowing, not worth announcing. */
+.msg.written .rscaf .act{border-color:rgba(126,231,183,.28)}
 .act.drafter{border-color:rgba(126,231,183,.4);color:var(--mint)}
 .act.drafter:hover:not(:disabled){background:rgba(126,231,183,.10);
   border-color:var(--mint)}
@@ -1768,6 +1776,9 @@ ul.pbul li{margin-bottom:5px}
         <option value="">Any discipline</option>
         <option value="none">No discipline set</option>
       </select>
+      <button class="btn shuf" onclick="reshuffle(true)"
+        title="Draw a new order. The list is shuffled on every load, so the
+               names at the top are different each time.">Shuffle</button>
       <span class="count" id="crmCount"></span>
     </div>
     </div>
@@ -1951,7 +1962,8 @@ function msgHtml(r,i){
   const hot = bucketOf(r)==='needsyou';
   const moved = correctionFor(r);
   const done = HANDLED.has(r.id);
-  return `<div class="msg${hot?' hot':''}${done?' done':''}" id="m${i}">
+  return `<div class="msg${hot?' hot':''}${done?' done':''}${
+    cachedOpenings(r)?' written':''}" id="m${i}">
     <div class="row" onclick="toggle(${i})">
       <div class="av">${esc(r.initials)}</div>
       <div class="mid">
@@ -2102,6 +2114,11 @@ function firstName(r){
 }
 
 function scaffoldText(r,which){
+  /* What the model wrote for this message, if it has been written. The
+     canned sentence below is the fallback, not the default — it answers
+     every message identically, which is the thing this replaced. */
+  const hit=cachedOpenings(r);
+  if(hit && hit.openings[which]) return hit.openings[which];
   const lang=replyLang(r);
   const s=SCAFFOLDS.find(x=>x.id===which);
   if(!s) return '';
@@ -2116,14 +2133,14 @@ function replyBlock(r,i){
   return `<div class="reply" onclick="event.stopPropagation()">
     <div class="rlbl">Your reply</div>
     <div class="rscaf">
-      ${SCAFFOLDS.map(s=>`<button class="act" onclick="runDraft(${i},'${s.id}')"
-        title="Write this reply from the message itself. Falls back to the
-               canned opening if the model cannot be reached."
+      ${SCAFFOLDS.map(s=>`<button class="act" onclick="openScaffold(${i},'${s.id}')"
+        title="Written from this message if it has been read ahead;
+               otherwise the standard opening, and the model is asked."
         >${esc(s.label)}</button>`).join('')}
       <button class="act drafter" id="dr-${i}" onclick="runDraft(${i})"
         title="Read this message and write a reply to edit. Sends the
                message, redacted, to the Anthropic API.">Draft a reply</button>
-      <button class="act" onclick="copyReply(${i})"
+      <button class="act rcopy" onclick="copyReply(${i})"
         title="Put the text of this reply on the clipboard">Copy text</button>
       <button class="act rlang" id="rl-${i}" onclick="flipLang(${i})"
         title="The language the openings are written in. Press to switch."
@@ -2139,6 +2156,15 @@ function replyBlock(r,i){
         to ${esc(r.email||'')}</span>
     </div>
   </div>`;
+}
+
+/* Instant when the openings are already written, a single call when they
+   are not — which is any message outside Needs you, or one whose turn in
+   the queue has not come. Either way the box is never left empty. */
+function openScaffold(i,which){
+  const r=DATA.rows[i];
+  if(r && cachedOpenings(r)) { useScaffold(i,which); return; }
+  runDraft(i,which);
 }
 
 function useScaffold(i,which){
@@ -2295,6 +2321,86 @@ function growBox(box){
                             Math.round(window.innerHeight*0.42))+'px';
 }
 
+/* ---- the four openings, written ahead of the press ---------------------
+   The buttons are contextual and instant because the work is done while
+   you are reading, not when you click. One request per message returns
+   all four; the result is cached by message and language, so a reload —
+   and this page is rebuilt on every request — does not pay again.
+
+   Only Needs you, only messages still waiting on you, and only while the
+   preference is on. That bucket is mail from someone you have actually
+   written to, which is the mail a reply is plausible for; spending four
+   sentences on a newsletter would be spending money to no purpose.
+   ------------------------------------------------------------------------ */
+const OPENINGS_URL='http://127.0.0.1:8765/mail/openings';
+const openKey=(r)=>r.id+'|'+replyLang(r);
+let openingsQueue=[], openingsBusy=false;
+
+function cachedOpenings(r){
+  const hit=OPENINGS[openKey(r)];
+  return hit && hit.openings ? hit : null;
+}
+
+function rememberOpenings(r,data){
+  OPENINGS[openKey(r)]={openings:data.openings, unanswerable:!!data.unanswerable,
+                        model:data.model||'', at:Date.now()};
+  /* Oldest out first, so a long-running browser does not fill its quota
+     with sentences for mail that was dealt with weeks ago. */
+  const keys=Object.keys(OPENINGS);
+  if(keys.length>OPEN_MAX){
+    keys.sort((a,b)=>(OPENINGS[a].at||0)-(OPENINGS[b].at||0))
+        .slice(0,keys.length-OPEN_MAX)
+        .forEach(k=>delete OPENINGS[k]);
+  }
+  saveJson(OPEN_KEY,OPENINGS);
+}
+
+/* One at a time, not four at once. Four parallel requests to one local
+   process that is calling an API each time is how you get a page that
+   cannot answer anything else while it works. */
+function queueOpenings(){
+  if(!PREFS.autoOpenings) return;
+  DATA.rows.forEach(r=>{
+    if(HANDLED.has(r.id)) return;
+    if(bucketOf(r)!=='needsyou') return;
+    if(cachedOpenings(r)) return;
+    if(openingsQueue.indexOf(r.id)>-1) return;
+    openingsQueue.push(r.id);
+  });
+  runOpeningsQueue();
+}
+
+function runOpeningsQueue(){
+  if(openingsBusy || !openingsQueue.length) return;
+  const id=openingsQueue.shift();
+  const r=DATA.rows.find(x=>x.id===id);
+  if(!r){ runOpeningsQueue(); return; }
+  openingsBusy=true;
+  fetch(OPENINGS_URL,{method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({id:r.id, language:replyLang(r)})})
+    .then(res=>res.json().catch(()=>({})).then(d=>({ok:res.ok,d})))
+    .then(({ok,d})=>{
+      if(ok && d.openings) rememberOpenings(r,d);
+      markOpeningsReady(r);
+    })
+    /* A failure is not worth a banner: the buttons still work, they just
+       fall back to the canned sentence. Stopping the queue on the first
+       error is deliberate — if the endpoint or the key is gone, the next
+       twenty requests will fail the same way. */
+    .catch(()=>{ openingsQueue=[]; })
+    .then(()=>{ openingsBusy=false;
+                setTimeout(runOpeningsQueue,250); });
+}
+
+/* The buttons say so once they have something to say. */
+function markOpeningsReady(r){
+  const i=DATA.rows.indexOf(r);
+  if(i<0) return;
+  const row=document.getElementById('m'+i);
+  if(row) row.classList.add('written');
+}
+
 function copyReply(i){
   const box=document.getElementById('rt-'+i);
   if(!box||!box.value.trim()) return;
@@ -2393,6 +2499,7 @@ function render(){
                      : 'Everything is handled. Nothing is waiting on you.')}</p>`;
 
   scheduleStuck();
+  queueOpenings();
 
   const rd=Object.entries(s.redaction||{})
     .sort((a,b)=>b[1]-a[1]).map(([k,n])=>`${n} ${k}`).join(', ');
@@ -3191,6 +3298,13 @@ const MERGE_KEY='mailroom.merges.v1';
    without it, applying edits does not stick — the browser pushes its copy
    of the same proposals straight back. */
 const GEN_KEY='mailroom.pending_gen.v1';
+/* Openings written by the model, keyed by message and language. Cached
+   because this is the one store here that costs money to fill: the page
+   is rebuilt for every request, so without a cache a reload would pay
+   again for four sentences it already had. Not synced to the server —
+   it is a convenience, not work, and it can always be made again. */
+const OPEN_KEY='mailroom.openings.v1';
+const OPEN_MAX=300;
 
 function loadJson(key,fallback){
   try{ return JSON.parse(localStorage.getItem(key)) || fallback; }
@@ -3214,12 +3328,14 @@ function saveJson(key,value){
 let EDITS = loadJson(EDIT_KEY,{});
 let DELETED = new Set(loadJson(DEL_KEY,[]));
 let PREFS = Object.assign({density:'comfortable',showEvidence:true,
-                           showHandled:false,healthOff:[]},
+                           showHandled:false,healthOff:[],
+                           autoOpenings:true},
                           loadJson(PREF_KEY,{}));
 
 /* Contacts added by hand, and merges, live alongside the edits. All three
    are proposals against the build-time store: the page owns none of the
    data, it owns the pending changes to it. */
+let OPENINGS = loadJson(OPEN_KEY,{});
 let ADDED = loadJson(ADD_KEY,[]);
 /* Messages you have dealt with. Local, keyed by Message-ID, and separate
    from `unread`: unread is what the mailbox says, handled is what you say.
@@ -3918,6 +4034,7 @@ function fillDisciplines(){
 }
 function renderCrm(){
   const live=liveCounts();
+  if(!Object.keys(SHUFFLE).length) reshuffle(false);
   document.getElementById('crmLede').innerHTML =
     `<b>${live.total} contacts.</b> ${live.with_email} with an address.`;
   document.getElementById('crmSub').textContent =
@@ -3992,13 +4109,41 @@ let visible=[];
    The header row uses the same grid definition as the data rows, so the
    columns cannot drift apart. Headers styled as interactive have to be
    interactive, so they sort. */
-let SORT={key:'name',dir:1};
+/* ---- the order the CRM opens in ----------------------------------------
+   Shuffled, and reshuffled on every load. Alphabetical meant the same
+   forty names at the top of the list every single time and the other 180
+   only ever reached by scrolling or searching — which is no way to be
+   reminded of someone. A different set at the top each time you open the
+   tab is the whole point: this is a list to be prompted by, not a list to
+   look things up in, and looking things up is what the search box and the
+   sortable columns are for.
+
+   The order is drawn once per load and held for as long as the tab is
+   open, so nothing moves under the cursor while you work. Pressing a
+   column header sorts properly and leaves shuffle behind; Shuffle brings
+   it back and draws again. */
+let SORT={key:'shuffle',dir:1};
+let SHUFFLE={};
+
+function reshuffle(rerender){
+  SHUFFLE={};
+  baseContacts().forEach(c=>{ SHUFFLE[c.id]=Math.random(); });
+  if(rerender){ SORT={key:'shuffle',dir:1}; renderCrm(); }
+}
+
+/* A contact added or merged since the draw has no number yet; give it one
+   rather than sorting every one of them to the same place. */
+function shuffleRank(c){
+  if(SHUFFLE[c.id]===undefined) SHUFFLE[c.id]=Math.random();
+  return SHUFFLE[c.id];
+}
 
 /* U+FFFF sorts after every real character, so rows with nothing in the
    column fall to the end instead of clustering at the top — "(unnamed
    contact)" would otherwise lead the list, because "(" precedes letters. */
 const LAST='￿';
 const SORT_KEYS={
+  shuffle: shuffleRank,
   name:   c=>(c.display_name||c.company) ? contactLabel(c).toLowerCase() : LAST,
   co:     c=>(c.company||'￿').toLowerCase(),
   ad:     c=>(c.email||'￿').toLowerCase(),
@@ -4008,11 +4153,16 @@ const SORT_KEYS={
 
 function sorter(){
   const key=SORT_KEYS[SORT.key]||SORT_KEYS.name;
+  const shuffled=SORT.key==='shuffle';
   return (a,b)=>{
     const x=key(a), y=key(b);
     if(x<y) return -SORT.dir;
     if(x>y) return SORT.dir;
-    return SORT_KEYS.name(a).localeCompare(SORT_KEYS.name(b));
+    /* Name settles a tie in every column but this one, where two equal
+       numbers do not happen and falling back to the alphabet would only
+       reintroduce it. */
+    return shuffled ? 0
+      : SORT_KEYS.name(a).localeCompare(SORT_KEYS.name(b));
   };
 }
 
@@ -6157,6 +6307,15 @@ function renderSettings(){
           onchange="setPref('showEvidence',this.checked)">
         <span class="t">Show match evidence in the contact panel
           <span class="d">Why the matcher proposed an address.</span></span>
+      </div>
+      <div class="opt">
+        <input type="checkbox" id="p_open" ${PREFS.autoOpenings?'checked':''}
+          onchange="setPref('autoOpenings',this.checked)">
+        <span class="t">Write the four openings ahead of time
+          <span class="d">For mail in <b>Needs you</b> only, one request per
+            message, cached so a reload does not ask again. This is the one
+            preference here that spends API credit on its own; with it off,
+            the four buttons ask when you press one.</span></span>
       </div>
       <div class="opt">
         <input type="checkbox" id="p_dense" ${PREFS.density==='compact'?'checked':''}

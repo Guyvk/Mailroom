@@ -136,6 +136,61 @@ Subject: {subject}
 
 LANGUAGE_NAMES = {"nl": "Dutch", "en": "English"}
 
+# All four openings in one call rather than four.
+#
+# The page wants them ready before anything is pressed, so the cost of
+# doing this the obvious way is four requests per message on every load.
+# One request returning four short replies is a quarter of that, and the
+# model reads the message once instead of four times — which also makes
+# the four consistent with each other, since they are written together.
+OPENINGS_PROMPT = """You are drafting four alternative replies that Guy van
+Koolwijk will pick between, edit, and send himself. You are not sending
+anything.
+
+Some strings in the message below were replaced with [REDACTED:kind]
+markers before you saw them. Treat those as removed, never guess what they
+were, and never reproduce a marker in any reply.
+
+Write all four in {language_name}, matching the register of the message.
+Each one is a complete short reply: greeting, one or two sentences,
+sign-off as Guy. Plain text, no markdown, no subject line.
+
+The four, and what each must and must not do:
+
+  "ack"  — Acknowledge what they sent, referring to what it actually was.
+           Commit to nothing, propose nothing, offer nothing.
+  "yes"  — Agree to what they asked, saying what you are agreeing to in
+           their terms so it is clear you read it. Do not invent a date, a
+           price or a scope they did not state; leave any of those as
+           [...] for Guy to fill in.
+  "more" — Ask for what you would actually need before picking this up,
+           drawn from what is missing in their message. One or two
+           specific questions, not a general request for detail.
+  "no"   — Decline, warmly and briefly. Name what you are declining so it
+           does not read as a form reply. Give no reason you cannot
+           support from the message, and do not soften it into a maybe.
+
+Invent nothing anywhere. No facts, names, dates or commitments that are
+not in the message.
+
+Return ONLY a JSON object, no prose around it:
+
+  "ack": "...", "yes": "...", "more": "...", "no": "...",
+  "language": "nl" or "en",
+  "unanswerable": true if this message plainly needs no reply at all
+                  (a receipt, a no-reply notification, a newsletter),
+                  else false
+
+The message:
+
+---
+From: {sender}
+Subject: {subject}
+---
+
+{body}
+"""
+
 
 def load_messages(path=MESSAGES_FILE):
     """The archive. Raises SummariseError with something readable."""
@@ -235,6 +290,45 @@ def draft(message, language="en", tone="neutral", model=DEFAULT_MODEL,
     }
 
 
+def openings(message, language="en", model=DEFAULT_MODEL):
+    """The four openings for one message, in one call.
+
+    Same guards as draft(): redaction happens in the prompt builder, and a
+    reply that echoes a marker back is dropped rather than returned. A
+    dropped one falls back to nothing — the page has its canned sentence
+    for that slot and will use it.
+    """
+    body = message.get("body_text") or message.get("snippet") or ""
+    body, tally = redact_text(body[:MAX_BODY])
+    subject, subject_hits = redact_text(message.get("subject") or "")
+    for kind, count in subject_hits.items():
+        tally[kind] = tally.get(kind, 0) + count
+
+    prompt = OPENINGS_PROMPT.format(
+        language_name=LANGUAGE_NAMES.get(language, "English"),
+        sender=sender_of(message),
+        subject=subject or "(no subject)",
+        body=body or "(no body stored)")
+
+    result, _response = call_model(prompt, model=model, max_tokens=1600)
+
+    out = {}
+    for key in ("ack", "yes", "more", "no"):
+        text = (result.get(key) or "").strip()
+        if text and "[REDACTED:" not in text:
+            out[key] = text
+    if not out:
+        raise SummariseError("the model returned no usable openings")
+
+    return {
+        "openings": out,
+        "language": result.get("language") or language,
+        "unanswerable": bool(result.get("unanswerable")),
+        "redacted": tally,
+        "model": model,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Draft a reply to one archived message.")
@@ -244,6 +338,8 @@ def main():
     parser.add_argument("--tone", default="neutral", choices=sorted(TONES))
     parser.add_argument("--intent", default=None, choices=sorted(INTENTS),
                         help="the position the reply should take")
+    parser.add_argument("--openings", action="store_true",
+                        help="all four openings in one call")
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--dry-run", action="store_true",
                         help="print what would be sent and call nothing")
@@ -263,8 +359,10 @@ def main():
             print(json.dumps(tally, indent=2) if tally else "nothing matched")
             return 0
 
-        result = draft(message, args.language, args.tone, args.model,
-                       args.intent)
+        result = (openings(message, args.language, args.model)
+                  if args.openings
+                  else draft(message, args.language, args.tone, args.model,
+                             args.intent))
     except SummariseError as exc:
         sys.stderr.write(f"draft_reply: {exc}\n")
         return 1
