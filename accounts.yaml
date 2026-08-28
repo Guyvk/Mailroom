@@ -43,3 +43,8 @@ accounts:
     # This domain produced permanent delivery failures in Aug 2026.
     # Warn loudly if the inbox comes back empty or stale.
     expect_recent_mail: true
+
+  - key: guy_prco
+    address: guy@pr.co
+    route: gmail
+    label: "PR.co"
