@@ -674,25 +674,35 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
 .view.on{display:block}
 
 /* ---- bucket filter pills ---- */
-/* One row. Six buckets wrapping to a second line put one lonely pill
-   under the other five and made the set read as two groups. The tighter
-   padding below is what makes them fit; wrap stays, so a narrow window
-   folds them rather than cutting the last one in half. */
-.pills{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+/* Always one row. Wrapping was width-dependent, so a count going from 9
+   to 10 was enough to fold the last pill onto a line of its own, and the
+   set read as two groups again. Nothing wraps now: the pills shrink, the
+   long names first, and a name out of room is cut with an ellipsis and
+   kept whole in the tooltip. A strip that changes width as the numbers
+   move is fine; one that changes height is not. */
+/* Below about 380px even the shortened names are at their floor, and the
+   strip itself gives way rather than pushing a scrollbar under the whole
+   page — the one thing a filter row must never do. */
+.pills{display:flex;flex-wrap:nowrap;gap:6px;margin-bottom:8px;
+  overflow-x:auto}
 .pill{display:flex;align-items:center;gap:7px;border:1px solid var(--btn-line);
   background:var(--surface);border-radius:9999px;padding:0 11px;
   font:400 14px/1 var(--font-body);color:var(--ink);white-space:nowrap;
+  flex:0 1 auto;min-width:0;
   transition:border-color .12s,background .12s}
 .pill:hover{border-color:var(--btn-line-hover);background:var(--surface-high)}
 .pill.off{opacity:.5}
 .pill .lbl{background:none;border:0;color:inherit;font:inherit;cursor:pointer;
-  padding:9px 0;display:flex;align-items:center;gap:7px}
+  padding:9px 0;display:flex;align-items:center;gap:7px;min-width:0}
+/* The name is what gives way; the dot and the count stay whole, because a
+   pill with a truncated number in it would be worse than useless. */
+.pill .nm{overflow:hidden;text-overflow:ellipsis;min-width:1.5em}
 .pill .dot{width:9px;height:9px;border-radius:50%;padding:0;flex:none;
   border:1.5px solid;cursor:pointer;transition:background .12s}
 .pill .dot:hover{transform:scale(1.25)}
 .dot{width:7px;height:7px;border-radius:50%}
 .pill b{font-family:var(--font-mono);font-size:12px;font-weight:600;
-  color:var(--muted)}
+  color:var(--muted);flex:none;font-variant-numeric:tabular-nums}
 
 /* ---- message list ---- */
 .bucket{margin:38px 0 0}
@@ -750,16 +760,17 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
   border-radius:var(--r)}
 .fix.on{display:block}
 .fix .fl{color:var(--muted);font-size:13px;margin-bottom:9px}
-/* One row, and it scrolls rather than clipping. Seven of these fit at the
-   width the digest is normally read at; a narrow window is the case where
-   something has to give, and a strip that scrolls gives less than a button
-   sliced in half. */
-.fix .fb{display:flex;gap:5px;flex-wrap:nowrap;margin-bottom:12px;
-  overflow-x:auto;padding-bottom:3px}
+/* One row, by the same means as the filter pills at the top: the buttons
+   shrink and the names ellipsize, with the whole name in the tooltip. It
+   scrolled sideways before, which put the last choices behind a gesture
+   nobody makes inside a page that scrolls the other way. */
+.fix .fb{display:flex;gap:5px;flex-wrap:nowrap;margin-bottom:12px}
 .fix .fb button{display:flex;align-items:center;gap:6px;cursor:pointer;
   background:var(--btn-fill);border:1px solid var(--btn-line);
-  border-radius:9999px;padding:7px 9px;color:var(--ink);flex:none;
+  border-radius:9999px;padding:7px 9px;color:var(--ink);
+  flex:0 1 auto;min-width:0;
   font:400 11.5px/1 var(--font-body);white-space:nowrap}
+.fix .fb button .nm{overflow:hidden;text-overflow:ellipsis;min-width:1.5em}
 .fix .fb button:hover{border-color:var(--btn-line-hover);
   background:var(--surface-high)}
 .fix .fb button .dot{flex:none;width:6px;height:6px}
@@ -1313,15 +1324,12 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 .toasts{position:fixed;top:74px;left:12px;z-index:60;display:flex;
   flex-direction:column;gap:9px;width:min(300px,calc(100vw - 24px));
   pointer-events:none}
-/* A reminder and a warning stay until they are answered, so unlike a
-   passing toast they must not sit on top of the page. They take the width
-   of the margin beside the centred column instead: 50vw - 550 is the gap
-   to the content's left edge, less the 12 they start at and 12 of air.
-   Wider window, wider card, up to the same 300 as everything else; below
-   about 1500px the margin runs out and they overlap, which is what a
-   toast has always done and is better than moving the whole page over. */
-.toast.rem,.toast.warn{align-self:flex-start;
-  width:clamp(176px,calc(50vw - 574px),300px)}
+/* One width for every notification. Reminders and warnings used to be
+   sized to the margin beside the centred column, so the same stack held
+   two shapes: a narrow reminder above a full-width "Fetched", which read
+   as two kinds of thing rather than one list. They are the column's width
+   now, like everything else in it. They can overlap the page on a narrow
+   window, which is what a toast has always done. */
 /* The page stays centred. Pushing it right to clear the column moved
    every page over, including the two with nothing in the column, and a
    layout that shifts depending on whether you have a reminder is worse
@@ -2469,12 +2477,14 @@ function render(){
   document.getElementById('pills').innerHTML = DATA.buckets.map(b=>{
     const n=live.filter(r=>bucketOf(r)===b.id).length;
     if(!n) return '';
+    const short=shortBucket(b.name);
     return `<span class="pill${off.has(b.id)?' off':''}">
       <button class="dot" style="background:${off.has(b.id)?'transparent':b.color};
         border-color:${b.color}" onclick="flip('${b.id}')"
         title="${off.has(b.id)?'Show':'Hide'} ${b.name}"></button>
       <button class="lbl" onclick="goBucket('${b.id}')"
-        title="Jump to ${b.name}">${b.name} <b>${n}</b></button></span>`;
+        title="Jump to ${b.name}"><span class="nm">${short}</span>
+        <b>${n}</b></button></span>`;
   }).join('');
 
   document.getElementById('list').innerHTML = DATA.buckets.map(b=>{
@@ -3415,6 +3425,16 @@ function bucketById(id){
   return DATA.buckets.find(b=>b.id===id) || {id:id,name:id,color:'#6b7280'};
 }
 
+/* The half of a bucket name that identifies it. Eight full names do not
+   fit on one row at any sane size, and letting them all ellipsize took
+   the bite out of "Needs you" to save two letters of "Product & service
+   mail". The first half is the one that names the pile — "Money", not
+   "admin" — and the whole name is a heading away, on the section the
+   pill jumps to, and in the tooltip meanwhile. */
+function shortBucket(name){
+  return String(name).split(/\s(?:&|&amp;)\s/)[0];
+}
+
 /* Written locally first and posted second, deliberately in that order: the
    message moves under the cursor immediately, and a server that is not
    running costs you a banner rather than the correction. The local copy is
@@ -3551,9 +3571,9 @@ function fixHtml(r,i){
   const here=bucketOf(r);
   const current=correctionFor(r);
   const choices=DATA.buckets.filter(b=>b.id!==here).map(b=>
-    `<button onclick="correct(${i},'${b.id}')">
+    `<button onclick="correct(${i},'${b.id}')" title="Move to ${b.name}">
        <span class="dot" style="background:${b.color}"></span>
-       ${b.name}</button>`).join('');
+       <span class="nm">${shortBucket(b.name)}</span></button>`).join('');
   const scopes=[];
   if(r.email) scopes.push(
     `<label><input type="radio" name="fixscope${i}" value="sender" checked>
