@@ -261,38 +261,45 @@ What redaction covers, and what it does not:
 - Test with fixtures (`tests/fixtures_redaction.py`), never with real mail
   pasted into a test file.
 
-## Themes
+## The design, and night mode
 
-Three designs, chosen in **Settings → Display** and stored in `PREFS.theme`:
-the original (dark, mint, rounded pills), and **Kinetic Utility** in light and
-dark — the system in `design/kinetic_utility/DESIGN.md`, which is light-first,
-squares the corners to 4px, separates panels with 1px outlines rather than
-shadows, and spends one blue on anything you can press.
+The design is **Kinetic Utility** (`design/kinetic_utility/DESIGN.md`, with the
+two mockups it came from): a pale ground, white cards, corners at 4px, panels
+separated by 1px outlines rather than shadows, and one action blue spent only
+on things you can press. It replaced the original dark mint-accented page on
+2026-08-30 — that one is gone from the build, and recoverable at commit
+`71a006e` if it is ever wanted back.
 
-- **A theme is a block of token overrides on `:root[data-theme=...]` and
-  nothing else.** No markup, layout or behaviour knows which one is on, and
-  no rule is written twice. The original is the plain `:root` block with no
-  attribute set, so **reverting is picking it in Settings** — and removing
-  the design outright is deleting the two override blocks and the `theme`
-  preference.
-- **No CSS rule may hardcode a colour.** Every colour, every focus ring and
-  every floating surface goes through a token, or it survives into a theme
-  that cannot use it — which is exactly how the toasts and reminders came
-  out as black slabs with black text on the light page. If a value needs
-  several alphas, name the RGB triple (`--warn-rgb`) rather than one token
-  per alpha.
-- The theme is applied by a small script **in the head, before first
-  paint**. Doing it with the rest of `PREFS` at the bottom of the page
-  flashes the old design on every load. An unknown name, or a store that
-  will not read, sets no attribute and gives you the original — the revert
-  path and the failure path are the same one.
-- Bucket colours still come from `classify.py` and were picked against a
-  dark ground, so light themes ask for `--dot-edge` to contain the palest
-  of them. That is a theme's business; do not restyle the buckets.
-- **Fonts stay `local()`-only.** Kinetic Utility asks for Geist, which is
-  not installed here and is *not* fetched — it falls through to Inter, the
-  same as Hanken Grotesk. The page still makes zero network requests, and
-  that is the point.
+**Settings → Display → Night mode** offers light, dark and match-my-system,
+stored in `PREFS.appearance`. Light is the default: the design is a light one,
+and someone who has never touched the control should see it.
+
+- **Dark is one block of colour overrides on `:root[data-appearance="dark"]`,
+  and nothing else.** Radii, fonts and every rule in the file are shared. No
+  markup, layout or handler knows which ground is showing.
+- **`system` is resolved in JavaScript, not in a media query.** It becomes
+  light or dark at the moment it is asked — in the head script and in
+  `applyAppearance()`, deliberately the same three lines — so the stylesheet
+  needs one dark block instead of the same values written twice. A
+  `matchMedia` listener keeps following the OS while the page is open.
+- **No CSS rule may hardcode a colour.** Every colour, focus ring and floating
+  surface goes through a token, or it survives into the ground that cannot use
+  it — which is exactly how the toasts and reminders came out as black slabs
+  with black text the first time the page went light. If a value needs several
+  alphas, name the RGB triple (`--warn-rgb`) rather than one token per alpha.
+- The attribute is **`data-appearance`, not `data-theme`**, because
+  extensions that force dark mode set `data-theme` on `<html>` — and this
+  project has already lost an hour to an extension styling the page from
+  underneath (see Gotchas).
+- Applied **in the head, before first paint**. Doing it with the rest of
+  `PREFS` at the bottom of the page is a white flash on every load for anyone
+  reading in the dark. An unreadable store or an unknown value gives light.
+- Bucket colours still come from `classify.py` and were picked against a dark
+  ground, so the light side asks for `--dot-edge` to contain the palest of
+  them. That is the ground's business; do not restyle the buckets.
+- **Fonts stay `local()`-only.** The system asks for Geist, which is not
+  installed here and is *not* fetched — it falls through to Inter. The page
+  makes zero network requests, and that is the point.
 
 ## Working practice
 

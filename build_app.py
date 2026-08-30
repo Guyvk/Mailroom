@@ -586,194 +586,95 @@ TEMPLATE = r"""<!doctype html>
   font-display:swap}
 
 :root{
-  /* Declared, not implied. Without this the browser assumes a light page
-     and draws its own controls for one: the date field's calendar button
-     came out dark grey on a dark field, invisible, and the follow-up date
-     could only be typed. Every native control on the page depends on it,
-     so it belongs here rather than on the one input that showed it. */
-  color-scheme:dark;
+  /* ==================================================================
+     KINETIC UTILITY — the design (design/kinetic_utility/DESIGN.md)
 
-  /* surfaces, low to high */
-  --bg:#131313;
-  --surface-lowest:#0e0e0e;
-  --surface:#171717;
-  --surface-high:#1c1b1b;
-  --surface-highest:#252525;
-  --border:#262626;
-  --border-strong:#444748;
-  /* Controls and dividers were drawing the same 1px of #262626, and at
-     that value a button is a rectangle you have to look for. Dividers are
-     supposed to recede; a thing you can press is not. So the edge of
-     anything clickable comes from here, and every hairline that only
-     separates two blocks keeps --border. */
-  --btn-line:#5c6062;
-  --btn-line-hover:#8b9092;
-  --btn-fill:#1f1f1f;
+     Modern-minimal and high-density, structural rather than decorative:
+     corners at 4px, panels separated by 1px outlines instead of shadows,
+     and one action blue spent only on things you can press.
 
-  /* text */
-  --ink:#e5e2e1;
-  --muted:#a3a3a3;
-  --muted-bright:#c4c7c8;
+     Light is the design; dark is the same system on navy, and lives in
+     the one override block below. Nothing else in the page — no rule, no
+     markup, no handler — knows which of the two is showing. That is the
+     whole mechanism, and it is why adding a colour to a rule instead of
+     to this list breaks the other half of it.
 
-  /* accents */
-  --primary:#ffffff;
-  --on-primary:#2f3131;
-  --mint:#00e599;
-  --mint-bright:#70ffba;
-  --indigo:#6366f1;
-  --error:#ffb4ab;
+     Two deliberate departures:
 
-  /* tints — low-opacity fills, per the chips/badges guidance */
-  --mint-fill:rgba(0,229,153,.12);
-  --indigo-fill:rgba(99,102,241,.15);
-  --error-fill:rgba(255,180,171,.12);
+     1. Geist is declared but not fetched. The system asks for it; it is
+        not installed here and this page makes zero network requests by
+        design, so it is listed with local() only and falls through to
+        Inter. JetBrains Mono, also asked for, is installed and renders
+        as specified.
 
-  /* The three accent families that were spelled out in the rules rather
-     than named: the amber of a warning, the green of something done or
-     due, and WhatsApp's green. Each is an RGB triple as well as a
-     colour, because the rules mix them at eight different alphas and one
-     token per alpha would be a worse list than the one it replaced.
-     Values unchanged; a light page needs darker text for all three, and
-     that is a theme's business, not a rule's.
+     2. Dark is navy, not the near-black the prose names. The system's own
+        token map puts its dark surface at #213145 with #eaf1ff on it, and
+        the navy keeps the blue-grey cast that the light side is built on.
+     ================================================================== */
 
-     One of these is a fix, not a rename. `.rev .cm i` and `.rev .note`
-     in the review dialog already said `color:var(--warn)` and nothing
-     ever defined it, so the declaration was dropped and both inherited
-     their colour instead of going amber. Defining the token here is what
-     they were always asking for. */
-  --warn:#f5c563;        --warn-rgb:245,197,99;
-  --good-rgb:126,231,183;
-  --chat-ink:#5ee08d;    --chat-rgb:37,211,102;
-  --indigo-ink:#a5a7f8;  --indigo-ink-dim:#8f92e8;
-  --primary-hover:#e2e2e2;
-  --tick-off:#3a3a3a;
-  --muted-dim:#6b6b6b;
-
-  --r-sm:4px; --r:8px; --r-md:12px; --r-lg:16px;
-  /* The pill radius is a token because it is the one shape decision the
-     two design systems disagree about outright: this one rounds a filter
-     or a tab all the way, Kinetic Utility squares it off at 4px. Seventeen
-     places used to say 9999px; now they say what they mean, and a theme
-     answers it once. */
-  --r-pill:9999px;
-
-  /* Surfaces that were written as literal rgba because they sit over
-     something rather than beside it. Each is the value it has always
-     been, named so a theme can restate it — a light page cannot use a
-     white focus ring or a near-black glass header. */
-  --header-bg:rgba(19,19,19,.8);
-  --header-bg-strong:rgba(19,19,19,.88);
-  --focus-ring:rgba(255,255,255,.06);
-  --accent-ring:rgba(0,229,153,.18);
-  --accent-ring-soft:rgba(0,229,153,.1);
-  --accent-glow:rgba(0,229,153,.08);
-  --hair:rgba(255,255,255,.045);
-  --scrim:rgba(0,0,0,.62);
-  --scrim-strong:rgba(0,0,0,.7);
-  --code-fill:rgba(0,0,0,.28);
-  --pop-shadow:0 8px 28px rgba(0,0,0,.42);
-  /* Everything that floats over the page rather than sitting in it —
-     toasts, reminders, the bulk bar, the drawer. They were written as
-     literal near-blacks because there was only ever one ground to float
-     over; on a light page they stayed dark and took their text with
-     them. Same values as before, named. */
-  --float:rgba(23,23,23,.94);
-  --float-warn:rgba(30,26,18,.95);
-  --float-bad:rgba(32,20,20,.95);
-  --float-rem:rgba(23,28,26,.95);
-  --float-accent:rgba(23,36,30,.86);
-  --float-accent-line:rgba(0,229,153,.35);
-  --float-foot:rgba(14,14,14,.6);
-  /* Bucket dots are coloured from classify.py, which picked values that
-     read against a dark ground. On a light one the pale ones vanish, so a
-     theme can ask for a containing edge. Nothing here by default. */
-  --dot-edge:none;
-
-  --font-display:'Hanken Grotesk','Inter',-apple-system,BlinkMacSystemFont,
-    'Helvetica Neue',sans-serif;
-  --font-body:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',
-    'Helvetica Neue',sans-serif;
-  --font-mono:'JetBrains Mono',ui-monospace,'SF Mono',Menlo,monospace;
-}
-
-/* ==================================================================
-   KINETIC UTILITY — a second skin, and how to take it off again
-
-   Everything above is the original page and is untouched: no theme
-   selected means `:root` alone applies, byte for byte what it always
-   was. A theme is nothing but an override block keyed on
-   `<html data-theme>`, so reverting is one click in Settings → Display,
-   and removing the design outright is deleting the two blocks below and
-   the `theme` preference. Nothing in the page's markup, layout or
-   behaviour knows which theme is on.
-
-   The system is Kinetic Utility (design/kinetic_utility/DESIGN.md):
-   modern-minimal, high-density, structural rather than decorative.
-   Corners come in to 4px, surfaces separate by 1px outlines rather than
-   shadows, and the accent narrows to one action blue used only for
-   things you can press.
-
-   Two deliberate departures, both for reasons this file already holds:
-
-   1. Geist is declared but not fetched. The system asks for Geist; it is
-      not installed on this machine and this page makes zero network
-      requests by design, so it is listed with local() only and falls
-      through to Inter — the same treatment Hanken Grotesk already gets
-      above. JetBrains Mono, which the system also asks for, is installed
-      and renders as specified.
-
-   2. The dark variant is navy, not the near-black the prose names. The
-      system's own token map puts its dark surface at #213145 with
-      #eaf1ff on it, and a near-black would land within a few points of
-      the original theme above — a second skin that looks like the first
-      one with square corners is not worth having.
-   ================================================================== */
-
-:root[data-theme="kinetic"]{
+  /* Declared, not implied. Without it the browser draws native controls
+     for the wrong ground: the date field's calendar button came out
+     invisible against its own field, and the follow-up date could only be
+     typed. Every native control depends on it, so it belongs here rather
+     than on the one input that showed it. */
   color-scheme:light;
 
-  /* Surfaces read by role, not by name. In the original the ladder steps
-     down from the ground; here it steps up, so a card is white on a faint
-     blue-grey page and a recessed well is the one that tints. The steps
-     are small on purpose — this system separates panels with a 1px
-     outline, and tonal shifts that did the work themselves would fight
-     it. */
+  /* Surfaces read by role, not by name: the ladder steps up from the
+     ground, so a card is white on a faint blue-grey page and a recessed
+     well is the one that tints. The steps are small on purpose — this
+     system separates panels with a 1px outline, and tonal shifts that did
+     the work themselves would fight it. */
   --bg:#f8f9ff;
   --surface-lowest:#eff4ff;
   --surface:#ffffff;
   --surface-high:#f4f7ff;
   --surface-highest:#e5eeff;
   --border:#e2e8f0;
+  /* Dividers recede; a thing you can press does not. So the edge of
+     anything clickable comes from --btn-line, and every hairline that
+     only separates two blocks keeps --border. */
   --border-strong:#c6c6cd;
   --btn-line:#94a3b8;
   --btn-line-hover:#475569;
   --btn-fill:#ffffff;
 
+  /* text */
   --ink:#0f172a;
   --muted:#64748b;
   --muted-bright:#334155;
 
-  /* One accent, and it means "you can press this". The original's mint
-     carried both "live" and "interactive"; the system reserves its blue
-     strictly for intent, so both roles resolve to the same blue rather
-     than inventing a second colour for the first. */
+  /* One accent, and it means "you can press this". The system reserves
+     its blue strictly for intent, so "live" and "interactive" resolve to
+     the same colour rather than inventing a second one for the first. */
   --primary:#0f172a;
   --on-primary:#ffffff;
-  --mint:#2563eb;
-  --mint-bright:#1d4ed8;
+  --accent:#2563eb;
+  --accent-bright:#1d4ed8;
   --indigo:#2563eb;
   --error:#ba1a1a;
 
-  --mint-fill:rgba(37,99,235,.10);
+  /* tints — low-opacity fills, per the chips/badges guidance */
+  --accent-fill:rgba(37,99,235,.10);
   --indigo-fill:rgba(37,99,235,.12);
   --error-fill:rgba(186,26,26,.09);
 
-  /* Amber keeps its hue for fills and goes brown for text, because
-     #f5c563 on a white card is a colour you can see but not read. Green
-     follows the accent for the same reason mint did: this system spends
-     one colour on "you can act on this", and a blue border under green
-     text would be two. WhatsApp keeps its own green — it is a fact about
-     where the message came from, not a state of ours. */
+  /* The three accent families that were spelled out in the rules rather
+     than named: the amber of a warning, the green of something done or
+     due, and WhatsApp's green. Each is an RGB triple as well as a colour,
+     because the rules mix them at eight different alphas and one token
+     per alpha would be a worse list than the one it replaced.
+
+     Amber keeps its hue for fills and goes brown for text, because a pale
+     amber on a white card is a colour you can see but not read. Green
+     follows the accent, since this system spends one colour on "you can
+     act on this" and a blue border under green text would be two.
+     WhatsApp keeps its own green — that is a fact about where a message
+     came from, not a state of ours.
+
+     One of these is a fix, not a rename. `.rev .cm i` and `.rev .note` in
+     the review dialog already said `color:var(--warn)` and nothing ever
+     defined it, so the declaration was dropped and both inherited their
+     colour instead of going amber. */
   --warn:#92400e;        --warn-rgb:202,138,4;
   --good-rgb:37,99,235;
   --chat-ink:#15803d;    --chat-rgb:22,163,74;
@@ -782,10 +683,17 @@ TEMPLATE = r"""<!doctype html>
   --tick-off:#cbd5e1;
   --muted-dim:#94a3b8;
 
+  --r-sm:2px; --r:4px; --r-md:6px; --r-lg:8px;
+  /* The pill radius is a token because seventeen places used to say
+     9999px. This system squares them off; keeping the name means a rule
+     still says what the shape is for rather than what it measures. */
+  --r-pill:4px;
+
+  /* Surfaces written as rgba because they sit over something rather than
+     beside it. A focus ring has to be the action blue here: a white one
+     is invisible on a white card. */
   --header-bg:rgba(248,249,255,.85);
   --header-bg-strong:rgba(248,249,255,.92);
-  /* A white focus ring is invisible on a white card. The system asks for
-     the action blue at high contrast, which is what this is. */
   --focus-ring:rgba(37,99,235,.18);
   --accent-ring:rgba(37,99,235,.22);
   --accent-ring-soft:rgba(37,99,235,.12);
@@ -797,11 +705,14 @@ TEMPLATE = r"""<!doctype html>
   /* Level 2 is a sharp 4px block, not an ambient blur — the system
      rejects fuzzy elevation outright. */
   --pop-shadow:0 4px 0 0 rgba(15,23,42,.06);
+  /* Bucket dots are coloured from classify.py, which picked values that
+     read against a dark ground. On this one the palest of them needs a
+     containing edge or it reads as a smudge. */
   --dot-edge:inset 0 0 0 1px rgba(15,23,42,.22);
 
-  /* Floating surfaces go light too, or a toast arrives as a black slab
-     with dark text on it. Near-white rather than white, so a thing over
-     the page still reads as over it. */
+  /* Everything that floats over the page rather than sitting in it —
+     toasts, reminders, the bulk bar, the drawer. Near-white rather than
+     white, so a thing over the page still reads as over it. */
   --float:rgba(255,255,255,.96);
   --float-warn:rgba(255,251,240,.97);
   --float-bad:rgba(255,245,244,.97);
@@ -810,16 +721,30 @@ TEMPLATE = r"""<!doctype html>
   --float-accent-line:rgba(37,99,235,.35);
   --float-foot:rgba(239,244,255,.7);
 
-  --r-sm:2px; --r:4px; --r-md:6px; --r-lg:8px;
-  --r-pill:4px;
-
   --font-display:'Geist','Inter',-apple-system,BlinkMacSystemFont,
     'Helvetica Neue',sans-serif;
   --font-body:'Geist','Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',
     'Helvetica Neue',sans-serif;
+  --font-mono:'JetBrains Mono',ui-monospace,'SF Mono',Menlo,monospace;
 }
 
-:root[data-theme="kinetic-dark"]{
+/* ------------------------------------------------------------------
+   Night mode. One attribute on <html>, set before first paint by the
+   script in the head, and colour is all it changes: radii, fonts and
+   every rule in the file are shared with the light side above.
+
+   `light` and `dark` are the two grounds; `system` is not a third one —
+   it is resolved to whichever of them the OS is asking for, in the same
+   script, so the CSS never has to know the difference. That keeps this
+   to one block instead of the same values written twice, once here and
+   once inside a prefers-color-scheme query.
+
+   The attribute is `data-appearance` rather than the more usual
+   `data-theme` on purpose: browser extensions that force dark mode set
+   `data-theme` on <html>, and this file already carries one hard-won
+   note about an extension quietly styling the page underneath us.
+   ------------------------------------------------------------------ */
+:root[data-appearance="dark"]{
   color-scheme:dark;
 
   --bg:#0d1420;
@@ -839,15 +764,17 @@ TEMPLATE = r"""<!doctype html>
 
   --primary:#ffffff;
   --on-primary:#0d1420;
-  --mint:#5b8dff;
-  --mint-bright:#8ab0ff;
+  --accent:#5b8dff;
+  --accent-bright:#8ab0ff;
   --indigo:#5b8dff;
   --error:#ffb4ab;
 
-  --mint-fill:rgba(91,141,255,.16);
+  --accent-fill:rgba(91,141,255,.16);
   --indigo-fill:rgba(91,141,255,.18);
   --error-fill:rgba(255,180,171,.12);
 
+  /* Amber can be itself again on navy, and green goes back to reading as
+     green — the reasons it had to darken on white do not apply here. */
   --warn:#f5c563;        --warn-rgb:245,197,99;
   --good-rgb:91,141,255;
   --chat-ink:#5ee08d;    --chat-rgb:37,211,102;
@@ -867,6 +794,8 @@ TEMPLATE = r"""<!doctype html>
   --scrim-strong:rgba(4,8,14,.76);
   --code-fill:rgba(4,8,14,.45);
   --pop-shadow:0 4px 0 0 rgba(0,0,0,.35);
+  /* The bucket colours were chosen against a ground like this one, so
+     they need no help here. */
   --dot-edge:none;
 
   --float:rgba(19,28,43,.95);
@@ -876,14 +805,6 @@ TEMPLATE = r"""<!doctype html>
   --float-accent:rgba(22,32,47,.9);
   --float-accent-line:rgba(91,141,255,.4);
   --float-foot:rgba(10,16,25,.6);
-
-  --r-sm:2px; --r:4px; --r-md:6px; --r-lg:8px;
-  --r-pill:4px;
-
-  --font-display:'Geist','Inter',-apple-system,BlinkMacSystemFont,
-    'Helvetica Neue',sans-serif;
-  --font-body:'Geist','Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',
-    'Helvetica Neue',sans-serif;
 }
 
 *{box-sizing:border-box}
@@ -903,16 +824,16 @@ header{position:sticky;top:0;z-index:10;
   border-bottom:1px solid var(--border);
   padding:14px 28px;display:flex;align-items:center;gap:16px;flex-wrap:wrap}
 h1{font:700 22px/1 var(--font-display);letter-spacing:-0.04em;margin:0}
-h1 span{color:var(--mint)}
+h1 span{color:var(--accent)}
 .chip{color:var(--muted);border:1px solid var(--border);border-radius:var(--r-pill);
   padding:6px 11px;background:var(--surface)}
-.chip.live{color:var(--mint);border-color:transparent;background:var(--mint-fill)}
+.chip.live{color:var(--accent);border-color:transparent;background:var(--accent-fill)}
 .spacer{margin-left:auto;color:var(--muted);font-size:13px;
   font-family:var(--font-mono);letter-spacing:0}
 
 main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
 .lede{font:600 32px/1.2 var(--font-display);letter-spacing:-0.02em;margin:0 0 10px}
-.lede b{color:var(--mint);font-weight:600}
+.lede b{color:var(--accent);font-weight:600}
 .sub{color:var(--muted);margin:0 0 24px;max-width:72ch;font-size:15px}
 
 /* ---- tabs ---- */
@@ -925,7 +846,7 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
   color:var(--primary);font-weight:600}
 .tab b{font-family:var(--font-mono);font-size:11px;font-weight:600;
   letter-spacing:.06em;color:var(--muted)}
-.tab.on b{color:var(--mint)}
+.tab.on b{color:var(--accent)}
 .view{display:none}
 .view.on{display:block}
 
@@ -1000,7 +921,7 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
   color:var(--muted);font:400 12px/1 var(--font-mono);letter-spacing:.06em;
   padding:5px 7px;border-radius:var(--r-sm)}
 .bhead .btop:hover{color:var(--ink);background:var(--surface-high)}
-.lock{color:var(--mint);font-weight:500}
+.lock{color:var(--accent);font-weight:500}
 .bnote{color:var(--muted);font-size:14px;margin:6px 0 16px;max-width:80ch}
 
 /* ---- correcting a bucket ----------------------------------------------
@@ -1040,9 +961,9 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
   width:14px;height:14px;flex:none;border:1px solid var(--border-strong);
   border-radius:50%;background:var(--bg);cursor:pointer;display:grid;
   place-content:center}
-.fix input[type=radio]:checked{border-color:var(--mint)}
+.fix input[type=radio]:checked{border-color:var(--accent)}
 .fix input[type=radio]:checked::after{content:"";width:6px;height:6px;
-  border-radius:50%;background:var(--mint)}
+  border-radius:50%;background:var(--accent)}
 /* A message sitting somewhere because you put it there, not because a rule
    guessed. Worth marking on the row: it is the one label on this page that
    came from a person. */
@@ -1065,7 +986,7 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
 .hsearch{width:140px;flex:none;background:var(--surface);
   border:1px solid var(--btn-line);border-radius:var(--r-sm);
   color:var(--ink);padding:7px 12px;font:400 13px/1 var(--font-body)}
-.hsearch:focus{outline:none;border-color:var(--mint);width:260px}
+.hsearch:focus{outline:none;border-color:var(--accent);width:260px}
 .hsearch{transition:width .14s}
 .hslot .btn{font-size:13px;padding:7px 14px;white-space:nowrap}
 
@@ -1101,14 +1022,14 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
 /* Reminders, in the toast stack, with no timer on them. */
 .toast.rem{border-color:rgba(var(--good-rgb),.34);
   background:var(--float-rem)}
-.toast.rem .tt{color:var(--mint)}
+.toast.rem .tt{color:var(--accent)}
 .toast.rem .tt{flex-wrap:wrap}
 .toast.rem .rwhen{margin-left:auto;font:400 11px/1 var(--font-mono);
   color:var(--muted)}
 .toast.rem .tact{flex-wrap:wrap}
 .toast.rem .tx a{color:var(--ink);text-decoration:none;
   border-bottom:1px solid rgba(var(--good-rgb),.45)}
-.toast.rem .tx a:hover{border-bottom-color:var(--mint)}
+.toast.rem .tx a:hover{border-bottom-color:var(--accent)}
 
 /* Warnings, listed in Settings whether or not they are showing. */
 .wrow{display:flex;gap:14px;align-items:flex-start;justify-content:space-between;
@@ -1127,7 +1048,7 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
 /* Interactive glow instead of a shadow, per the elevation guidance. */
 .msg.hot{border-color:rgba(0,229,153,.35);
   box-shadow:0 0 0 1px var(--accent-glow)}
-.msg.hot:hover{border-color:var(--mint)}
+.msg.hot:hover{border-color:var(--accent)}
 .row{display:flex;gap:14px;align-items:flex-start;
   padding:var(--row-pad,15px) 17px;cursor:pointer}
 .av{width:36px;height:36px;border-radius:50%;flex:none;display:grid;
@@ -1140,7 +1061,7 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
   color:var(--muted)}
 .tag.acct{background:var(--indigo-fill);color:var(--indigo-ink)}
 .tag.red{background:var(--error-fill);color:var(--error)}
-.tag.unread{background:var(--mint-fill);color:var(--mint)}
+.tag.unread{background:var(--accent-fill);color:var(--accent)}
 .subj{margin-top:4px;color:var(--ink)}
 .snip{color:var(--muted);font-size:14px;margin-top:3px;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -1209,7 +1130,7 @@ pre.txt{white-space:pre-wrap;word-wrap:break-word;
    rule was styling both and giving the button 12px of padding and a mint
    left border the other three did not have. */
 .crmblock{background:var(--surface-lowest);border:1px solid var(--border);
-  border-left:2px solid var(--mint);border-radius:var(--r);
+  border-left:2px solid var(--accent);border-radius:var(--r);
   padding:12px 14px;margin:16px 0;font-size:14px}
 .crmblock b{color:var(--primary)}
 .crm-sub{color:var(--muted)}
@@ -1279,7 +1200,7 @@ footer code,code.path{background:var(--surface-highest);padding:2px 6px;
    sitting behind the bar. */
 body.picking footer{padding-bottom:150px}
 .bulk .n{font-family:var(--font-mono);font-size:12px;letter-spacing:.06em;
-  text-transform:uppercase;color:var(--mint)}
+  text-transform:uppercase;color:var(--accent)}
 .bulk .sp{margin-left:auto}
 /* Checkboxes are drawn rather than native: the platform control paints a
    filled white block, which on a near-black canvas reads as the brightest
@@ -1296,9 +1217,9 @@ input[type=checkbox]{
 input[type=checkbox]:hover{border-color:var(--muted)}
 input[type=checkbox]::after{
   content:"";width:9px;height:5px;margin-top:-2px;
-  border-left:2px solid var(--mint);border-bottom:2px solid var(--mint);
+  border-left:2px solid var(--accent);border-bottom:2px solid var(--accent);
   transform:rotate(-45deg) scale(0);transition:transform .12s}
-input[type=checkbox]:checked{border-color:var(--mint)}
+input[type=checkbox]:checked{border-color:var(--accent)}
 input[type=checkbox]:checked::after{transform:rotate(-45deg) scale(1)}
 input[type=checkbox]:focus-visible{outline:none;
   box-shadow:0 0 0 3px var(--accent-ring)}
@@ -1312,7 +1233,7 @@ input[type=checkbox]:focus-visible{outline:none;
 .selall{display:flex;align-items:center;gap:8px;color:var(--muted);
   font-family:var(--font-mono);font-size:11px;letter-spacing:.08em;
   text-transform:uppercase;cursor:pointer;user-select:none}
-.tick{color:var(--mint);flex:none;font-size:13px}
+.tick{color:var(--accent);flex:none;font-size:13px}
 .tick.off{color:var(--tick-off)}
 
 /* One grid definition shared by the header and every row, so the columns
@@ -1336,7 +1257,7 @@ input[type=checkbox]:focus-visible{outline:none;
   min-width:0;color:var(--muted);background:none;border:none;padding:0;
   font:inherit;letter-spacing:inherit;text-transform:inherit;text-align:left}
 .chead .so:hover{color:var(--ink)}
-.chead .so.on{color:var(--mint)}
+.chead .so.on{color:var(--accent)}
 .chead .ar{font-size:8px}
 .chead .st{justify-content:flex-end}
 
@@ -1344,7 +1265,7 @@ input[type=checkbox]:focus-visible{outline:none;
   transition:background .1s}
 .crow:last-child{border-bottom:none;border-radius:0 0 var(--r) var(--r)}
 .crow:hover{background:var(--surface-high)}
-.crow.sel{background:var(--mint-fill)}
+.crow.sel{background:var(--accent-fill)}
 .crow .nm{font-weight:600;color:var(--primary);min-width:0;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .crow .co{color:var(--muted);font-size:13px;min-width:0;
@@ -1362,7 +1283,7 @@ input[type=checkbox]:focus-visible{outline:none;
 }
 .edited{background:var(--indigo-fill);color:var(--indigo-ink);border-radius:var(--r-pill);
   padding:4px 9px;flex:none}
-.met{background:var(--mint-fill);color:var(--mint);border-radius:var(--r-pill);
+.met{background:var(--accent-fill);color:var(--accent);border-radius:var(--r-pill);
   padding:4px 9px;flex:none}
 .new-tag{background:rgba(198,198,199,.14);color:var(--muted-bright);
   border-radius:var(--r-pill);padding:4px 9px;flex:none}
@@ -1441,15 +1362,15 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 .arow .amini:disabled{cursor:default}
 /* The primary is stated, not implied by position: a list where the first
    row is special looks like a list where the order is arbitrary. */
-.arow .amini.on{border-color:rgba(0,229,153,.45);color:var(--mint);
-  background:var(--mint-fill);opacity:1}
+.arow .amini.on{border-color:rgba(0,229,153,.45);color:var(--accent);
+  background:var(--accent-fill);opacity:1}
 .arow .amini.drop:hover{border-color:rgba(255,180,171,.5);color:var(--error)}
 .aadd{margin-top:2px}
 /* Mint glow marks an unsaved local change — an "active" state. The glow
    alone for a button: its border already carries whether it is on, and
    overwriting that would lose the state to show the change. */
 .f.changed input,.f.changed textarea,.f.changed select{
-  border-color:var(--mint);box-shadow:0 0 0 3px var(--accent-ring-soft)}
+  border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-ring-soft)}
 .f.changed .btn{box-shadow:0 0 0 3px var(--accent-ring-soft)}
 /* ---- view mode ---------------------------------------------------------
    The panel opens showing the contact, not a form. Reading is what you do
@@ -1465,13 +1386,13 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 .vrow dt{color:var(--muted);font-family:var(--font-mono);font-size:11px;
   letter-spacing:.06em;text-transform:uppercase}
 .vrow dd{margin:0;color:var(--ink);word-break:break-word}
-.vrow dd a{color:var(--mint);text-decoration:none}
+.vrow dd a{color:var(--accent);text-decoration:none}
 .vrow dd a:hover{text-decoration:underline}
 .vrow.multi dd div+div{margin-top:3px}
 .vempty{color:var(--muted);font-size:13px;font-style:italic;margin:14px 0 4px}
 .vtag{display:inline-block;border:1px solid var(--border);border-radius:999px;
   padding:1px 9px;font-size:12px;color:var(--muted-bright);margin-right:5px}
-.vtag.on{border-color:rgba(0,229,153,.4);color:var(--mint)}
+.vtag.on{border-color:rgba(0,229,153,.4);color:var(--accent)}
 /* Edit, in the header rather than the footer: it changes what the panel is,
    which is a different kind of act from the buttons that change the data. */
 .dedit{border:1px solid var(--btn-line);background:var(--btn-fill);
@@ -1493,7 +1414,7 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 .ro dt{color:var(--muted);font-family:var(--font-mono);font-size:11px;
   letter-spacing:.06em;text-transform:uppercase;padding-top:2px}
 .ro dd{margin:0;color:var(--muted-bright)}
-.ro a{color:var(--mint);text-decoration:none}
+.ro a{color:var(--accent);text-decoration:none}
 .ro a:hover{text-decoration:underline}
 .cand{border:1px solid var(--border);border-radius:var(--r);padding:11px 13px;
   margin-bottom:8px;font-size:13px;background:var(--surface-lowest)}
@@ -1517,9 +1438,9 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 /* A button that holds a state rather than firing and forgetting. Mint-on,
    the same language Handled uses in the digest, so "this is switched on"
    reads the same wherever it appears. */
-.btn.on{border-color:rgba(0,229,153,.45);color:var(--mint);
-  background:var(--mint-fill)}
-.btn.on:hover:not(:disabled){border-color:var(--mint);
+.btn.on{border-color:rgba(0,229,153,.45);color:var(--accent);
+  background:var(--accent-fill)}
+.btn.on:hover:not(:disabled){border-color:var(--accent);
   background:var(--accent-ring)}
 .cand button{margin-top:8px;font-size:12px;padding:5px 11px;
   font-family:var(--font-mono);letter-spacing:.04em}
@@ -1545,7 +1466,7 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
    the whole column lines up. Centred, because the head is one line of
    copy and one button and there is nothing to align to the top of. */
 .thead .acts{align-self:center;flex-direction:row;margin-right:11px}
-.tag.count{background:rgba(var(--good-rgb),.10);color:var(--mint)}
+.tag.count{background:rgba(var(--good-rgb),.10);color:var(--accent)}
 /* Folded by default. The head is the newest message in the thread and is
    a summary of it; opening one is a decision, the way opening a message
    is. */
@@ -1609,7 +1530,7 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 .toast .tx code{background:var(--code-fill);padding:1px 5px;
   border-radius:var(--r-sm);font-size:12px}
 .toast.ok{border-color:rgba(var(--good-rgb),.42)}
-.toast.ok .tt{color:var(--mint)}
+.toast.ok .tt{color:var(--accent)}
 .toast.bad{border-color:rgba(255,180,171,.42)}
 .toast.bad .tt{color:var(--error)}
 .toast .tclose{margin-left:auto;background:none;border:0;color:var(--muted);
@@ -1619,7 +1540,7 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 .toast .tbtn{background:transparent;border:1px solid var(--border-strong);
   color:var(--ink);border-radius:var(--r-sm);padding:5px 11px;font:inherit;
   font-size:12px;cursor:pointer}
-.toast .tbtn:hover{border-color:var(--mint);color:var(--mint)}
+.toast .tbtn:hover{border-color:var(--accent);color:var(--accent)}
 .toast .tcount{font-family:var(--font-mono);font-size:11px;color:var(--muted)}
 
 .reply{margin-top:12px;border-top:1px solid var(--border);padding-top:12px}
@@ -1635,9 +1556,9 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 /* The four are this message's own words rather than the standard four.
    A tint, not a badge: worth knowing, not worth announcing. */
 .msg.written .rscaf .act{border-color:rgba(var(--good-rgb),.28)}
-.act.drafter{border-color:rgba(var(--good-rgb),.4);color:var(--mint)}
+.act.drafter{border-color:rgba(var(--good-rgb),.4);color:var(--accent)}
 .act.drafter:hover:not(:disabled){background:rgba(var(--good-rgb),.10);
-  border-color:var(--mint)}
+  border-color:var(--accent)}
 .redwrap{display:none}
 .redwrap.on{display:block}
 /* The redacted tag is a button now, so it has to be told what the spans
@@ -1655,9 +1576,9 @@ button.tag.red:hover{border-color:var(--error)}
 .rtext{width:100%;background:var(--surface);border:1px solid var(--border);
   border-radius:var(--r-sm);color:var(--ink);padding:11px 13px;
   font:400 14px/1.6 var(--font-body);resize:vertical;box-sizing:border-box}
-.rtext:focus{outline:none;border-color:var(--mint)}
+.rtext:focus{outline:none;border-color:var(--accent)}
 .ractions{display:flex;gap:6px;align-items:center;margin-top:9px;flex-wrap:wrap}
-.act.send{border-color:rgba(var(--good-rgb),.45);color:var(--mint)}
+.act.send{border-color:rgba(var(--good-rgb),.45);color:var(--accent)}
 .act.send:hover{background:rgba(var(--good-rgb),.10)}
 .rto{font-family:var(--font-mono);font-size:11px;color:var(--muted);
   margin-left:auto;text-align:right;line-height:1.6}
@@ -1685,7 +1606,7 @@ button.tag.red:hover{border-color:var(--error)}
   background .12s}
 .act:hover{border-color:var(--btn-line-hover);color:var(--ink);
   background:var(--surface-highest)}
-.act.tick.on{border-color:rgba(var(--good-rgb),.45);color:var(--mint);
+.act.tick.on{border-color:rgba(var(--good-rgb),.45);color:var(--accent);
   background:rgba(var(--good-rgb),.08)}
 .act:disabled{opacity:.5;cursor:default}
 .triage{display:flex;gap:10px;align-items:center;flex-wrap:wrap;
@@ -1700,8 +1621,8 @@ button.tag.red:hover{border-color:var(--error)}
   background:rgba(var(--good-rgb),.07)}
 .hbar.due a{color:var(--fg);text-decoration:none;border-bottom:1px solid
   rgba(var(--good-rgb),.45);cursor:pointer}
-.hbar.due a:hover{border-bottom-color:var(--mint)}
-.hbar .when{color:var(--mint);margin-left:8px}
+.hbar.due a:hover{border-bottom-color:var(--accent)}
+.hbar .when{color:var(--accent);margin-left:8px}
 .hbar .who{color:var(--muted);margin-left:8px}
 .hbar .hacts{display:inline-flex;gap:6px;margin-left:10px;
   vertical-align:middle}
@@ -1807,7 +1728,7 @@ details.cred[open] summary{border-bottom:1px solid var(--border);
 .cstate{font-family:var(--font-mono);font-size:11px;font-weight:600;
   letter-spacing:.08em;text-transform:uppercase;padding:4px 9px;
   border-radius:var(--r-pill)}
-.cstate.ready{background:var(--mint-fill);color:var(--mint)}
+.cstate.ready{background:var(--accent-fill);color:var(--accent)}
 .cstate.part{background:rgba(var(--warn-rgb),.12);color:var(--warn)}
 .cstate.none{background:var(--error-fill);color:var(--error)}
 
@@ -1828,9 +1749,9 @@ details.cred[open] summary{border-bottom:1px solid var(--border);
   width:14px;height:14px;flex:none;border:1px solid var(--border-strong);
   border-radius:50%;background:var(--bg);cursor:pointer;display:grid;
   place-content:center}
-.rgroup input[type=radio]:checked{border-color:var(--mint)}
+.rgroup input[type=radio]:checked{border-color:var(--accent)}
 .rgroup input[type=radio]:checked::after{content:"";width:6px;height:6px;
-  border-radius:50%;background:var(--mint)}
+  border-radius:50%;background:var(--accent)}
 .cfields{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));
   gap:12px;margin:12px 0 0}
 .cf label{display:block;font-family:var(--font-mono);font-size:11px;
@@ -1842,7 +1763,7 @@ details.cred[open] summary{border-bottom:1px solid var(--border);
 .cf input:focus{outline:none;border-color:var(--primary);
   box-shadow:0 0 0 3px var(--focus-ring)}
 .cf .cd{color:var(--muted);font-size:12px;margin-top:5px;line-height:1.45}
-.cf .cset{color:var(--mint);font-family:var(--font-mono);font-size:11px;
+.cf .cset{color:var(--accent);font-family:var(--font-mono);font-size:11px;
   letter-spacing:.06em;text-transform:uppercase}
 .cf .cmiss{color:var(--warn);font-family:var(--font-mono);font-size:11px;
   letter-spacing:.06em;text-transform:uppercase}
@@ -1873,7 +1794,7 @@ details.cred[open] summary{border-bottom:1px solid var(--border);
   font:400 14px/1.4 var(--font-mono)}
 .aconfirm input:focus{outline:none;border-color:var(--error)}
 .aerr{color:var(--error);font-size:12px;margin-top:7px}
-.cresult.ok{color:var(--mint)}
+.cresult.ok{color:var(--accent)}
 .cresult.bad{color:var(--error)}
 
 /* ---- chat profile ---- */
@@ -1887,9 +1808,9 @@ details.cred[open] summary{border-bottom:1px solid var(--border);
   font-size:13px;transition:border-color .12s,background .12s}
 .chatdrop b{display:block;color:var(--ink);font-size:14px;margin-bottom:4px}
 .chatdrop .btn{display:block;margin:12px auto 0}
-.drawer.dropping{outline:2px dashed var(--mint);outline-offset:-8px}
-.drawer.dropping .chatdrop{border-color:var(--mint);
-  background:var(--mint-fill)}
+.drawer.dropping{outline:2px dashed var(--accent);outline-offset:-8px}
+.drawer.dropping .chatdrop{border-color:var(--accent);
+  background:var(--accent-fill)}
 .prof{background:var(--surface-lowest);border:1px solid var(--border);
   border-left:2px solid var(--indigo);border-radius:var(--r);
   padding:12px 14px;margin:0 0 16px;font-size:14px}
@@ -1951,14 +1872,14 @@ ul.pbul li{margin-bottom:5px}
 .rev .ct{font-weight:600;color:var(--ink)}
 .rev .cm{color:var(--muted);font-size:12px;font-family:var(--font-mono);
   margin-top:2px}
-.rev .cm b{color:var(--mint);font-weight:400}
+.rev .cm b{color:var(--accent);font-weight:400}
 .rev .cm i{color:var(--warn);font-style:normal}
 .rev .pickrow{display:flex;gap:8px;margin-top:9px;align-items:center}
 .rev select{flex:1;min-width:0}
 .rev .note{color:var(--warn);font-size:12px;margin-top:7px}
 .rev .ch.staged{border-color:rgba(var(--good-rgb),.5);
   background:rgba(var(--good-rgb),.06)}
-.rev .staged-note{color:var(--mint);font-size:12px;margin-top:7px}
+.rev .staged-note{color:var(--accent);font-size:12px;margin-top:7px}
 .rev .staged-note b{font-weight:600}
 .mfoot{display:flex;gap:9px;justify-content:flex-end;flex-wrap:wrap}
 .btn.danger{border-color:rgba(255,180,171,.4);color:var(--error)}
@@ -1983,13 +1904,13 @@ ul.pbul li{margin-bottom:5px}
 .opt{display:flex;gap:11px;align-items:flex-start;padding:11px 0;
   border-top:1px solid var(--border)}
 .opt:first-of-type{border-top:none}
-.opt input{margin-top:3px;accent-color:var(--mint)}
+.opt input{margin-top:3px;accent-color:var(--accent)}
 .opt .t{font-size:14px;color:var(--ink)}
 .opt .d{font-size:13px;color:var(--muted);display:block}
 
-/* The design switch. Three radios drawn as rows so the one that is on is
-   readable at a glance — the point of the control is knowing which page
-   you are looking at, and being able to get back. */
+/* The night-mode switch. Three radios drawn as rows so the one that is on
+   is readable at a glance — the point of the control is knowing which
+   ground you are on, and being able to change it. */
 .opt.themes .t{width:100%}
 .tsw{display:flex;flex-direction:column;gap:6px;margin-top:10px}
 .topt{display:flex;gap:10px;align-items:flex-start;cursor:pointer;
@@ -1997,8 +1918,8 @@ ul.pbul li{margin-bottom:5px}
   padding:10px 12px;background:var(--surface);
   transition:border-color .12s,background .12s}
 .topt:hover{border-color:var(--btn-line-hover);background:var(--surface-high)}
-.topt.picked{border-color:var(--mint);background:var(--mint-fill)}
-.topt input{margin:3px 0 0;accent-color:var(--mint);flex:none}
+.topt.picked{border-color:var(--accent);background:var(--accent-fill)}
+.topt input{margin:3px 0 0;accent-color:var(--accent);flex:none}
 .topt b{font-weight:600;font-size:14px;color:var(--ink);display:block}
 .topt .d{margin-top:2px}
 
@@ -2010,22 +1931,30 @@ ul.pbul li{margin-bottom:5px}
 }
 </style>
 <script>
-/* The theme is applied here, in the head, before anything paints. The
+/* Night mode is decided here, in the head, before anything paints. The
    preference lives in localStorage with the rest of them, but the script
    that reads PREFS runs at the bottom of the page — by then the browser
-   has already drawn a screen, and the wrong one, which is a flash of the
-   old design on every single load. So this reads the one key it needs,
-   directly, and sets the attribute the theme blocks key on.
+   has already drawn a screen, and the wrong one, which is a white flash
+   on every single load for anyone reading in the dark.
 
-   No theme, an unreadable store, or a name this page does not know all
-   land in the same place: the attribute is not set, and the page is the
-   original. That is the revert path, and it is also the failure path. */
+   `system` is resolved to a ground here rather than in a media query, so
+   the stylesheet needs one dark block instead of the same values written
+   twice. The cost is that this must agree with applyAppearance() further
+   down; they are deliberately the same three lines.
+
+   No preference, an unreadable store, or a value this page does not know
+   all land in the same place: no attribute, and the page is light. */
 (function(){
+  var mode='light';
   try{
     var p=JSON.parse(localStorage.getItem('mailroom.prefs.v1')||'{}');
-    if(p.theme==='kinetic'||p.theme==='kinetic-dark')
-      document.documentElement.setAttribute('data-theme',p.theme);
+    if(p.appearance==='light'||p.appearance==='dark'||p.appearance==='system')
+      mode=p.appearance;
+    else if(p.theme==='kinetic-dark') mode='dark';   /* the old key */
   }catch(e){}
+  if(mode==='dark' || (mode==='system' && window.matchMedia &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches))
+    document.documentElement.setAttribute('data-appearance','dark');
 })();
 </script>
 </head>
@@ -3630,23 +3559,50 @@ function saveJson(key,value){
 
 let EDITS = loadJson(EDIT_KEY,{});
 let DELETED = new Set(loadJson(DEL_KEY,[]));
-/* theme:'' is the original design. It is the default because a skin is a
-   preference and the page you had yesterday is the one you should get
-   today unless you asked otherwise. */
 let PREFS = Object.assign({density:'comfortable',showEvidence:true,
                            showHandled:false,healthOff:[],
-                           autoOpenings:true,theme:''},
+                           autoOpenings:true,appearance:'light'},
                           loadJson(PREF_KEY,{}));
 
-/* The whole of the design switch. The head script does this once before
-   first paint; this does it again when you change it, and the two agree
-   about what an unknown name means: no attribute, original page. */
-const THEMES=['','kinetic','kinetic-dark'];
-function applyTheme(){
-  const t=PREFS.theme;
-  if(THEMES.includes(t) && t) document.documentElement.setAttribute('data-theme',t);
-  else document.documentElement.removeAttribute('data-theme');
+/* ---- night mode ----
+   Three choices, two grounds. `system` is resolved to one of the other
+   two at the moment it is asked, here and in the head script, so the
+   stylesheet only ever has to know about light and dark.
+
+   Light is the default rather than `system`, because the design is a
+   light one and someone who has never touched this should see it. */
+const APPEARANCES=['light','dark','system'];
+/* An absent or unrecognised value settles to light, and the one old key
+   that meant something is carried across rather than silently dropped. */
+if(!APPEARANCES.includes(PREFS.appearance))
+  PREFS.appearance = (PREFS.theme==='kinetic-dark') ? 'dark' : 'light';
+
+const DARK_QUERY = window.matchMedia
+  ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+function systemIsDark(){ return !!(DARK_QUERY && DARK_QUERY.matches); }
+function appearanceIsDark(){
+  return PREFS.appearance==='dark' ||
+         (PREFS.appearance==='system' && systemIsDark());
 }
+function applyAppearance(){
+  if(appearanceIsDark())
+    document.documentElement.setAttribute('data-appearance','dark');
+  else document.documentElement.removeAttribute('data-appearance');
+}
+/* The head script has already done this. Doing it again costs nothing and
+   means the two can never sit disagreeing about the same preference. */
+applyAppearance();
+/* Following the system means following it while the page is open, not
+   only at load: macOS turns dark at sunset on its own. Only redraws
+   Settings when Settings is what is on screen, so the switch to dark is
+   the only thing that moves under you. */
+if(DARK_QUERY && DARK_QUERY.addEventListener)
+  DARK_QUERY.addEventListener('change',()=>{
+    if(PREFS.appearance!=='system') return;
+    applyAppearance();
+    const view=document.getElementById('view-settings');
+    if(view && view.classList.contains('on')) renderSettings();
+  });
 
 /* Contacts added by hand, and merges, live alongside the edits. All three
    are proposals against the build-time store: the page owns none of the
@@ -6456,7 +6412,7 @@ function setPref(key,value){
   PREFS[key]=value; saveJson(PREF_KEY,PREFS);
   document.body.style.setProperty('--row-pad',
     PREFS.density==='compact'?'8px':'15px');
-  if(key==='theme') applyTheme();
+  if(key==='appearance') applyAppearance();
   if(key==='showHandled') render(); else renderSettings();
 }
 
@@ -6630,24 +6586,24 @@ function renderSettings(){
     <div class="card">
       <h3>Display</h3>
       <div class="opt themes">
-        <span class="t">Design
-          <span class="d">Changes how the page looks and nothing else —
-            no mail, no contact and no setting moves with it. Switching
-            back is this same control; the page you started with is the
-            first one.</span>
+        <span class="t">Night mode
+          <span class="d">Changes the colours and nothing else — no mail,
+            no contact and no other setting moves with it.</span>
           <div class="tsw">
-            ${[['','Mailroom original',
-                'Dark, mint accent, fully rounded pills. What this page has always been.'],
-               ['kinetic','Kinetic Utility — light',
-                'Light ground, one blue for anything you can press, 4px corners, '
-                +'panels separated by outlines rather than shadows.'],
-               ['kinetic-dark','Kinetic Utility — dark',
-                'The same system on navy, for reading at night.']]
+            ${[['light','Light',
+                'The design as drawn: a pale ground, white cards, one blue '
+                +'for anything you can press.'],
+               ['dark','Dark',
+                'The same system on navy, for reading at night.'],
+               ['system','Match my system',
+                'Follows macOS, and follows it while the page is open — if '
+                +'the Mac turns dark at sunset, so does this. Right now that '
+                +'means '+(systemIsDark()?'dark':'light')+'.']]
               .map(([v,name,note])=>`
-              <label class="topt${PREFS.theme===v?' picked':''}">
-                <input type="radio" name="theme" value="${esc(v)}"
-                  ${PREFS.theme===v?'checked':''}
-                  onchange="setPref('theme',this.value)">
+              <label class="topt${PREFS.appearance===v?' picked':''}">
+                <input type="radio" name="appearance" value="${esc(v)}"
+                  ${PREFS.appearance===v?'checked':''}
+                  onchange="setPref('appearance',this.value)">
                 <span><b>${esc(name)}</b><span class="d">${esc(note)}</span></span>
               </label>`).join('')}
           </div>
