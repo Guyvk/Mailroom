@@ -577,6 +577,13 @@ TEMPLATE = r"""<!doctype html>
   src:local('JetBrains Mono'),local('JetBrainsMono-Regular');font-display:swap}
 @font-face{font-family:'Hanken Grotesk';font-style:normal;font-weight:100 900;
   src:local('Hanken Grotesk'),local('HankenGrotesk-Regular');font-display:swap}
+/* Asked for by the Kinetic Utility theme below, and not installed here, so
+   this resolves to Inter. Declared anyway: if Geist is ever installed the
+   theme picks it up with no change to this file, and the local() rule keeps
+   the no-network guarantee either way. */
+@font-face{font-family:'Geist';font-style:normal;font-weight:100 900;
+  src:local('Geist'),local('Geist-Regular'),local('GeistVariable');
+  font-display:swap}
 
 :root{
   /* Declared, not implied. Without this the browser assumes a light page
@@ -621,13 +628,262 @@ TEMPLATE = r"""<!doctype html>
   --indigo-fill:rgba(99,102,241,.15);
   --error-fill:rgba(255,180,171,.12);
 
+  /* The three accent families that were spelled out in the rules rather
+     than named: the amber of a warning, the green of something done or
+     due, and WhatsApp's green. Each is an RGB triple as well as a
+     colour, because the rules mix them at eight different alphas and one
+     token per alpha would be a worse list than the one it replaced.
+     Values unchanged; a light page needs darker text for all three, and
+     that is a theme's business, not a rule's.
+
+     One of these is a fix, not a rename. `.rev .cm i` and `.rev .note`
+     in the review dialog already said `color:var(--warn)` and nothing
+     ever defined it, so the declaration was dropped and both inherited
+     their colour instead of going amber. Defining the token here is what
+     they were always asking for. */
+  --warn:#f5c563;        --warn-rgb:245,197,99;
+  --good-rgb:126,231,183;
+  --chat-ink:#5ee08d;    --chat-rgb:37,211,102;
+  --indigo-ink:#a5a7f8;  --indigo-ink-dim:#8f92e8;
+  --primary-hover:#e2e2e2;
+  --tick-off:#3a3a3a;
+  --muted-dim:#6b6b6b;
+
   --r-sm:4px; --r:8px; --r-md:12px; --r-lg:16px;
+  /* The pill radius is a token because it is the one shape decision the
+     two design systems disagree about outright: this one rounds a filter
+     or a tab all the way, Kinetic Utility squares it off at 4px. Seventeen
+     places used to say 9999px; now they say what they mean, and a theme
+     answers it once. */
+  --r-pill:9999px;
+
+  /* Surfaces that were written as literal rgba because they sit over
+     something rather than beside it. Each is the value it has always
+     been, named so a theme can restate it — a light page cannot use a
+     white focus ring or a near-black glass header. */
+  --header-bg:rgba(19,19,19,.8);
+  --header-bg-strong:rgba(19,19,19,.88);
+  --focus-ring:rgba(255,255,255,.06);
+  --accent-ring:rgba(0,229,153,.18);
+  --accent-ring-soft:rgba(0,229,153,.1);
+  --accent-glow:rgba(0,229,153,.08);
+  --hair:rgba(255,255,255,.045);
+  --scrim:rgba(0,0,0,.62);
+  --scrim-strong:rgba(0,0,0,.7);
+  --code-fill:rgba(0,0,0,.28);
+  --pop-shadow:0 8px 28px rgba(0,0,0,.42);
+  /* Everything that floats over the page rather than sitting in it —
+     toasts, reminders, the bulk bar, the drawer. They were written as
+     literal near-blacks because there was only ever one ground to float
+     over; on a light page they stayed dark and took their text with
+     them. Same values as before, named. */
+  --float:rgba(23,23,23,.94);
+  --float-warn:rgba(30,26,18,.95);
+  --float-bad:rgba(32,20,20,.95);
+  --float-rem:rgba(23,28,26,.95);
+  --float-accent:rgba(23,36,30,.86);
+  --float-accent-line:rgba(0,229,153,.35);
+  --float-foot:rgba(14,14,14,.6);
+  /* Bucket dots are coloured from classify.py, which picked values that
+     read against a dark ground. On a light one the pale ones vanish, so a
+     theme can ask for a containing edge. Nothing here by default. */
+  --dot-edge:none;
 
   --font-display:'Hanken Grotesk','Inter',-apple-system,BlinkMacSystemFont,
     'Helvetica Neue',sans-serif;
   --font-body:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',
     'Helvetica Neue',sans-serif;
   --font-mono:'JetBrains Mono',ui-monospace,'SF Mono',Menlo,monospace;
+}
+
+/* ==================================================================
+   KINETIC UTILITY — a second skin, and how to take it off again
+
+   Everything above is the original page and is untouched: no theme
+   selected means `:root` alone applies, byte for byte what it always
+   was. A theme is nothing but an override block keyed on
+   `<html data-theme>`, so reverting is one click in Settings → Display,
+   and removing the design outright is deleting the two blocks below and
+   the `theme` preference. Nothing in the page's markup, layout or
+   behaviour knows which theme is on.
+
+   The system is Kinetic Utility (design/kinetic_utility/DESIGN.md):
+   modern-minimal, high-density, structural rather than decorative.
+   Corners come in to 4px, surfaces separate by 1px outlines rather than
+   shadows, and the accent narrows to one action blue used only for
+   things you can press.
+
+   Two deliberate departures, both for reasons this file already holds:
+
+   1. Geist is declared but not fetched. The system asks for Geist; it is
+      not installed on this machine and this page makes zero network
+      requests by design, so it is listed with local() only and falls
+      through to Inter — the same treatment Hanken Grotesk already gets
+      above. JetBrains Mono, which the system also asks for, is installed
+      and renders as specified.
+
+   2. The dark variant is navy, not the near-black the prose names. The
+      system's own token map puts its dark surface at #213145 with
+      #eaf1ff on it, and a near-black would land within a few points of
+      the original theme above — a second skin that looks like the first
+      one with square corners is not worth having.
+   ================================================================== */
+
+:root[data-theme="kinetic"]{
+  color-scheme:light;
+
+  /* Surfaces read by role, not by name. In the original the ladder steps
+     down from the ground; here it steps up, so a card is white on a faint
+     blue-grey page and a recessed well is the one that tints. The steps
+     are small on purpose — this system separates panels with a 1px
+     outline, and tonal shifts that did the work themselves would fight
+     it. */
+  --bg:#f8f9ff;
+  --surface-lowest:#eff4ff;
+  --surface:#ffffff;
+  --surface-high:#f4f7ff;
+  --surface-highest:#e5eeff;
+  --border:#e2e8f0;
+  --border-strong:#c6c6cd;
+  --btn-line:#94a3b8;
+  --btn-line-hover:#475569;
+  --btn-fill:#ffffff;
+
+  --ink:#0f172a;
+  --muted:#64748b;
+  --muted-bright:#334155;
+
+  /* One accent, and it means "you can press this". The original's mint
+     carried both "live" and "interactive"; the system reserves its blue
+     strictly for intent, so both roles resolve to the same blue rather
+     than inventing a second colour for the first. */
+  --primary:#0f172a;
+  --on-primary:#ffffff;
+  --mint:#2563eb;
+  --mint-bright:#1d4ed8;
+  --indigo:#2563eb;
+  --error:#ba1a1a;
+
+  --mint-fill:rgba(37,99,235,.10);
+  --indigo-fill:rgba(37,99,235,.12);
+  --error-fill:rgba(186,26,26,.09);
+
+  /* Amber keeps its hue for fills and goes brown for text, because
+     #f5c563 on a white card is a colour you can see but not read. Green
+     follows the accent for the same reason mint did: this system spends
+     one colour on "you can act on this", and a blue border under green
+     text would be two. WhatsApp keeps its own green — it is a fact about
+     where the message came from, not a state of ours. */
+  --warn:#92400e;        --warn-rgb:202,138,4;
+  --good-rgb:37,99,235;
+  --chat-ink:#15803d;    --chat-rgb:22,163,74;
+  --indigo-ink:#4338ca;  --indigo-ink-dim:#6366f1;
+  --primary-hover:#1e293b;
+  --tick-off:#cbd5e1;
+  --muted-dim:#94a3b8;
+
+  --header-bg:rgba(248,249,255,.85);
+  --header-bg-strong:rgba(248,249,255,.92);
+  /* A white focus ring is invisible on a white card. The system asks for
+     the action blue at high contrast, which is what this is. */
+  --focus-ring:rgba(37,99,235,.18);
+  --accent-ring:rgba(37,99,235,.22);
+  --accent-ring-soft:rgba(37,99,235,.12);
+  --accent-glow:rgba(37,99,235,.10);
+  --hair:rgba(15,23,42,.07);
+  --scrim:rgba(15,23,42,.35);
+  --scrim-strong:rgba(15,23,42,.45);
+  --code-fill:rgba(15,23,42,.06);
+  /* Level 2 is a sharp 4px block, not an ambient blur — the system
+     rejects fuzzy elevation outright. */
+  --pop-shadow:0 4px 0 0 rgba(15,23,42,.06);
+  --dot-edge:inset 0 0 0 1px rgba(15,23,42,.22);
+
+  /* Floating surfaces go light too, or a toast arrives as a black slab
+     with dark text on it. Near-white rather than white, so a thing over
+     the page still reads as over it. */
+  --float:rgba(255,255,255,.96);
+  --float-warn:rgba(255,251,240,.97);
+  --float-bad:rgba(255,245,244,.97);
+  --float-rem:rgba(246,249,255,.97);
+  --float-accent:rgba(239,244,255,.94);
+  --float-accent-line:rgba(37,99,235,.35);
+  --float-foot:rgba(239,244,255,.7);
+
+  --r-sm:2px; --r:4px; --r-md:6px; --r-lg:8px;
+  --r-pill:4px;
+
+  --font-display:'Geist','Inter',-apple-system,BlinkMacSystemFont,
+    'Helvetica Neue',sans-serif;
+  --font-body:'Geist','Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',
+    'Helvetica Neue',sans-serif;
+}
+
+:root[data-theme="kinetic-dark"]{
+  color-scheme:dark;
+
+  --bg:#0d1420;
+  --surface-lowest:#0a1019;
+  --surface:#131c2b;
+  --surface-high:#1a2537;
+  --surface-highest:#223146;
+  --border:#243247;
+  --border-strong:#33455f;
+  --btn-line:#3d5170;
+  --btn-line-hover:#6b83a6;
+  --btn-fill:#16202f;
+
+  --ink:#eaf1ff;
+  --muted:#8fa3bd;
+  --muted-bright:#c3d2e6;
+
+  --primary:#ffffff;
+  --on-primary:#0d1420;
+  --mint:#5b8dff;
+  --mint-bright:#8ab0ff;
+  --indigo:#5b8dff;
+  --error:#ffb4ab;
+
+  --mint-fill:rgba(91,141,255,.16);
+  --indigo-fill:rgba(91,141,255,.18);
+  --error-fill:rgba(255,180,171,.12);
+
+  --warn:#f5c563;        --warn-rgb:245,197,99;
+  --good-rgb:91,141,255;
+  --chat-ink:#5ee08d;    --chat-rgb:37,211,102;
+  --indigo-ink:#a9c1ff;  --indigo-ink-dim:#7d9ce0;
+  --primary-hover:#e2e2e2;
+  --tick-off:#31435c;
+  --muted-dim:#5f7593;
+
+  --header-bg:rgba(13,20,32,.82);
+  --header-bg-strong:rgba(13,20,32,.9);
+  --focus-ring:rgba(91,141,255,.28);
+  --accent-ring:rgba(91,141,255,.30);
+  --accent-ring-soft:rgba(91,141,255,.16);
+  --accent-glow:rgba(91,141,255,.12);
+  --hair:rgba(234,241,255,.06);
+  --scrim:rgba(4,8,14,.66);
+  --scrim-strong:rgba(4,8,14,.76);
+  --code-fill:rgba(4,8,14,.45);
+  --pop-shadow:0 4px 0 0 rgba(0,0,0,.35);
+  --dot-edge:none;
+
+  --float:rgba(19,28,43,.95);
+  --float-warn:rgba(35,29,18,.96);
+  --float-bad:rgba(40,23,23,.96);
+  --float-rem:rgba(19,28,43,.96);
+  --float-accent:rgba(22,32,47,.9);
+  --float-accent-line:rgba(91,141,255,.4);
+  --float-foot:rgba(10,16,25,.6);
+
+  --r-sm:2px; --r:4px; --r-md:6px; --r-lg:8px;
+  --r-pill:4px;
+
+  --font-display:'Geist','Inter',-apple-system,BlinkMacSystemFont,
+    'Helvetica Neue',sans-serif;
+  --font-body:'Geist','Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',
+    'Helvetica Neue',sans-serif;
 }
 
 *{box-sizing:border-box}
@@ -642,13 +898,13 @@ body{margin:0;background:var(--bg);color:var(--ink);
 
 /* ---- header: glassmorphism, per the elevation guidance ---- */
 header{position:sticky;top:0;z-index:10;
-  background:rgba(19,19,19,.8);backdrop-filter:blur(12px);
+  background:var(--header-bg);backdrop-filter:blur(12px);
   -webkit-backdrop-filter:blur(12px);
   border-bottom:1px solid var(--border);
   padding:14px 28px;display:flex;align-items:center;gap:16px;flex-wrap:wrap}
 h1{font:700 22px/1 var(--font-display);letter-spacing:-0.04em;margin:0}
 h1 span{color:var(--mint)}
-.chip{color:var(--muted);border:1px solid var(--border);border-radius:9999px;
+.chip{color:var(--muted);border:1px solid var(--border);border-radius:var(--r-pill);
   padding:6px 11px;background:var(--surface)}
 .chip.live{color:var(--mint);border-color:transparent;background:var(--mint-fill)}
 .spacer{margin-left:auto;color:var(--muted);font-size:13px;
@@ -661,7 +917,7 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
 
 /* ---- tabs ---- */
 .tabs{display:flex;gap:4px}
-.tab{border:1px solid transparent;background:none;border-radius:9999px;
+.tab{border:1px solid transparent;background:none;border-radius:var(--r-pill);
   padding:7px 15px;font:500 14px/1 var(--font-body);color:var(--muted);
   cursor:pointer;transition:color .12s,background .12s,border-color .12s}
 .tab:hover{color:var(--ink)}
@@ -686,7 +942,7 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
 .pills{display:flex;flex-wrap:nowrap;gap:6px;margin-bottom:8px;
   overflow-x:auto}
 .pill{display:flex;align-items:center;gap:7px;border:1px solid var(--btn-line);
-  background:var(--surface);border-radius:9999px;padding:0 11px;
+  background:var(--surface);border-radius:var(--r-pill);padding:0 11px;
   font:400 14px/1 var(--font-body);color:var(--ink);white-space:nowrap;
   flex:0 1 auto;min-width:0;
   transition:border-color .12s,background .12s}
@@ -700,7 +956,10 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
 .pill .dot{width:9px;height:9px;border-radius:50%;padding:0;flex:none;
   border:1.5px solid;cursor:pointer;transition:background .12s}
 .pill .dot:hover{transform:scale(1.25)}
-.dot{width:7px;height:7px;border-radius:50%}
+/* The edge is `none` unless a theme asks for one. Bucket colours come
+   from classify.py and were chosen against a dark ground; on a light one
+   the palest of them needs containing or it reads as a smudge. */
+.dot{width:7px;height:7px;border-radius:50%;box-shadow:var(--dot-edge)}
 .pill b{font-family:var(--font-mono);font-size:12px;font-weight:600;
   color:var(--muted);flex:none;font-variant-numeric:tabular-nums}
 
@@ -724,7 +983,7 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
 .bhead{position:sticky;top:var(--hdr,54px);z-index:6;
   display:flex;align-items:center;gap:11px;flex-wrap:wrap;
   margin:0 -10px;padding:10px;
-  background:rgba(19,19,19,.88);backdrop-filter:blur(12px);
+  background:var(--header-bg-strong);backdrop-filter:blur(12px);
   -webkit-backdrop-filter:blur(12px);
   border-bottom:1px solid transparent;transition:border-color .14s}
 /* Only once it has actually stuck. A rule under every heading all the time
@@ -750,7 +1009,7 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
    already explains why it was filed where it was — the correction belongs
    next to the reasoning it corrects. */
 .fixb{background:var(--btn-fill);border:1px solid var(--btn-line);
-  border-radius:9999px;
+  border-radius:var(--r-pill);
   color:var(--muted);cursor:pointer;margin-left:9px;padding:3px 10px;
   font:400 11px/1.5 var(--font-mono);letter-spacing:.06em;
   text-transform:uppercase}
@@ -767,7 +1026,7 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
 .fix .fb{display:flex;gap:5px;flex-wrap:nowrap;margin-bottom:12px}
 .fix .fb button{display:flex;align-items:center;gap:6px;cursor:pointer;
   background:var(--btn-fill);border:1px solid var(--btn-line);
-  border-radius:9999px;padding:7px 9px;color:var(--ink);
+  border-radius:var(--r-pill);padding:7px 9px;color:var(--ink);
   flex:0 1 auto;min-width:0;
   font:400 11.5px/1 var(--font-body);white-space:nowrap}
 .fix .fb button .nm{overflow:hidden;text-overflow:ellipsis;min-width:1.5em}
@@ -787,7 +1046,7 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
 /* A message sitting somewhere because you put it there, not because a rule
    guessed. Worth marking on the row: it is the one label on this page that
    came from a person. */
-.tag.moved{background:var(--indigo-fill);color:#a5a7f8}
+.tag.moved{background:var(--indigo-fill);color:var(--indigo-ink)}
 .corr{display:flex;align-items:center;gap:10px;padding:9px 0;
   border-bottom:1px solid var(--border);font-size:13px;flex-wrap:wrap}
 .corr:last-child{border-bottom:none}
@@ -831,24 +1090,24 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
 .hpill .hx:hover{color:var(--ink)}
 
 /* Warnings, in the same column and with the same standing as a reminder. */
-.toast.warn{border-color:rgba(245,197,99,.38);
-  background:rgba(30,26,18,.95)}
-.toast.warn .tt{color:#f5c563}
+.toast.warn{border-color:rgba(var(--warn-rgb),.38);
+  background:var(--float-warn)}
+.toast.warn .tt{color:var(--warn)}
 .toast.warn.bad{border-color:rgba(255,180,171,.42);
-  background:rgba(32,20,20,.95)}
+  background:var(--float-bad)}
 .toast.warn.bad .tt{color:var(--error)}
 .toast.warn .tx{font-size:12.5px}
 
 /* Reminders, in the toast stack, with no timer on them. */
-.toast.rem{border-color:rgba(126,231,183,.34);
-  background:rgba(23,28,26,.95)}
+.toast.rem{border-color:rgba(var(--good-rgb),.34);
+  background:var(--float-rem)}
 .toast.rem .tt{color:var(--mint)}
 .toast.rem .tt{flex-wrap:wrap}
 .toast.rem .rwhen{margin-left:auto;font:400 11px/1 var(--font-mono);
   color:var(--muted)}
 .toast.rem .tact{flex-wrap:wrap}
 .toast.rem .tx a{color:var(--ink);text-decoration:none;
-  border-bottom:1px solid rgba(126,231,183,.45)}
+  border-bottom:1px solid rgba(var(--good-rgb),.45)}
 .toast.rem .tx a:hover{border-bottom-color:var(--mint)}
 
 /* Warnings, listed in Settings whether or not they are showing. */
@@ -858,7 +1117,7 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
 .wrow.off{opacity:.55}
 .wrow .wtag{font:400 10.5px/1 var(--font-mono);letter-spacing:.08em;
   text-transform:uppercase;color:var(--muted);border:1px solid var(--border);
-  border-radius:9999px;padding:3px 7px;margin-left:6px}
+  border-radius:var(--r-pill);padding:3px 7px;margin-left:6px}
 .wrow .btn{flex:none;font-size:12px;padding:6px 12px}
 
 .msg{background:var(--surface);border:1px solid var(--border);
@@ -867,7 +1126,7 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
 .msg:hover{border-color:var(--border-strong)}
 /* Interactive glow instead of a shadow, per the elevation guidance. */
 .msg.hot{border-color:rgba(0,229,153,.35);
-  box-shadow:0 0 0 1px rgba(0,229,153,.08)}
+  box-shadow:0 0 0 1px var(--accent-glow)}
 .msg.hot:hover{border-color:var(--mint)}
 .row{display:flex;gap:14px;align-items:flex-start;
   padding:var(--row-pad,15px) 17px;cursor:pointer}
@@ -877,9 +1136,9 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
 .mid{min-width:0;flex:1}
 .top{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .who{font-weight:600;color:var(--primary)}
-.tag{padding:4px 9px;border-radius:9999px;background:var(--surface-highest);
+.tag{padding:4px 9px;border-radius:var(--r-pill);background:var(--surface-highest);
   color:var(--muted)}
-.tag.acct{background:var(--indigo-fill);color:#a5a7f8}
+.tag.acct{background:var(--indigo-fill);color:var(--indigo-ink)}
 .tag.red{background:var(--error-fill);color:var(--error)}
 .tag.unread{background:var(--mint-fill);color:var(--mint)}
 .subj{margin-top:4px;color:var(--ink)}
@@ -962,7 +1221,7 @@ pre.txt{white-space:pre-wrap;word-wrap:break-word;
    you", and a candidate has not earned it. */
 .crmblock.guess{border-left-color:var(--muted)}
 .crm-guess{font-family:var(--font-mono);font-size:11px;font-weight:600;
-  letter-spacing:.1em;text-transform:uppercase;color:#f5c563;
+  letter-spacing:.1em;text-transform:uppercase;color:var(--warn);
   margin-bottom:6px}
 
 /* ---- redaction ---- */
@@ -990,7 +1249,7 @@ footer code,code.path{background:var(--surface-highest);padding:2px 6px;
   color:var(--ink);transition:border-color .12s,box-shadow .12s}
 .toolbar input[type=search]{flex:1;min-width:220px}
 .toolbar input[type=search]:focus,.toolbar select:focus{outline:none;
-  border-color:var(--primary);box-shadow:0 0 0 3px rgba(255,255,255,.06)}
+  border-color:var(--primary);box-shadow:0 0 0 3px var(--focus-ring)}
 .count{color:var(--muted);font:400 12px/1 var(--font-mono)}
 /* No overflow:hidden — it would make the sticky header inside inert.
    Corners are rounded on the header and the last row instead. */
@@ -1010,9 +1269,9 @@ footer code,code.path{background:var(--surface-highest);padding:2px 6px;
 .bulk{display:none;align-items:center;gap:10px;padding:11px 15px;
   position:fixed;bottom:20px;left:50%;transform:translateX(-50%);
   width:min(1044px,calc(100vw - 32px));z-index:15;
-  background:rgba(23,36,30,.86);backdrop-filter:blur(14px);
+  background:var(--float-accent);backdrop-filter:blur(14px);
   -webkit-backdrop-filter:blur(14px);
-  border:1px solid rgba(0,229,153,.35);border-radius:var(--r-md);
+  border:1px solid var(--float-accent-line);border-radius:var(--r-md);
   flex-wrap:wrap}
 .bulk.on{display:flex}
 /* Room for the bar so it never covers content. The footer is a sibling of
@@ -1042,7 +1301,7 @@ input[type=checkbox]::after{
 input[type=checkbox]:checked{border-color:var(--mint)}
 input[type=checkbox]:checked::after{transform:rotate(-45deg) scale(1)}
 input[type=checkbox]:focus-visible{outline:none;
-  box-shadow:0 0 0 3px rgba(0,229,153,.18)}
+  box-shadow:0 0 0 3px var(--accent-ring)}
 .selbox{cursor:pointer}
 /* The hit target is grown with an absolutely positioned pseudo-element
    rather than with padding, so it stays generous without widening the
@@ -1054,7 +1313,7 @@ input[type=checkbox]:focus-visible{outline:none;
   font-family:var(--font-mono);font-size:11px;letter-spacing:.08em;
   text-transform:uppercase;cursor:pointer;user-select:none}
 .tick{color:var(--mint);flex:none;font-size:13px}
-.tick.off{color:#3a3a3a}
+.tick.off{color:var(--tick-off)}
 
 /* One grid definition shared by the header and every row, so the columns
    line up by construction rather than by keeping two sets of widths in
@@ -1092,7 +1351,7 @@ input[type=checkbox]:focus-visible{outline:none;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .crow .ad{color:var(--muted-bright);font:400 12px/1.4 var(--font-mono);
   min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.crow .ad.none{color:#6b6b6b;font-style:italic;font-family:var(--font-body)}
+.crow .ad.none{color:var(--muted-dim);font-style:italic;font-family:var(--font-body)}
 .crow .st{display:flex;gap:6px;justify-content:flex-end;min-width:0;
   overflow:hidden}
 
@@ -1101,13 +1360,13 @@ input[type=checkbox]:focus-visible{outline:none;
                                      minmax(0,1.4fr) 96px}
   .crow .co,.chead .co{display:none}
 }
-.edited{background:var(--indigo-fill);color:#a5a7f8;border-radius:9999px;
+.edited{background:var(--indigo-fill);color:var(--indigo-ink);border-radius:var(--r-pill);
   padding:4px 9px;flex:none}
-.met{background:var(--mint-fill);color:var(--mint);border-radius:9999px;
+.met{background:var(--mint-fill);color:var(--mint);border-radius:var(--r-pill);
   padding:4px 9px;flex:none}
 .new-tag{background:rgba(198,198,199,.14);color:var(--muted-bright);
-  border-radius:9999px;padding:4px 9px;flex:none}
-.merge-tag{background:var(--indigo-fill);color:#a5a7f8;border-radius:9999px;
+  border-radius:var(--r-pill);padding:4px 9px;flex:none}
+.merge-tag{background:var(--indigo-fill);color:var(--indigo-ink);border-radius:var(--r-pill);
   padding:4px 9px;flex:none}
 .choices{display:grid;gap:7px;margin:4px 0 6px}
 .choice{display:flex;gap:10px;align-items:flex-start;padding:9px 11px;
@@ -1119,10 +1378,10 @@ input[type=checkbox]:focus-visible{outline:none;
   font-family:var(--font-mono);margin-top:3px;overflow-wrap:anywhere}
 
 /* ---- drawer: glassmorphism ---- */
-.scrim{position:fixed;inset:0;background:rgba(0,0,0,.62);display:none;z-index:20}
+.scrim{position:fixed;inset:0;background:var(--scrim);display:none;z-index:20}
 .scrim.on{display:block}
 .drawer{position:fixed;top:0;right:0;bottom:0;width:min(480px,92vw);
-  background:rgba(23,23,23,.92);backdrop-filter:blur(14px);
+  background:var(--float);backdrop-filter:blur(14px);
   -webkit-backdrop-filter:blur(14px);
   border-left:1px solid var(--border);z-index:21;
   transform:translateX(100%);transition:transform .2s cubic-bezier(.4,0,.2,1);
@@ -1162,7 +1421,7 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
   font:400 14px/1.5 var(--font-body);background:var(--surface-lowest);
   color:var(--ink);transition:border-color .12s,box-shadow .12s}
 .f input:not([type=checkbox]):focus,.f textarea:focus,.f select:focus{outline:none;
-  border-color:var(--primary);box-shadow:0 0 0 3px rgba(255,255,255,.06)}
+  border-color:var(--primary);box-shadow:0 0 0 3px var(--focus-ring)}
 .f textarea{min-height:80px;resize:vertical;font-size:13px}
 .f .hint{font-size:12px;color:var(--muted);margin-top:4px}
 
@@ -1190,8 +1449,8 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
    alone for a button: its border already carries whether it is on, and
    overwriting that would lose the state to show the change. */
 .f.changed input,.f.changed textarea,.f.changed select{
-  border-color:var(--mint);box-shadow:0 0 0 3px rgba(0,229,153,.1)}
-.f.changed .btn{box-shadow:0 0 0 3px rgba(0,229,153,.1)}
+  border-color:var(--mint);box-shadow:0 0 0 3px var(--accent-ring-soft)}
+.f.changed .btn{box-shadow:0 0 0 3px var(--accent-ring-soft)}
 /* ---- view mode ---------------------------------------------------------
    The panel opens showing the contact, not a form. Reading is what you do
    most; a screen of input boxes makes you parse widgets to find a phone
@@ -1200,7 +1459,7 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 .vsub{color:var(--muted-bright);font-size:14px;margin:-6px 0 18px}
 .vsub .at{color:var(--muted)}
 .vrow{display:grid;grid-template-columns:104px 1fr;gap:4px 14px;
-  padding:7px 0;border-bottom:1px solid rgba(255,255,255,.045);
+  padding:7px 0;border-bottom:1px solid var(--hair);
   font-size:13.5px;align-items:baseline}
 .vrow:last-of-type{border-bottom:0}
 .vrow dt{color:var(--muted);font-family:var(--font-mono);font-size:11px;
@@ -1240,7 +1499,7 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
   margin-bottom:8px;font-size:13px;background:var(--surface-lowest)}
 .cand .ce{font-family:var(--font-mono);font-size:12px;color:var(--ink)}
 .dfoot{border-top:1px solid var(--border);padding:16px 24px;display:flex;
-  gap:9px;align-items:center;background:rgba(14,14,14,.6)}
+  gap:9px;align-items:center;background:var(--float-foot)}
 .dstate{color:var(--muted);font:400 11px/1 var(--font-mono);
   letter-spacing:.06em;margin-left:auto;text-transform:uppercase}
 
@@ -1253,7 +1512,7 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
   background:var(--surface-highest)}
 .btn.primary{background:var(--primary);border-color:var(--primary);
   color:var(--on-primary);font-weight:600}
-.btn.primary:hover:not(:disabled){background:#e2e2e2;border-color:#e2e2e2}
+.btn.primary:hover:not(:disabled){background:var(--primary-hover);border-color:var(--primary-hover)}
 .btn:disabled{opacity:.35;cursor:default}
 /* A button that holds a state rather than firing and forgetting. Mint-on,
    the same language Handled uses in the digest, so "this is switched on"
@@ -1261,7 +1520,7 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 .btn.on{border-color:rgba(0,229,153,.45);color:var(--mint);
   background:var(--mint-fill)}
 .btn.on:hover:not(:disabled){border-color:var(--mint);
-  background:rgba(0,229,153,.18)}
+  background:var(--accent-ring)}
 .cand button{margin-top:8px;font-size:12px;padding:5px 11px;
   font-family:var(--font-mono);letter-spacing:.04em}
 
@@ -1286,7 +1545,7 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
    the whole column lines up. Centred, because the head is one line of
    copy and one button and there is nothing to align to the top of. */
 .thead .acts{align-self:center;flex-direction:row;margin-right:11px}
-.tag.count{background:rgba(126,231,183,.10);color:var(--mint)}
+.tag.count{background:rgba(var(--good-rgb),.10);color:var(--mint)}
 /* Folded by default. The head is the newest message in the thread and is
    a summary of it; opening one is a decision, the way opening a message
    is. */
@@ -1334,10 +1593,10 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
    every page over, including the two with nothing in the column, and a
    layout that shifts depending on whether you have a reminder is worse
    than a card overlapping a margin. */
-.toast{pointer-events:auto;background:rgba(23,23,23,.94);
+.toast{pointer-events:auto;background:var(--float);
   backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
   border:1px solid var(--border-strong);border-radius:var(--r);
-  padding:12px 14px;box-shadow:0 8px 28px rgba(0,0,0,.42);
+  padding:12px 14px;box-shadow:var(--pop-shadow);
   animation:toastin .16s cubic-bezier(.4,0,.2,1)}
 .toast.out{opacity:0;transform:translateX(-8px);transition:opacity .18s,
   transform .18s}
@@ -1347,9 +1606,9 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
   display:flex;align-items:center;gap:8px}
 .toast .tx{font-size:13px;color:var(--muted);margin-top:4px;line-height:1.5;
   white-space:pre-wrap;max-height:150px;overflow:auto}
-.toast .tx code{background:rgba(0,0,0,.3);padding:1px 5px;
+.toast .tx code{background:var(--code-fill);padding:1px 5px;
   border-radius:var(--r-sm);font-size:12px}
-.toast.ok{border-color:rgba(126,231,183,.42)}
+.toast.ok{border-color:rgba(var(--good-rgb),.42)}
 .toast.ok .tt{color:var(--mint)}
 .toast.bad{border-color:rgba(255,180,171,.42)}
 .toast.bad .tt{color:var(--error)}
@@ -1375,9 +1634,9 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
   min-height:26px;letter-spacing:.04em}
 /* The four are this message's own words rather than the standard four.
    A tint, not a badge: worth knowing, not worth announcing. */
-.msg.written .rscaf .act{border-color:rgba(126,231,183,.28)}
-.act.drafter{border-color:rgba(126,231,183,.4);color:var(--mint)}
-.act.drafter:hover:not(:disabled){background:rgba(126,231,183,.10);
+.msg.written .rscaf .act{border-color:rgba(var(--good-rgb),.28)}
+.act.drafter{border-color:rgba(var(--good-rgb),.4);color:var(--mint)}
+.act.drafter:hover:not(:disabled){background:rgba(var(--good-rgb),.10);
   border-color:var(--mint)}
 .redwrap{display:none}
 .redwrap.on{display:block}
@@ -1398,8 +1657,8 @@ button.tag.red:hover{border-color:var(--error)}
   font:400 14px/1.6 var(--font-body);resize:vertical;box-sizing:border-box}
 .rtext:focus{outline:none;border-color:var(--mint)}
 .ractions{display:flex;gap:6px;align-items:center;margin-top:9px;flex-wrap:wrap}
-.act.send{border-color:rgba(126,231,183,.45);color:var(--mint)}
-.act.send:hover{background:rgba(126,231,183,.10)}
+.act.send{border-color:rgba(var(--good-rgb),.45);color:var(--mint)}
+.act.send:hover{background:rgba(var(--good-rgb),.10)}
 .rto{font-family:var(--font-mono);font-size:11px;color:var(--muted);
   margin-left:auto;text-align:right;line-height:1.6}
 .msg.done{opacity:.42}
@@ -1426,8 +1685,8 @@ button.tag.red:hover{border-color:var(--error)}
   background .12s}
 .act:hover{border-color:var(--btn-line-hover);color:var(--ink);
   background:var(--surface-highest)}
-.act.tick.on{border-color:rgba(126,231,183,.45);color:var(--mint);
-  background:rgba(126,231,183,.08)}
+.act.tick.on{border-color:rgba(var(--good-rgb),.45);color:var(--mint);
+  background:rgba(var(--good-rgb),.08)}
 .act:disabled{opacity:.5;cursor:default}
 .triage{display:flex;gap:10px;align-items:center;flex-wrap:wrap;
   margin:0 0 16px;font-size:13px;color:var(--muted)}
@@ -1437,10 +1696,10 @@ button.tag.red:hover{border-color:var(--error)}
   border-radius:var(--r);margin-top:20px;font-size:14px;
   border:1px solid rgba(255,180,171,.3);background:var(--error-fill);
   color:var(--error)}
-.hbar.due{border-color:rgba(126,231,183,.30);
-  background:rgba(126,231,183,.07)}
+.hbar.due{border-color:rgba(var(--good-rgb),.30);
+  background:rgba(var(--good-rgb),.07)}
 .hbar.due a{color:var(--fg);text-decoration:none;border-bottom:1px solid
-  rgba(126,231,183,.45);cursor:pointer}
+  rgba(var(--good-rgb),.45);cursor:pointer}
 .hbar.due a:hover{border-bottom-color:var(--mint)}
 .hbar .when{color:var(--mint);margin-left:8px}
 .hbar .who{color:var(--muted);margin-left:8px}
@@ -1449,11 +1708,11 @@ button.tag.red:hover{border-color:var(--error)}
 .hbar .hacts .act{padding:2px 9px;font-size:11px}
 .hbar .hdet{display:flex;align-items:center;flex-wrap:wrap;gap:2px}
 .hbar .hdet .hacts{margin-left:auto}
-.hbar.warn{border-color:rgba(245,197,99,.32);
-  background:rgba(245,197,99,.1);color:#f5c563}
+.hbar.warn{border-color:rgba(var(--warn-rgb),.32);
+  background:rgba(var(--warn-rgb),.1);color:var(--warn)}
 .hbar b{display:block;margin-bottom:2px}
 .hbar .hdet{color:var(--muted-bright);font-size:13px;margin-top:3px}
-.hbar code{background:rgba(0,0,0,.28);padding:1px 5px;border-radius:var(--r-sm);
+.hbar code{background:var(--code-fill);padding:1px 5px;border-radius:var(--r-sm);
   font-family:var(--font-mono);font-size:12px}
 
 /* ---- health, folded up -------------------------------------------------
@@ -1472,10 +1731,10 @@ button.tag.red:hover{border-color:var(--error)}
    a footnote, it is what the page cannot show you. */
 .hrow{display:flex;gap:8px;flex-wrap:wrap;margin-top:18px;align-items:flex-start}
 details.hpill{border:1px solid rgba(255,180,171,.3);background:var(--error-fill);
-  color:var(--error);border-radius:9999px;font-size:13px;max-width:100%}
+  color:var(--error);border-radius:var(--r-pill);font-size:13px;max-width:100%}
 details.hpill[open]{border-radius:var(--r);flex:1 1 100%;padding-bottom:11px}
-details.hpill.warn{border-color:rgba(245,197,99,.32);
-  background:rgba(245,197,99,.1);color:#f5c563}
+details.hpill.warn{border-color:rgba(var(--warn-rgb),.32);
+  background:rgba(var(--warn-rgb),.1);color:var(--warn)}
 details.hpill summary{cursor:pointer;padding:7px 14px;display:flex;
   align-items:center;gap:8px;list-style:none;user-select:none;
   font-weight:500}
@@ -1488,7 +1747,7 @@ details.hpill[open] summary::after{transform:rotate(-135deg) translate(-2px,-2px
 details.hpill .hbody{padding:2px 15px 0 15px;color:var(--muted-bright);
   font-size:13px;line-height:1.55}
 details.hpill .hdet{margin-top:4px}
-details.hpill code{background:rgba(0,0,0,.28);padding:1px 5px;
+details.hpill code{background:var(--code-fill);padding:1px 5px;
   border-radius:var(--r-sm);font-family:var(--font-mono);font-size:12px}
 
 /* ---- redaction, folded up ---------------------------------------------
@@ -1502,7 +1761,7 @@ details.hpill code{background:rgba(0,0,0,.28);padding:1px 5px;
    click away, and the marker in the text stays exactly as visible as it
    was. */
 details.redbox{background:var(--error-fill);
-  border:1px solid rgba(255,180,171,.22);border-radius:9999px;
+  border:1px solid rgba(255,180,171,.22);border-radius:var(--r-pill);
   margin:16px 0;font-size:13px;color:var(--error);display:inline-block;
   max-width:100%}
 details.redbox[open]{border-radius:var(--r);display:block;padding-bottom:11px}
@@ -1547,9 +1806,9 @@ details.cred[open] summary{border-bottom:1px solid var(--border);
    worth knowing without opening anything. */
 .cstate{font-family:var(--font-mono);font-size:11px;font-weight:600;
   letter-spacing:.08em;text-transform:uppercase;padding:4px 9px;
-  border-radius:9999px}
+  border-radius:var(--r-pill)}
 .cstate.ready{background:var(--mint-fill);color:var(--mint)}
-.cstate.part{background:rgba(245,197,99,.12);color:#f5c563}
+.cstate.part{background:rgba(var(--warn-rgb),.12);color:var(--warn)}
 .cstate.none{background:var(--error-fill);color:var(--error)}
 
 /* Adding one. A form rather than a line in accounts.yaml, but the same
@@ -1581,11 +1840,11 @@ details.cred[open] summary{border-bottom:1px solid var(--border);
   border-radius:var(--r);background:var(--surface-lowest);color:var(--ink);
   font:400 14px/1.4 var(--font-body)}
 .cf input:focus{outline:none;border-color:var(--primary);
-  box-shadow:0 0 0 3px rgba(255,255,255,.06)}
+  box-shadow:0 0 0 3px var(--focus-ring)}
 .cf .cd{color:var(--muted);font-size:12px;margin-top:5px;line-height:1.45}
 .cf .cset{color:var(--mint);font-family:var(--font-mono);font-size:11px;
   letter-spacing:.06em;text-transform:uppercase}
-.cf .cmiss{color:#f5c563;font-family:var(--font-mono);font-size:11px;
+.cf .cmiss{color:var(--warn);font-family:var(--font-mono);font-size:11px;
   letter-spacing:.06em;text-transform:uppercase}
 .cactions{display:flex;gap:9px;align-items:center;flex-wrap:wrap;
   margin-top:14px}
@@ -1645,20 +1904,20 @@ details.cred[open] summary{border-bottom:1px solid var(--border);
 ul.pbul{margin:9px 0 0;padding-left:17px;color:var(--ink)}
 ul.pbul li{margin-bottom:5px}
 .pchips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
-.pchip{background:var(--indigo-fill);color:#c3c4fb;border-radius:9999px;
+.pchip{background:var(--indigo-fill);color:var(--indigo-ink);border-radius:var(--r-pill);
   padding:4px 10px;font-size:12px}
-.pchip i{color:#8f92e8;font-style:normal;font-family:var(--font-mono);
+.pchip i{color:var(--indigo-ink-dim);font-style:normal;font-family:var(--font-mono);
   font-size:10px;letter-spacing:.08em;text-transform:uppercase;margin-right:5px}
 .pline{margin-top:7px;font-size:13px;color:var(--muted-bright)}
 .pline i{color:var(--muted);font-style:normal;font-family:var(--font-mono);
   font-size:10px;letter-spacing:.08em;text-transform:uppercase;margin-right:6px}
-.chat-tag{background:rgba(37,211,102,.14);color:#5ee08d;border-radius:9999px;
+.chat-tag{background:rgba(var(--chat-rgb),.14);color:var(--chat-ink);border-radius:var(--r-pill);
   padding:4px 9px;flex:none}
 
 /* ---- modal ----
    An in-page dialog rather than window.confirm(): the native one cannot be
    themed, and it is the one thing on the page that would still be light. */
-.mscrim{position:fixed;inset:0;background:rgba(0,0,0,.7);display:none;z-index:40}
+.mscrim{position:fixed;inset:0;background:var(--scrim-strong);display:none;z-index:40}
 .mscrim.on{display:block}
 /* A column with a fixed head and foot and a scrolling middle, capped at
    the height of the window. An apply plan is as long as the number of
@@ -1688,7 +1947,7 @@ ul.pbul li{margin-bottom:5px}
 .modal.wide .asec{max-height:none;overflow:visible}
 .rev .ch{border:1px solid var(--border);border-radius:var(--r-sm);
   padding:11px 13px;margin-bottom:8px;font-size:14px}
-.rev .ch.open{border-color:rgba(245,197,99,.42);background:rgba(245,197,99,.05)}
+.rev .ch.open{border-color:rgba(var(--warn-rgb),.42);background:rgba(var(--warn-rgb),.05)}
 .rev .ct{font-weight:600;color:var(--ink)}
 .rev .cm{color:var(--muted);font-size:12px;font-family:var(--font-mono);
   margin-top:2px}
@@ -1697,8 +1956,8 @@ ul.pbul li{margin-bottom:5px}
 .rev .pickrow{display:flex;gap:8px;margin-top:9px;align-items:center}
 .rev select{flex:1;min-width:0}
 .rev .note{color:var(--warn);font-size:12px;margin-top:7px}
-.rev .ch.staged{border-color:rgba(126,231,183,.5);
-  background:rgba(126,231,183,.06)}
+.rev .ch.staged{border-color:rgba(var(--good-rgb),.5);
+  background:rgba(var(--good-rgb),.06)}
 .rev .staged-note{color:var(--mint);font-size:12px;margin-top:7px}
 .rev .staged-note b{font-weight:600}
 .mfoot{display:flex;gap:9px;justify-content:flex-end;flex-wrap:wrap}
@@ -1706,7 +1965,7 @@ ul.pbul li{margin-bottom:5px}
 .btn.danger:hover:not(:disabled){background:var(--error-fill);
   border-color:var(--error)}
 .crow.gone{opacity:.5}
-.gone-tag{background:var(--error-fill);color:var(--error);border-radius:9999px;
+.gone-tag{background:var(--error-fill);color:var(--error);border-radius:var(--r-pill);
   padding:4px 9px;flex:none}
 
 /* ---- settings ---- */
@@ -1728,6 +1987,21 @@ ul.pbul li{margin-bottom:5px}
 .opt .t{font-size:14px;color:var(--ink)}
 .opt .d{font-size:13px;color:var(--muted);display:block}
 
+/* The design switch. Three radios drawn as rows so the one that is on is
+   readable at a glance — the point of the control is knowing which page
+   you are looking at, and being able to get back. */
+.opt.themes .t{width:100%}
+.tsw{display:flex;flex-direction:column;gap:6px;margin-top:10px}
+.topt{display:flex;gap:10px;align-items:flex-start;cursor:pointer;
+  border:1px solid var(--border);border-radius:var(--r);
+  padding:10px 12px;background:var(--surface);
+  transition:border-color .12s,background .12s}
+.topt:hover{border-color:var(--btn-line-hover);background:var(--surface-high)}
+.topt.picked{border-color:var(--mint);background:var(--mint-fill)}
+.topt input{margin:3px 0 0;accent-color:var(--mint);flex:none}
+.topt b{font-weight:600;font-size:14px;color:var(--ink);display:block}
+.topt .d{margin-top:2px}
+
 @media (max-width:720px){
   main,footer{padding-left:16px;padding-right:16px}
   header{padding:12px 16px;gap:10px}
@@ -1735,6 +2009,25 @@ ul.pbul li{margin-bottom:5px}
   .body{padding-left:17px}
 }
 </style>
+<script>
+/* The theme is applied here, in the head, before anything paints. The
+   preference lives in localStorage with the rest of them, but the script
+   that reads PREFS runs at the bottom of the page — by then the browser
+   has already drawn a screen, and the wrong one, which is a flash of the
+   old design on every single load. So this reads the one key it needs,
+   directly, and sets the attribute the theme blocks key on.
+
+   No theme, an unreadable store, or a name this page does not know all
+   land in the same place: the attribute is not set, and the page is the
+   original. That is the revert path, and it is also the failure path. */
+(function(){
+  try{
+    var p=JSON.parse(localStorage.getItem('mailroom.prefs.v1')||'{}');
+    if(p.theme==='kinetic'||p.theme==='kinetic-dark')
+      document.documentElement.setAttribute('data-theme',p.theme);
+  }catch(e){}
+})();
+</script>
 </head>
 <body>
 <header>
@@ -3337,10 +3630,23 @@ function saveJson(key,value){
 
 let EDITS = loadJson(EDIT_KEY,{});
 let DELETED = new Set(loadJson(DEL_KEY,[]));
+/* theme:'' is the original design. It is the default because a skin is a
+   preference and the page you had yesterday is the one you should get
+   today unless you asked otherwise. */
 let PREFS = Object.assign({density:'comfortable',showEvidence:true,
                            showHandled:false,healthOff:[],
-                           autoOpenings:true},
+                           autoOpenings:true,theme:''},
                           loadJson(PREF_KEY,{}));
+
+/* The whole of the design switch. The head script does this once before
+   first paint; this does it again when you change it, and the two agree
+   about what an unknown name means: no attribute, original page. */
+const THEMES=['','kinetic','kinetic-dark'];
+function applyTheme(){
+  const t=PREFS.theme;
+  if(THEMES.includes(t) && t) document.documentElement.setAttribute('data-theme',t);
+  else document.documentElement.removeAttribute('data-theme');
+}
 
 /* Contacts added by hand, and merges, live alongside the edits. All three
    are proposals against the build-time store: the page owns none of the
@@ -5154,10 +5460,10 @@ function drawContact(){
         ? `${(k.first_seen||'?').slice(0,10)} → ${(k.last_seen||'?').slice(0,10)}` : '';
       html+=`<div class="cand">
         <div class="ce">${esc(k.email)}</div>
-        <div style="color:#6b6560">${esc([k.confidence,
+        <div style="color:var(--muted)">${esc([k.confidence,
           k.message_count?k.message_count+' msgs':'',span]
           .filter(Boolean).join(' · '))}</div>
-        ${(k.evidence||[]).length?`<div style="color:#6b6560;margin-top:3px">${
+        ${(k.evidence||[]).length?`<div style="color:var(--muted);margin-top:3px">${
           esc(k.evidence.join(' / '))}</div>`:''}
         <button onclick="acceptCandidate('${esc(k.email)}')">Use this address</button>
       </div>`;
@@ -6150,6 +6456,7 @@ function setPref(key,value){
   PREFS[key]=value; saveJson(PREF_KEY,PREFS);
   document.body.style.setProperty('--row-pad',
     PREFS.density==='compact'?'8px':'15px');
+  if(key==='theme') applyTheme();
   if(key==='showHandled') render(); else renderSettings();
 }
 
@@ -6322,6 +6629,30 @@ function renderSettings(){
 
     <div class="card">
       <h3>Display</h3>
+      <div class="opt themes">
+        <span class="t">Design
+          <span class="d">Changes how the page looks and nothing else —
+            no mail, no contact and no setting moves with it. Switching
+            back is this same control; the page you started with is the
+            first one.</span>
+          <div class="tsw">
+            ${[['','Mailroom original',
+                'Dark, mint accent, fully rounded pills. What this page has always been.'],
+               ['kinetic','Kinetic Utility — light',
+                'Light ground, one blue for anything you can press, 4px corners, '
+                +'panels separated by outlines rather than shadows.'],
+               ['kinetic-dark','Kinetic Utility — dark',
+                'The same system on navy, for reading at night.']]
+              .map(([v,name,note])=>`
+              <label class="topt${PREFS.theme===v?' picked':''}">
+                <input type="radio" name="theme" value="${esc(v)}"
+                  ${PREFS.theme===v?'checked':''}
+                  onchange="setPref('theme',this.value)">
+                <span><b>${esc(name)}</b><span class="d">${esc(note)}</span></span>
+              </label>`).join('')}
+          </div>
+        </span>
+      </div>
       <div class="opt">
         <input type="checkbox" id="p_ev" ${PREFS.showEvidence?'checked':''}
           onchange="setPref('showEvidence',this.checked)">

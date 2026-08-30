@@ -49,26 +49,36 @@ finally:
 if not isinstance(page, str):                 # build() may return a path
     page = open(os.path.join(ROOT, "mailroom.html"), encoding="utf-8").read()
 
-start = page.index("<script>") + len("<script>")
-end = page.rindex("</script>")
-script = page[start:end]
+# Every script block, not the span from the first to the last: the page
+# has a second one in the head now (it sets the theme before anything
+# paints), and taking index("<script>") to rindex("</script>") swallowed
+# the markup between the two and failed on the first tag it found there.
+blocks = re.findall(r"<script>(.*?)</script>", page, re.S)
+if not blocks:
+    failures.append("the page contains no script block at all")
+script = "\n".join(blocks)
 
 
-# --- it parses -----------------------------------------------------------
+# --- they parse ----------------------------------------------------------
+# Each block on its own, because that is how the browser parses them: a
+# name declared in one is visible to the next, but a syntax error is not
+# shared, and joining them first could hide which one is broken.
 node = subprocess.run(["which", "node"], capture_output=True).returncode == 0
 if node:
-    with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False,
-                                     encoding="utf-8") as handle:
-        handle.write(script)
-        path = handle.name
-    try:
-        done = subprocess.run(["node", "--check", path],
-                              capture_output=True, text=True)
-        if done.returncode != 0:
-            failures.append("the page script does not parse:\n"
-                            + done.stderr.strip()[:900])
-    finally:
-        os.unlink(path)
+    for number, block in enumerate(blocks, 1):
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False,
+                                         encoding="utf-8") as handle:
+            handle.write(block)
+            path = handle.name
+        try:
+            done = subprocess.run(["node", "--check", path],
+                                  capture_output=True, text=True)
+            if done.returncode != 0:
+                failures.append(f"page script block {number} of "
+                                f"{len(blocks)} does not parse:\n"
+                                + done.stderr.strip()[:900])
+        finally:
+            os.unlink(path)
 else:
     print("  (node not installed — syntax check skipped)")
 

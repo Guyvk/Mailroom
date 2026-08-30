@@ -261,6 +261,39 @@ What redaction covers, and what it does not:
 - Test with fixtures (`tests/fixtures_redaction.py`), never with real mail
   pasted into a test file.
 
+## Themes
+
+Three designs, chosen in **Settings → Display** and stored in `PREFS.theme`:
+the original (dark, mint, rounded pills), and **Kinetic Utility** in light and
+dark — the system in `design/kinetic_utility/DESIGN.md`, which is light-first,
+squares the corners to 4px, separates panels with 1px outlines rather than
+shadows, and spends one blue on anything you can press.
+
+- **A theme is a block of token overrides on `:root[data-theme=...]` and
+  nothing else.** No markup, layout or behaviour knows which one is on, and
+  no rule is written twice. The original is the plain `:root` block with no
+  attribute set, so **reverting is picking it in Settings** — and removing
+  the design outright is deleting the two override blocks and the `theme`
+  preference.
+- **No CSS rule may hardcode a colour.** Every colour, every focus ring and
+  every floating surface goes through a token, or it survives into a theme
+  that cannot use it — which is exactly how the toasts and reminders came
+  out as black slabs with black text on the light page. If a value needs
+  several alphas, name the RGB triple (`--warn-rgb`) rather than one token
+  per alpha.
+- The theme is applied by a small script **in the head, before first
+  paint**. Doing it with the rest of `PREFS` at the bottom of the page
+  flashes the old design on every load. An unknown name, or a store that
+  will not read, sets no attribute and gives you the original — the revert
+  path and the failure path are the same one.
+- Bucket colours still come from `classify.py` and were picked against a
+  dark ground, so light themes ask for `--dot-edge` to contain the palest
+  of them. That is a theme's business; do not restyle the buckets.
+- **Fonts stay `local()`-only.** Kinetic Utility asks for Geist, which is
+  not installed here and is *not* fetched — it falls through to Inter, the
+  same as Hanken Grotesk. The page still makes zero network requests, and
+  that is the point.
+
 ## Working practice
 
 **Running the app.** `scripts/dev.sh` is the only supported way to start the
