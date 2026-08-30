@@ -545,25 +545,30 @@ TEMPLATE = r"""<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>The Mailroom</title>
-<!-- An envelope, drawn from the system emoji font into an inline SVG. A
-     data: URI rather than a file for the reason everything else here is
-     inline: this page makes zero network requests, and a favicon is a
-     request like any other. It also stops the one the browser was making
-     anyway — with no icon declared it goes and asks for /favicon.ico,
-     which serve.py answers with a 404 in the log every time the page is
-     opened.
+<!-- A mailbox with the flag up (U+1F4EC), drawn from the system emoji
+     font into an inline SVG. A data: URI rather than a file for the
+     reason everything else here is inline: this page makes zero network
+     requests, and a favicon is a request like any other. It also stops
+     the one the browser was making anyway — with no icon declared it
+     goes and asks for /favicon.ico, which serve.py answers with a 404 in
+     the log every time the page is opened.
 
-     The angle brackets are percent-encoded. Unencoded they work in most
-     browsers and are not valid in a URI, which is the kind of thing that
-     keeps working until the day it does not.
+     The angle brackets and the emoji are percent-encoded. Unencoded they
+     work in most browsers and are not valid in a URI, which is the kind
+     of thing that keeps working until the day it does not.
 
-     font-size 30 in a 32 viewBox, baseline at 27: measured, not guessed.
-     The envelope glyph carries its own slack above and below, so the
-     obvious 26/23 left it small and sitting high in the tile, which at
-     16px in a tab strip is the difference between an envelope and a
-     smudge. These numbers fill the width to within a pixel each side and
-     centre it vertically to within one, without clipping. -->
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ctext x='16' y='27' font-size='30' text-anchor='middle'%3E%E2%9C%89%EF%B8%8F%3C/text%3E%3C/svg%3E">
+     font-size 32 in a 32 viewBox, baseline at 26.5: measured, not
+     guessed. A glyph carries its own slack, and how much depends on the
+     glyph — the envelope this replaced needed 30 on 27 and still came
+     out short and wide, where the mailbox is nearly square and sits
+     lower. At 16px in a tab strip the difference between a fitted glyph
+     and a guessed one is the difference between a mailbox and a smudge.
+     These numbers centre it to within a pixel on both axes.
+
+     Not the tightest fit: 33 on 27 fills more and still does not clip,
+     but leaves half a pixel at native size, which is the sort of margin
+     the next revision of Apple Color Emoji eats. This one has room. -->
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ctext x='16' y='26.5' font-size='32' text-anchor='middle'%3E%F0%9F%93%AC%3C/text%3E%3C/svg%3E">
 <style>
 /* ==================================================================
    Hyper-Fluid Engineering — applied to the Mailroom.
