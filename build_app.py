@@ -1607,12 +1607,13 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 /* Copy text and the language button are the two controls that are about
    the box rather than about what goes in it, so they sit together at the
    right end, away from the four that write something. */
-/* Copy text and the language button sit right. The link buttons join
-   them, so the first one carries the gap and Copy text stops carrying it.
-   With REPLY_LINKS empty there is no .rlink and Copy text keeps it. */
-.act.rcopy{margin-left:auto}
-.rscaf .act.rgroup{margin-left:auto}
-.rscaf .act.rlink ~ .act.rcopy{margin-left:0}
+/* The buttons that act on the text you have written sit right, in their
+   own box. It was margin-left:auto on whichever happened to be first,
+   which put them a row apart from each other the moment the card was
+   narrow enough to wrap. A container wraps as one thing and keeps them
+   on a line together. */
+.rscaf .rside{display:flex;gap:6px;align-items:center;flex-wrap:wrap;
+  margin-left:auto}
 .rlang{font-family:var(--font-mono);font-size:11px;
   min-height:26px;letter-spacing:.04em}
 /* The four are this message's own words rather than the standard four.
@@ -2155,19 +2156,24 @@ function notify(title, text, opts){
   const el=document.createElement('div');
   el.className='toast'+(opts.kind?' '+opts.kind:'');
   el.id=id;
+  /* One button or several. `action` stays because most callers have
+     exactly one thing to offer; the send countdown has two. */
+  const acts=opts.actions||(opts.action?[opts.action]:[]);
   el.innerHTML=`<div class="tt">${esc(title)}
       <button class="tclose" onclick="dropToast('${id}')"
         aria-label="Dismiss">&times;</button></div>
     ${text?`<div class="tx">${opts.html?text:esc(text)}</div>`:''}
-    ${opts.action?`<div class="tact">
-      <button class="tbtn" id="${id}-btn">${esc(opts.action.label)}</button>
+    ${acts.length?`<div class="tact">
+      ${acts.map((a,n)=>`<button class="tbtn" id="${id}-btn${n}"
+        >${esc(a.label)}</button>`).join('')}
       ${opts.countdown?`<span class="tcount" id="${id}-c"></span>`:''}
     </div>`:''}`;
   document.getElementById('toasts').appendChild(el);
 
-  if(opts.action){
-    document.getElementById(id+'-btn').onclick=()=>opts.action.fn(id);
-  }
+  acts.forEach((a,n)=>{
+    const button=document.getElementById(id+'-btn'+n);
+    if(button) button.onclick=()=>a.fn(id);
+  });
 
   /* A countdown that is also the dismissal: the banner is the undo window,
      so it must not outlive it or vanish before it. */
@@ -2473,7 +2479,7 @@ function insertLink(i,url){
        Square brackets in the selection would end the anchor early, so
        they go. */
     piece=raw.match(/^\s*/)[0] + '[' + picked.replace(/[\[\]]/g,'') + ']('
-          + url + ')' + raw.match(/\s*$/)[0];
+          + cleanUrl(url) + ')' + raw.match(/\s*$/)[0];
   }else{
     const lead=(!before||/\s$/.test(before))?'':' ';
     const tail=(!after||/^\s/.test(after))?'':' ';
@@ -2513,6 +2519,7 @@ function askLink(i){
         if(!url) return;
         /* Typed without a scheme: assume the common case rather than
            writing something no client will linkify. */
+        url=cleanUrl(url);
         if(!/^[a-z][a-z0-9+.-]*:/i.test(url)) url='https://'+url;
         try{ box.setSelectionRange(at,end); }catch(e){}
         insertLink(i,url);
@@ -2538,14 +2545,27 @@ document.addEventListener('keydown',e=>{
    dialog has to show what is sent, not what was typed, or the one screen
    that exists to be read before an irreversible press is showing
    something nobody receives. */
+const LINK_RE=/\[([^\]\n]+)\]\(([^)\n]*)\)/g;
+
+/* Mirrors send_mail.clean_url: a space cannot be in an address, so it is
+   encoded rather than allowed to stop the match — which is what once put
+   literal brackets in a sent reply. */
+function cleanUrl(url){
+  return String(url||'').trim().replace(/\s+/g,'%20');
+}
+
 function renderPlain(body){
-  return String(body||'').replace(/\[([^\]\n]+)\]\((\S+?)\)/g,
-    (whole,text,url)=>/^(?:https?|mailto):/i.test(url)
-      ? text+' <'+url+'>' : whole);
+  return String(body||'').replace(LINK_RE,(whole,text,raw)=>{
+    const url=cleanUrl(raw);
+    if(!url) return text;
+    return /^(?:https?|mailto):/i.test(url) ? text+' <'+url+'>'
+                                            : text+' ('+url+')';
+  });
 }
 
 function hasLink(body){
-  return /\[([^\]\n]+)\]\((\S+?)\)/.test(String(body||''));
+  LINK_RE.lastIndex=0;
+  return LINK_RE.test(String(body||''));
 }
 
 /* Which of the Cc addresses are ticked. Read off the boxes at the moment
@@ -2568,14 +2588,16 @@ function replyBlock(r,i){
       <button class="act drafter" id="dr-${i}" onclick="runDraft(${i})"
         title="Read this message and write a reply to edit. Sends the
                message, redacted, to the Anthropic API.">Draft a reply</button>
-      ${REPLY_LINKS.map((l,n)=>`<button class="act rlink${n?'':' rgroup'}"
-        onclick="insertLink(${i},'${esc(l.url)}')"
-        title="${esc(l.title)}">${esc(l.label)}</button>`).join('')}
-      <button class="act rcopy" onclick="copyReply(${i})"
-        title="Put the text of this reply on the clipboard">Copy text</button>
-      <button class="act rlang" id="rl-${i}" onclick="flipLang(${i})"
-        title="The language the openings are written in. Press to switch."
-        >${replyLang(r)==='nl'?'Dutch':'English'}</button>
+      <span class="rside">
+        ${REPLY_LINKS.map(l=>`<button class="act rlink"
+          onclick="insertLink(${i},'${esc(l.url)}')"
+          title="${esc(l.title)}">${esc(l.label)}</button>`).join('')}
+        <button class="act rcopy" onclick="copyReply(${i})"
+          title="Put the text of this reply on the clipboard">Copy text</button>
+        <button class="act rlang" id="rl-${i}" onclick="flipLang(${i})"
+          title="The language the openings are written in. Press to switch."
+          >${replyLang(r)==='nl'?'Dutch':'English'}</button>
+      </span>
     </div>
     ${(r.cc||[]).length ? `<div class="rcc" id="rcc-${i}">
       <span class="rcclbl">Cc</span>
@@ -3254,6 +3276,7 @@ function goToContact(id){
 const MARK_URL='http://127.0.0.1:8765/mail/mark-read';
 const SEND_URL='http://127.0.0.1:8765/mail/send';
 const CANCEL_URL='http://127.0.0.1:8765/mail/cancel-send';
+const SEND_NOW_URL='http://127.0.0.1:8765/mail/send-now';
 
 /* Sending is the one thing this page does that cannot be undone. So it
    asks first, and the question shows the whole message — who it goes to,
@@ -3318,11 +3341,38 @@ function doSend(i,row,text,cc,html){
       `From ${d.from||''}`+((d.cc||[]).length
         ? `\ncc ${(d.cc||[]).join(', ')}`:'')+`\n${d.subject||''}`,
       {kind:'ok', ms:ms, countdown:true,
-       action:{label:'Undo send', fn:id=>undoSend(id, d, row, text, i)}});
+       actions:[{label:'Undo send',
+                 fn:id=>undoSend(id, d, row, text, i)},
+                {label:'Send now', fn:id=>sendNow(id, d)}]});
   }).catch(exc=>{
     const msg=String(exc.message||exc);
     notify('Not sent', msg + (/write token|SMTP/.test(msg)
         ? '' : '\n\nYour reply is still in the box.'), {kind:'bad'});
+  });
+}
+
+/* The thirty seconds are there to be changed your mind in, not waited
+   out. This skips the rest of them; it cannot start a send, because the
+   words, the recipients and the account were all settled when Send it was
+   pressed. */
+function sendNow(toastId, queued){
+  fetch(SEND_NOW_URL,{
+    method:'POST', cache:'no-store',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({queued_id:queued.queued_id}),
+  }).then(r=>r.json().then(d=>{
+    if(!r.ok || !d.ok) throw new Error(d.error||'it could not be sent yet');
+    return d;
+  })).then(()=>{
+    dropToast(toastId);
+    notify('Sent', 'To '+((queued.to||[])[0]||'')
+      + ((queued.cc||[]).length?'\ncc '+(queued.cc||[]).join(', '):'')
+      + '\n'+(queued.subject||''), {kind:'ok'});
+  }).catch(exc=>{
+    dropToast(toastId);
+    notify('Not sent now', String(exc.message||exc)
+      + '\n\nIf its thirty seconds were already up, it has gone anyway —'
+      + ' check Sent in Settings.', {kind:'bad'});
   });
 }
 

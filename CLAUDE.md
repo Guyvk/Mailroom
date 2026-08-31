@@ -38,6 +38,13 @@ outside `mark_read.py` / `send_mail.py` — **stop and ask first.**
   together. Author the HTML separately and the two drift, invisibly —
   you cannot see which version any given recipient was shown.
 
+  - **A bracket must never reach a recipient.** The pattern once insisted
+    on an address with no spaces, so `[link work](https://link link)` did
+    not match and went out as literal `[...](...)` in a real reply on
+    2026-08-31. It now matches anything link-shaped and decides
+    afterwards: a usable address links, one we will not link is shown as
+    plain text beside the words, and an empty one leaves just the words.
+    Spaces are percent-encoded rather than allowed to break the match.
   - **Escape first, substitute second**, never the other way round. A
     reply is often written by a model from a message a stranger sent, so
     a body quoting `<div>` must not be able to write markup into it.
@@ -98,6 +105,13 @@ outside `mark_read.py` / `send_mail.py` — **stop and ask first.**
     Undo restore the row that was always there rather than invent one that
     looks like it. A route that could erase a send from the record is a
     route that could hide one.
+- **Send now** (`POST /mail/send-now`, 2026-08-31) shortens the undo
+  window for a reply already queued. It cannot start a send: the words,
+  the recipients and the account were all settled when `/mail/send`
+  accepted it, and this only stops the waiting. The queued closure is kept
+  beside its timer and pops `_PENDING` under the lock before doing
+  anything, so the timer and the button racing cannot send twice — and a
+  reply already pulled back cannot be resurrected by it.
 - **Marking read** (asked for 2026-08-18, so the digest clears as you work)
   is confined to `mailroom/mark_read.py`: it removes the Gmail `UNREAD`
   label, sets IMAP `\Seen`, and has no other write call.

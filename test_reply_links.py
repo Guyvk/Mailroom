@@ -15,6 +15,7 @@ about the two ways that can go wrong.
     a tidiness question — and neither is which schemes may become an href.
 """
 
+import html
 import sys
 
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
@@ -82,10 +83,33 @@ print("what may not become a link")
 for bad in ["javascript:alert(1)", "data:text/html;base64,PHN2Zz4=",
             "file:///etc/passwd", "vbscript:x"]:
     body = f"click [here]({bad})"
-    check(send_mail.render_html(body), f"<div>click [here]({bad})</div>",
-          f"{bad.split(':')[0]}: is never an href")
-    check(send_mail.render_plain(body), body,
-          f"{bad.split(':')[0]}: is left as typed in the text part")
+    scheme = bad.split(":")[0]
+    check(send_mail.render_html(body),
+          f"<div>click here ({html.escape(bad, quote=True)})</div>",
+          f"{scheme}: is shown as text, never an href")
+    check(send_mail.render_plain(body), f"click here ({bad})",
+          f"{scheme}: is shown beside the words in the text part")
+
+print("brackets must never reach a recipient — the bug from a real send")
+both("Does this [link work](https://link link)",
+     "Does this link work <https://link%20link>",
+     '<div>Does this <a href="https://link%20link">link work</a></div>',
+     "a space in the address is encoded, not left unmatched")
+
+both("Read [the memo]( https://e.com/m )",
+     "Read the memo <https://e.com/m>",
+     '<div>Read <a href="https://e.com/m">the memo</a></div>',
+     "space around the address is trimmed")
+
+both("Just [these words]()",
+     "Just these words",
+     "<div>Just these words</div>",
+     "an empty address leaves the words alone, with no brackets")
+
+check("[" not in send_mail.render_plain("a [b](javascript:x) c"), True,
+      "even a refused scheme shows no bracket in the text part")
+check("[" not in send_mail.render_html("a [b](javascript:x) c"), True,
+      "even a refused scheme shows no bracket in the html part")
 
 print("the message that gets built")
 original = {"subject": "Hi", "from": [{"email": "them@example.com"}]}

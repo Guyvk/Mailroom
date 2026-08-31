@@ -145,6 +145,33 @@ status, answer = call("/mail/sent")
 check(status == 200 and answer["sent"] == [],
       "an unreadable journal is an empty list, not a 500")
 
+print("send now: skipping the rest of the undo window")
+# A stub in place of a real delivery: this is about the queue and the
+# timer, not about a mailbox. queue_send is what Send it already built.
+sent = []
+serve.deliver = lambda original, account, text, cc=None, html=False: (
+    sent.append(text) or {"sent_id": "x", "to": ["a@b.com"], "cc": [],
+                          "subject": "s", "account": "k", "from": "f@g.com",
+                          "at": "now"})
+original = {"subject": "Hi", "from": [{"email": "a@b.com"}],
+            "message_id": "m1"}
+account = {"key": "k", "address": "f@g.com", "route": "gmail"}
+
+serve.SEND_DELAY = 3600          # long enough that only the button can fire
+queued = serve.queue_send(original, account, "hello")
+check(sent == [], "queued and not yet sent")
+check(serve.send_now(queued["queued_id"]) is True, "send now fires it")
+check(sent == ["hello"], "and it actually went")
+check(serve.send_now(queued["queued_id"]) is False,
+      "a second press finds nothing — it cannot send twice")
+
+again = serve.queue_send(original, account, "second")
+check(serve.cancel_send(again["queued_id"]) is True, "undo still works")
+check(serve.send_now(again["queued_id"]) is False,
+      "send now cannot resurrect one that was pulled back")
+check(sent == ["hello"], "and nothing further was sent")
+check(serve.send_now("no-such-id") is False, "an unknown id is not a send")
+
 httpd.shutdown()
 
 if failures:

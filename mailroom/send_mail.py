@@ -73,12 +73,32 @@ class SendError(RuntimeError):
 # That is also why the URL survives into it rather than being dropped —
 # "click here" with no here is what a phishing mail looks like.
 
-LINK_RE = re.compile(r"\[([^\]\n]+)\]\((\S+?)\)")
+# Everything up to the closing bracket, whatever it is. This used to
+# insist on a URL with no spaces, and a URL WITH one — a paste that caught
+# a trailing word, most likely — simply did not match, so the raw
+# [words](url) went out in the mail. **Brackets must never reach a
+# recipient**, so the pattern matches anything shaped like a link and the
+# decisions about it are made below, where they can be seen.
+LINK_RE = re.compile(r"\[([^\]\n]+)\]\(([^)\n]*)\)")
 
 # Only these may become an href. A draft is written by a model from a
 # message a stranger sent, so "what can end up in an anchor" is a question
 # with an attacker in it: javascript:, data: and file: are not links.
 SAFE_SCHEME_RE = re.compile(r"^(?:https?|mailto):", re.I)
+
+
+def clean_url(url):
+    """The address as it should appear, or "" if there is nothing usable.
+
+    Spaces are the interesting case. A URL cannot contain one, so a space
+    here means a paste picked up a neighbouring word or the address was
+    typed with a slip. Encoding it keeps the link a link — the alternative,
+    refusing to match, is what put literal brackets in a real reply.
+    """
+    url = (url or "").strip()
+    if not url:
+        return ""
+    return re.sub(r"\s+", "%20", url)
 
 
 def render_plain(body):
@@ -87,11 +107,17 @@ def render_plain(body):
     Angle brackets because that is the convention every mail client
     linkifies, and because it keeps the address visible next to the words
     that promised it.
+
+    Three outcomes and none of them shows a bracket: a usable address
+    becomes a link, an address we will not link becomes plain text beside
+    the words, and no address at all leaves just the words.
     """
     def one(match):
-        text, url = match.group(1), match.group(2)
+        text, url = match.group(1), clean_url(match.group(2))
+        if not url:
+            return text
         if not SAFE_SCHEME_RE.match(url):
-            return match.group(0)      # left as typed; it is not a link
+            return f"{text} ({url})"   # shown, never linked
         return f"{text} <{url}>"
     return LINK_RE.sub(one, body)
 
@@ -108,11 +134,13 @@ def render_html(body):
     escaped = html_module.escape(body, quote=True)
 
     def one(match):
-        text, url = match.group(1), match.group(2)
+        text, url = match.group(1), clean_url(match.group(2))
         # The URL is escaped text at this point; unescape only to judge
         # the scheme, never to emit.
+        if not url:
+            return text
         if not SAFE_SCHEME_RE.match(html_module.unescape(url)):
-            return match.group(0)
+            return f"{text} ({url})"   # shown as text, never an anchor
         return f'<a href="{url}">{text}</a>'
 
     linked = LINK_RE.sub(one, escaped)

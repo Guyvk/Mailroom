@@ -66,6 +66,16 @@
     nothing** — the journal is the only record that mail left this
     machine, and it is what makes undo real rather than a re-created row.
 
+    POST /mail/send-now      {"queued_id": "<id>"}
+
+    200  {"ok": true}
+    404  nothing is waiting under that id — it has gone, or was pulled back
+
+    Skips the rest of the undo window for a reply already queued and
+    already confirmed. It cannot start a send: the only thing it can do is
+    stop waiting, and the message, the recipients and the account were all
+    settled when /mail/send accepted it.
+
     POST /mail/mark-read     {"message_ids": ["<id>", ...]}
 
     200  {"ok": true, "marked": 3, "accounts": {...}, "skipped": [...]}
@@ -375,6 +385,7 @@ _AUTH_LOCK = threading.Lock()
 TEST_CREDENTIALS_ROUTE = "/settings/test-credentials"
 SEND_ROUTE = "/mail/send"
 CANCEL_ROUTE = "/mail/cancel-send"
+SEND_NOW_ROUTE = "/mail/send-now"
 SEND_DELAY = 30          # seconds you have to change your mind
 OUTBOX_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "data", "outbox.json")
@@ -593,8 +604,12 @@ def queue_send(original, account, text, cc=None, html=False):
 
     timer = threading.Timer(SEND_DELAY, fire)
     timer.daemon = True
+    # The closure is kept beside its timer so Send now can run the same
+    # code path the timer would have. `fire` pops _PENDING under the lock
+    # before doing anything, so the timer and the button racing each other
+    # cannot send twice — whichever gets there second finds nothing.
     with _PENDING_LOCK:
-        _PENDING[queued_id] = timer
+        _PENDING[queued_id] = {"timer": timer, "fire": fire}
     timer.start()
 
     journal({"id": queued_id, "status": "queued", "to": to, "cc": cc,
@@ -606,13 +621,28 @@ def queue_send(original, account, text, cc=None, html=False):
             "from": account["address"]}
 
 
+def send_now(queued_id):
+    """Stop waiting and send it. True if there was something to send.
+
+    Nothing is decided here. The reply was written, confirmed and queued
+    by /mail/send; this only shortens the window it is sitting in.
+    """
+    with _PENDING_LOCK:
+        entry = _PENDING.get(queued_id)
+        if entry is None:
+            return False
+        entry["timer"].cancel()
+    entry["fire"]()          # pops _PENDING itself, so it cannot double up
+    return True
+
+
 def cancel_send(queued_id):
     """True if it was still waiting and has now been stopped."""
     with _PENDING_LOCK:
-        timer = _PENDING.pop(queued_id, None)
-    if timer is None:
+        entry = _PENDING.pop(queued_id, None)
+    if entry is None:
         return False
-    timer.cancel()
+    entry["timer"].cancel()
     journal({"id": queued_id, "status": "cancelled",
              "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
     return True
@@ -1212,7 +1242,7 @@ class Handler(BaseHTTPRequestHandler):
                                CREDENTIALS_ROUTE, TEST_CREDENTIALS_ROUTE,
                                ACCOUNTS_ROUTE, AUTHORISE_ROUTE, APPLY_ROUTE,
                                DRAFT_ROUTE, OPENINGS_ROUTE,
-                               SENT_HIDE_ROUTE):
+                               SENT_HIDE_ROUTE, SEND_NOW_ROUTE):
             self._send(404, {"error": "not found"}, origin)
             return
         try:
@@ -1232,6 +1262,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == CANCEL_ROUTE:
             self._cancel_send(body, origin)
+            return
+        if parsed.path == SEND_NOW_ROUTE:
+            self._send_now(body, origin)
             return
         if parsed.path == SAVE_ROUTE:
             self._save_pending(body, origin)
@@ -2023,6 +2056,19 @@ class Handler(BaseHTTPRequestHandler):
         queued = queue_send(original, account, text, cc,
                             body.get("html") is True)
         self._send(200, dict(queued, ok=True), origin)
+
+    def _send_now(self, body, origin):
+        """Stop waiting out the undo window and send it."""
+        queued_id = str(body.get("queued_id") or "").strip()
+        if not queued_id:
+            self._send(400, {"error": "queued_id required"}, origin)
+            return
+        if not send_now(queued_id):
+            self._send(404, {"error": "nothing is waiting under that id — "
+                                      "it has already gone, or was pulled "
+                                      "back"}, origin)
+            return
+        self._send(200, {"ok": True, "queued_id": queued_id}, origin)
 
     def _cancel_send(self, body, origin):
         """Pull a queued reply back before its timer fires."""
