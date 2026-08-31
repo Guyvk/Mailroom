@@ -34,8 +34,15 @@ outside `mark_read.py` / `send_mail.py` — **stop and ask first.**
   thread).
 
   The tick boxes above the reply box list the people who were already
-  cc'd on the message you are answering. Ticking one keeps them on your
-  reply. There is no box to type an address into, anywhere.
+  cc'd on the message you are answering. They start ticked, the way Reply
+  All works everywhere else, because dropping the thread's other readers
+  is the mistake worth preventing and it is an invisible one — the sender
+  sees it and you do not. Untick anyone who should not get the reply.
+  There is no box to type an address into, anywhere.
+
+  Default-on is safe only because the confirmation dialog names every
+  recipient before it sends. If that ever stops being true, this has to go
+  back to default-off.
 
   Why it is built that way: the page could be wrong, and a model writing
   a draft could be very wrong. If either could put a new address on a

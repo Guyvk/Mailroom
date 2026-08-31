@@ -2564,15 +2564,15 @@ function replyBlock(r,i){
     </div>
     ${(r.cc||[]).length ? `<div class="rcc" id="rcc-${i}">
       <span class="rcclbl">Cc</span>
-      ${r.cc.map((p,n)=>`<label class="rccp" id="ccl-${i}-${n}"
+      ${r.cc.map((p,n)=>`<label class="rccp keep" id="ccl-${i}-${n}"
         title="${esc(p.email)}">
-        <input type="checkbox" value="${esc(p.email)}"
+        <input type="checkbox" value="${esc(p.email)}" checked
           onchange="this.closest('.rccp').classList.toggle('keep',
                     this.checked)">
         <span>${esc(p.name||p.email)}</span>
       </label>`).join('')}
-      <span class="hint" style="display:inline">Tick to keep them on the
-        reply. Off by default — a reply goes to the sender only.</span>
+      <span class="hint" style="display:inline">Kept on the reply, the way
+        Reply All does it. Untick anyone who should not get it.</span>
     </div>` : ''}
     <div class="rnote" id="rn-${i}"></div>
     <textarea class="rtext" id="rt-${i}" rows="4" spellcheck="true"
