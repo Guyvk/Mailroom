@@ -2445,18 +2445,16 @@ const REPLY_LINKS=[
    sentence ("grab a slot here: <link>"), and a reply that puts it on the
    end every time is one you then have to edit.
 
-   With words selected it wraps them — but note what that can and cannot
-   mean here. **Replies are text/plain on purpose** (send_mail.py builds
-   one part and says why), so there is no anchor tag and selected words
-   cannot *become* clickable the way they do in a rich editor. What it
-   writes instead is the convention plain-text mail has always used and
-   that Gmail and Apple Mail both linkify:
+   With words selected it writes [words](url) — the one source both
+   renderings are built from at send time. Nobody receives that syntax:
 
-       Grab a slot here <https://bit.ly/Meet-Guy>
+       box     Grab a slot [here](https://bit.ly/Meet-Guy).
+       text    Grab a slot here <https://bit.ly/Meet-Guy>.
+       html    Grab a slot <a href="...">here</a>.
 
-   The reader sees the words and a link. Making the words themselves the
-   link needs an HTML part, which is a separate decision — see
-   send_mail.build_reply. */
+   See send_mail.render_plain / render_html, which are the authority. The
+   preview in the send dialog mirrors render_plain and is the ONLY copy of
+   that logic on this side — keep it that way, and keep it in step. */
 function insertLink(i,url){
   const box=document.getElementById('rt-'+i);
   if(!box||!url) return;
@@ -2471,9 +2469,11 @@ function insertLink(i,url){
   let piece;
   if(picked){
     /* Whitespace the selection happened to include is kept outside the
-       wrap, so dragging one word past its space does not eat the space. */
-    piece=raw.match(/^\s*/)[0] + picked + ' <' + url + '>'
-          + raw.match(/\s*$/)[0];
+       wrap, so dragging one word past its space does not eat the space.
+       Square brackets in the selection would end the anchor early, so
+       they go. */
+    piece=raw.match(/^\s*/)[0] + '[' + picked.replace(/[\[\]]/g,'') + ']('
+          + url + ')' + raw.match(/\s*$/)[0];
   }else{
     const lead=(!before||/\s$/.test(before))?'':' ';
     const tail=(!after||/^\s/.test(after))?'':' ';
@@ -2532,6 +2532,21 @@ document.addEventListener('keydown',e=>{
   e.preventDefault();
   askLink(box.id.replace('rt-',''));
 });
+
+/* What the text part will actually say. The mirror of
+   send_mail.render_plain, and deliberately the only copy of it here: the
+   dialog has to show what is sent, not what was typed, or the one screen
+   that exists to be read before an irreversible press is showing
+   something nobody receives. */
+function renderPlain(body){
+  return String(body||'').replace(/\[([^\]\n]+)\]\((\S+?)\)/g,
+    (whole,text,url)=>/^(?:https?|mailto):/i.test(url)
+      ? text+' <'+url+'>' : whole);
+}
+
+function hasLink(body){
+  return /\[([^\]\n]+)\]\((\S+?)\)/.test(String(body||''));
+}
 
 /* Which of the Cc addresses are ticked. Read off the boxes at the moment
    of sending rather than kept in a variable, so what is sent is what is
@@ -3265,21 +3280,28 @@ function sendReply(i){
      </dl>
      <div style="white-space:pre-wrap;max-height:220px;overflow:auto;
        border:1px solid var(--border);border-radius:var(--r-sm);
-       padding:10px 12px;font-size:13px">${esc(text)}</div>
+       padding:10px 12px;font-size:13px">${esc(renderPlain(text))}</div>
+     ${hasLink(text) ? `<div class="hint" style="display:block;
+       margin-top:8px">${PREFS.htmlLinks
+        ? 'Sent twice over: as the text above, and as HTML where the words '
+          +'themselves are clickable. Whichever their mail app prefers.'
+        : 'Sent as the text above. Turn on <b>Clickable links</b> in '
+          +'Settings to make the words themselves link.'}</div>` : ''}
      <div class="hint">It goes in thirty seconds. Until then the
        notification on the left has an Undo; after that it is gone and
        cannot be taken back.</div>`,
-    [{label:'Send it', cls:'primary', fn:()=>doSend(i,row,text,cc)},
+    [{label:'Send it', cls:'primary',
+      fn:()=>doSend(i,row,text,cc,!!PREFS.htmlLinks)},
      {label:'Cancel', safe:true}]);
 }
 
-function doSend(i,row,text,cc){
+function doSend(i,row,text,cc,html){
   closeModal();
   fetch(SEND_URL,{
     method:'POST', cache:'no-store',
     headers:{'Content-Type':'application/json'},
     body:JSON.stringify({message_id:row.id, body:text, cc:cc||[],
-                         confirm:true}),
+                         html:!!html, confirm:true}),
   }).then(r=>r.json().then(d=>{
     if(!r.ok || !d.ok) throw new Error(d.error||'the mail server refused it');
     return d;
@@ -3810,7 +3832,8 @@ let EDITS = loadJson(EDIT_KEY,{});
 let DELETED = new Set(loadJson(DEL_KEY,[]));
 let PREFS = Object.assign({density:'comfortable',showEvidence:true,
                            showHandled:false,healthOff:[],
-                           autoOpenings:true,appearance:'light'},
+                           autoOpenings:true,htmlLinks:true,
+                           appearance:'light'},
                           loadJson(PREF_KEY,{}));
 
 /* ---- night mode ----
@@ -6878,6 +6901,17 @@ function renderSettings(){
             message, cached so a reload does not ask again. This is the one
             preference here that spends API credit on its own; with it off,
             the four buttons ask when you press one.</span></span>
+      </div>
+      <div class="opt">
+        <input type="checkbox" id="p_html" ${PREFS.htmlLinks?'checked':''}
+          onchange="setPref('htmlLinks',this.checked)">
+        <span class="t">Clickable links in replies
+          <span class="d">A reply with a link in it goes as two versions of
+            the same words: plain text, and HTML where the words you linked
+            are clickable. Mail apps show whichever they prefer. Both are
+            built from what you typed, so they cannot say different things.
+            With this off, only the plain version goes and the address
+            follows the words instead.</span></span>
       </div>
       <div class="opt">
         <input type="checkbox" id="p_dense" ${PREFS.density==='compact'?'checked':''}

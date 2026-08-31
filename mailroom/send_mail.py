@@ -33,6 +33,7 @@ the text. Nothing in here should ever be reached without that.
 """
 
 import base64
+import html as html_module
 import re
 import smtplib
 import ssl
@@ -48,6 +49,74 @@ SMTP_TIMEOUT = 30
 
 class SendError(RuntimeError):
     """Something the caller should show the reader, verbatim."""
+
+
+# ---------------------------------------------------------------------------
+# Links, and the one source they are rendered from.
+#
+# The reply box holds one thing: text with [words](url) where a link goes.
+# Neither recipient ever sees that syntax — both renderings below are
+# derived from it at send time:
+#
+#     box     Grab a slot [here](https://bit.ly/Meet-Guy).
+#     plain   Grab a slot here <https://bit.ly/Meet-Guy>.
+#     html    Grab a slot <a href="...">here</a>.
+#
+# **One source, two renderings, generated together.** That is the whole
+# rule. The moment the HTML is authored separately from the text, they
+# drift, and they drift invisibly: you cannot see which of the two any
+# given recipient was shown. Anything added here must extend both
+# functions or neither.
+#
+# The plain part is not a fallback, it is the truthful copy: a reader with
+# images and HTML off sees exactly the words and exactly the addresses.
+# That is also why the URL survives into it rather than being dropped —
+# "click here" with no here is what a phishing mail looks like.
+
+LINK_RE = re.compile(r"\[([^\]\n]+)\]\((\S+?)\)")
+
+# Only these may become an href. A draft is written by a model from a
+# message a stranger sent, so "what can end up in an anchor" is a question
+# with an attacker in it: javascript:, data: and file: are not links.
+SAFE_SCHEME_RE = re.compile(r"^(?:https?|mailto):", re.I)
+
+
+def render_plain(body):
+    """The text part. [words](url) becomes words <url>.
+
+    Angle brackets because that is the convention every mail client
+    linkifies, and because it keeps the address visible next to the words
+    that promised it.
+    """
+    def one(match):
+        text, url = match.group(1), match.group(2)
+        if not SAFE_SCHEME_RE.match(url):
+            return match.group(0)      # left as typed; it is not a link
+        return f"{text} <{url}>"
+    return LINK_RE.sub(one, body)
+
+
+def render_html(body):
+    """The HTML part, from the same text.
+
+    Escaped first and substituted second, never the other way round: a
+    reply quoting `<div>` or an address with an & in it must not be able
+    to write markup into the message. Newlines become <br> rather than
+    relying on white-space:pre-wrap, because a client that strips the
+    style attribute would otherwise run the whole reply into one line.
+    """
+    escaped = html_module.escape(body, quote=True)
+
+    def one(match):
+        text, url = match.group(1), match.group(2)
+        # The URL is escaped text at this point; unescape only to judge
+        # the scheme, never to emit.
+        if not SAFE_SCHEME_RE.match(html_module.unescape(url)):
+            return match.group(0)
+        return f'<a href="{url}">{text}</a>'
+
+    linked = LINK_RE.sub(one, escaped)
+    return ("<div>" + linked.replace("\n", "<br>\n") + "</div>")
 
 
 def smtp_settings(account, env):
@@ -125,12 +194,19 @@ def reply_subject(original):
     return subject if re.match(r"^re:", subject, re.I) else f"Re: {subject}"
 
 
-def build_reply(original, body, from_name, from_address, to=None, cc=None):
-    """Assemble the MIME message. Plain text only, deliberately.
+def build_reply(original, body, from_name, from_address, to=None, cc=None,
+                html=False):
+    """Assemble the MIME message.
 
-    No HTML part: the archive stores body_text, replies are written as
-    text, and a two-part message would mean maintaining two renderings of
-    the same words with the quoting rules that come with it.
+    Plain text always. An HTML alternative as well when `html` is set and
+    the body actually contains a link — a multipart message for text with
+    no links in it is two copies of the same thing and a worse deal for
+    every plain-text reader.
+
+    Both parts come from `body` through render_plain/render_html, so there
+    is no path where one is edited and the other is not. The plain part is
+    first, which is what multipart/alternative means by least-preferred:
+    clients that render HTML take the second.
     """
     message = EmailMessage()
     message["From"] = (formataddr((from_name, from_address)) if from_name
@@ -153,7 +229,10 @@ def build_reply(original, body, from_name, from_address, to=None, cc=None):
         refs = original.get("references") or ""
         message["References"] = (f"{refs} {bare}".strip() if refs else bare)
 
-    message.set_content(body)
+    plain = render_plain(body)
+    message.set_content(plain)
+    if html and LINK_RE.search(body):
+        message.add_alternative(render_html(body), subtype="html")
     return message
 
 

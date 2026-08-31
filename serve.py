@@ -27,7 +27,8 @@
     500  {"ok": false, "steps": [...]}         a step failed, output included
 
     POST /mail/send          {"message_id": "<id>", "body": "...",
-                              "cc": ["a@b.com"], "confirm": true}
+                              "cc": ["a@b.com"], "html": true,
+                              "confirm": true}
 
     200  {"ok": true, "sent_id": ..., "to": [...], "account": ...}
     400  bad JSON, missing body, or confirm not set
@@ -567,7 +568,7 @@ def hide_sent(queued_id, hidden=True):
     return found
 
 
-def queue_send(original, account, text, cc=None):
+def queue_send(original, account, text, cc=None, html=False):
     """Hold the reply for SEND_DELAY seconds, then send it."""
     queued_id = uuid.uuid4().hex[:12]
     to = send_mail.reply_recipients(original)
@@ -580,7 +581,7 @@ def queue_send(original, account, text, cc=None):
                 return              # cancelled between firing and the lock
         stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
         try:
-            result = deliver(original, account, text, cc)
+            result = deliver(original, account, text, cc, html)
             journal({"id": queued_id, "status": "sent", "to": to, "cc": cc,
                      "subject": subject, "account": account["key"],
                      "from": account["address"], "at": stamp})
@@ -653,13 +654,13 @@ def find_original(message_id):
     return original, account
 
 
-def deliver(original, account, text, cc=None):
+def deliver(original, account, text, cc=None, html=False):
     """Build and send. Returns what was sent, for the page to show back."""
     from_address = account["address"]
     message = send_mail.build_reply(
         original, text,
         from_name=os.environ.get("MAILROOM_FROM_NAME") or "",
-        from_address=from_address, cc=cc or None)
+        from_address=from_address, cc=cc or None, html=html)
 
     if account.get("route") == "gmail":
         sent_id = send_mail.send_gmail(account, message)
@@ -2019,7 +2020,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(code, {"error": message}, origin)
             return
 
-        queued = queue_send(original, account, text, cc)
+        queued = queue_send(original, account, text, cc,
+                            body.get("html") is True)
         self._send(200, dict(queued, ok=True), origin)
 
     def _cancel_send(self, body, origin):

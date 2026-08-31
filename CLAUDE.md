@@ -29,6 +29,31 @@ outside `mark_read.py` / `send_mail.py` — **stop and ask first.**
   leaves from and the recipient before it will send. No bulk send, no
   scheduled send, no draft: adding any is a separate decision, not a small
   edit.
+- **A reply with a link goes twice: text, and HTML** (asked for
+  2026-08-31; `PREFS.htmlLinks`, on by default, off in Settings). The
+  reply box holds one thing — `[words](url)` — and nobody receives that
+  syntax. `send_mail.render_plain()` turns it into `words <url>` and
+  `render_html()` into an anchor, **both from the same string at send
+  time**. That is the whole rule: one source, two renderings, generated
+  together. Author the HTML separately and the two drift, invisibly —
+  you cannot see which version any given recipient was shown.
+
+  - **Escape first, substitute second**, never the other way round. A
+    reply is often written by a model from a message a stranger sent, so
+    a body quoting `<div>` must not be able to write markup into it.
+  - **Only `http`, `https` and `mailto` may become an `href`.** Anything
+    else is left as typed in both parts. `javascript:` and `data:` in an
+    anchor are the reason this list is an allowlist.
+  - **No link means no second part.** A multipart message for text with
+    no links in it is two copies of the same thing and a worse deal for
+    every plain-text reader.
+  - The plain part is not a fallback, it is the truthful copy: the
+    address stays visible beside the words that promised it. "Click here"
+    with no *here* is what a phishing mail looks like.
+  - The send dialog previews `render_plain`, so what you approve is what
+    is sent rather than what you typed. `renderPlain()` in `build_app.py`
+    is the only copy of that logic on the page side — keep it in step.
+
 - **Cc: you can untick people, you can never add one** (asked for
   2026-08-31, so a reply stops quietly dropping everyone else on the
   thread).
