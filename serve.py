@@ -45,6 +45,23 @@
     `confirm` must be exactly true, so a malformed or half-built request
     cannot send by falling through a default.
 
+    POST /mail/calendar      {"id": "<message-id>", "fields": {...}}
+
+    200  {"ok": true, "fields": {...}, "ics": "BEGIN:VCALENDAR...",
+          "filename": "..."}
+    400  the fields given do not make an event (no date, or a bad one)
+    404  no message with that id
+
+    Reads one archived event mail and proposes calendar fields. With
+    `fields` it builds the .ics from those instead — the page shows what
+    was guessed, you correct it, and the corrected version is what is
+    built. Writes nothing, to any calendar or any file: the answer is text
+    the page saves.
+
+    The notes are redacted. A calendar entry is not local — Calendar syncs
+    to iCloud, and to Google for anyone with that account attached — so
+    the body going into it takes the same pass as the two outbound routes.
+
     GET /mail/sent
 
     200  {"ok": true, "sent": [{"id", "subject", "from", "to", "at"}, ...],
@@ -350,7 +367,8 @@ import draft_reply
 import summarise_chat
 
 from google_auth_oauthlib.flow import InstalledAppFlow
-from mailroom import (classify, config, crm_lookup, envfile, gmail_route,
+from mailroom import (calendar_event, classify, config, crm_lookup,
+                      envfile, gmail_route,
                       imap_route, mark_read, redact, roster, send_mail, store,
                       whatsapp)
 
@@ -390,6 +408,7 @@ SEND_DELAY = 30          # seconds you have to change your mind
 OUTBOX_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "data", "outbox.json")
 UNMARKED_ROUTE = "/mail/unmarked"
+CALENDAR_ROUTE = "/mail/calendar"
 SENT_ROUTE = "/mail/sent"
 SENT_HIDE_ROUTE = "/mail/sent/hide"
 # How far back the Sent list in Settings looks. A window on the journal,
@@ -466,9 +485,15 @@ _PENDING_LOCK = threading.Lock()
 #
 # Only headers are needed off those paths. The bodies are all of the size,
 # so they are left out and what remains is a few MB, built once and reused.
+# body_text and snippet are in here and body_html and body_raw are not,
+# which is the whole reason this stays small: of the 56 MB, body_html is
+# 36.6 and body_raw 9.4, while body_text is 2.0. The calendar route reads
+# a body, so it gets the cheap one and shares this cache rather than
+# reparsing the file on every press.
 _ARCHIVE_FIELDS = ("message_id", "message_id_raw", "direction",
                    "account_key", "seen_in", "from", "reply_to", "cc",
-                   "subject", "references", "unread")
+                   "subject", "references", "unread", "date",
+                   "body_text", "snippet")
 _ARCHIVE_LOCK = threading.Lock()
 _ARCHIVE = {"stamp": None, "by_id": {}, "messages": [], "fetched_at": None}
 
@@ -1316,7 +1341,8 @@ class Handler(BaseHTTPRequestHandler):
                                CREDENTIALS_ROUTE, TEST_CREDENTIALS_ROUTE,
                                ACCOUNTS_ROUTE, AUTHORISE_ROUTE, APPLY_ROUTE,
                                DRAFT_ROUTE, OPENINGS_ROUTE,
-                               SENT_HIDE_ROUTE, SEND_NOW_ROUTE):
+                               SENT_HIDE_ROUTE, SEND_NOW_ROUTE,
+                               CALENDAR_ROUTE):
             self._send(404, {"error": "not found"}, origin)
             return
         try:
@@ -1339,6 +1365,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == SEND_NOW_ROUTE:
             self._send_now(body, origin)
+            return
+        if parsed.path == CALENDAR_ROUTE:
+            self._calendar(body, origin)
             return
         if parsed.path == SAVE_ROUTE:
             self._save_pending(body, origin)
@@ -1642,6 +1671,54 @@ class Handler(BaseHTTPRequestHandler):
             self._send(503, {"error": str(exc)}, origin)
             return
         self._send(200, {"ok": True, "unmarked": missed}, origin)
+
+    def _calendar(self, body, origin):
+        """Propose a calendar item for one event mail, or build the file.
+
+        Two shapes on purpose. Without `fields` it answers with what the
+        rules read out of the message, for the page to show. With `fields`
+        it builds the .ics from those — so what is saved is what a person
+        looked at and corrected, not what a regular expression believed.
+        """
+        message_id = str(body.get("id") or "").strip()
+        if not message_id:
+            self._send(400, {"error": "id required"}, origin)
+            return
+        try:
+            by_id, _messages, _fetched = archive_headers()
+        except mark_read.MarkError as exc:
+            self._send(503, {"error": str(exc)}, origin)
+            return
+        message = by_id.get(message_id)
+        if not message:
+            self._send(404, {"error": "no archived message with that id"},
+                       origin)
+            return
+
+        proposed = calendar_event.extract(message)
+        given = body.get("fields")
+        if isinstance(given, dict):
+            fields = dict(proposed)
+            for key in ("title", "date", "start", "end", "location", "notes"):
+                if isinstance(given.get(key), str):
+                    fields[key] = given[key]
+        else:
+            fields = proposed
+
+        ics = None
+        if fields.get("date"):
+            try:
+                ics = calendar_event.build_ics(fields)
+            except ValueError as exc:
+                if isinstance(given, dict):
+                    self._send(400, {"error": str(exc)}, origin)
+                    return
+                ics = None          # a bad guess is shown, not an error
+
+        name = re.sub(r"[^A-Za-z0-9]+", "-",
+                      fields.get("title") or "event").strip("-").lower()
+        self._send(200, {"ok": True, "fields": fields, "ics": ics,
+                         "filename": (name or "event")[:60] + ".ics"}, origin)
 
     def _sent(self, origin):
         """What has left in the last week, for the Sent list in Settings.

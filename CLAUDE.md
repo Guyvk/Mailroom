@@ -247,6 +247,36 @@ message is sorted.
   moves immediately; the build makes it permanent. Both use the same
   precedence, and applying a baked-in correction twice is a no-op.
 
+## Events, and the calendar button
+
+`mailroom/calendar_event.py` reads a date, a time and a place out of an
+event mail and offers an `.ics` (asked for 2026-08-31). The button shows
+only for the `events` bucket — `CALENDAR_BUCKETS`, mirrored in
+`build_app.py` — because everywhere else it would be a button on mail with
+no date.
+
+- **It proposes; it does not decide.** Nothing writes to a calendar. The
+  route answers with fields, the page shows them in a dialog for
+  correcting, and the corrected version is what the `.ics` is built from.
+  The parsing is rules and rules misread dates — one you can see and fix
+  beats one you never looked at.
+- **It is rules, and must stay rules.** Reading the message with the API
+  would extract better and would be a *third* thing sending mail off this
+  machine. There are two. Adding another is the decision described above,
+  not a quality improvement to this file.
+- **The notes are redacted, and this is the easy thing to get wrong.** A
+  calendar entry is not local: Calendar syncs to iCloud, and to Google for
+  anyone with that account attached. So the body going into `DESCRIPTION`
+  goes through `redact.redact_record` exactly like the two outbound
+  routes. If you ever put more of the message in, it goes through there
+  too.
+- The `UID` is the message id, so pressing twice updates one entry rather
+  than leaving two. An end before its start means past midnight. No time
+  found gives a whole-day entry rather than a guessed hour.
+- Numeric dates are read **day first** (12/09 is September): this archive
+  is Dutch, Portuguese and British mail. An American sender will be read
+  wrong, which is one more reason the date is shown before it is kept.
+
 ## Backups
 
 `backup.py` writes two encrypted files into the Dropbox folder — the CRM
@@ -452,8 +482,10 @@ branch, and what is on it.
   being paid on every send and every Handled press *before* the reply was
   queued — so pressing Send looked for about five seconds like nothing
   had happened. `serve.archive_headers()` keeps the headers only (the
-  bodies are all of the size and none of the use on this path: ~2 MB
-  instead of 56) and is keyed on the file's **mtime and size**, so a fetch
+  bodies are all of the size and none of the use on this path: ~5 MB
+  instead of 56 — `body_text` is 2.0 MB of the archive while `body_html`
+  is 36.6 and `body_raw` 9.4, so the cheap body is cached and the
+  expensive ones are not) and is keyed on the file's **mtime and size**, so a fetch
   landing invalidates it at that moment. This is a cache on the one path
   that decides who receives mail — if you touch it, keep the staleness key
   as strict as this and keep the test that a changed archive is picked up.

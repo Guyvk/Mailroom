@@ -1594,6 +1594,12 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 .toast .tbtn:hover{border-color:var(--accent);color:var(--accent)}
 .toast .tcount{font-family:var(--font-mono);font-size:11px;color:var(--muted)}
 
+.calrow{display:flex;gap:10px;flex-wrap:wrap}
+.calrow .cf{flex:1 1 120px;min-width:110px}
+.calnotes{min-height:150px;resize:vertical;font-size:12.5px;
+  line-height:1.5;white-space:pre-wrap}
+.act.cal{border-color:rgba(99,102,241,.5)}
+
 .mlink{width:100%;box-sizing:border-box;background:var(--surface);
   border:1px solid var(--border-strong);border-radius:var(--r);
   padding:8px 10px;font:inherit;font-size:13px;color:var(--ink)}
@@ -2299,6 +2305,10 @@ function msgHtml(r,i){
           settled(r.crm)?'CRM':'+ CRM'}</button>
         <button class="act mail" onclick="openInMail('${esc(r.mail_id||r.id)}')"
           title="Open this message in Mail">Mail</button>
+        ${CALENDAR_BUCKETS.indexOf(r.bucket)>-1 ? `<button class="act cal"
+          onclick="openCalendar(${i})"
+          title="Read the date, time and place out of this and make a
+                 calendar entry you can check first">Calendar</button>`:''}
         <button class="act rebucket" onclick="openFix(${i})"
           title="Move this to another bucket, and teach the classifier"
           >Wrong bucket?</button>
@@ -2575,6 +2585,116 @@ function keptCc(i){
   const box=document.getElementById('rcc-'+i);
   if(!box) return [];
   return [...box.querySelectorAll('input:checked')].map(el=>el.value);
+}
+
+/* Which buckets get a Calendar button. Mirrors calendar_event
+   .CALENDAR_BUCKETS: classify.py's "events" is the invitations and
+   event-platform pile, which is where ticket confirmations land too.
+   Everywhere else the button would be noise on mail with no date. */
+const CALENDAR_BUCKETS=['events'];
+const CALENDAR_URL='http://127.0.0.1:8765/mail/calendar';
+
+/* Ask the server what it read out of the message, then show it for
+   correcting. The dialog is the point: the extraction is rules, and rules
+   misread a date sooner or later — a wrong one you can see beats a right
+   one you never looked at. */
+function openCalendar(i){
+  const row=DATA.rows[i];
+  if(!row) return;
+  fetch(CALENDAR_URL,{method:'POST', cache:'no-store',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({id:row.id})})
+    .then(r=>r.json().then(d=>{
+      if(!r.ok||!d.ok) throw new Error(d.error||'HTTP '+r.status);
+      return d;
+    }))
+    .then(d=>calendarDialog(row,d.fields))
+    .catch(exc=>notify('Could not read the event', String(exc.message||exc)
+      + '\n\nIf nothing answered, check that the endpoint is running.',
+      {kind:'bad'}));
+}
+
+function calendarField(id,label,value,placeholder,hint){
+  return `<div class="cf">
+    <label for="${id}">${esc(label)}</label>
+    <input id="${id}" class="mlink" type="text" autocomplete="off"
+      spellcheck="false" value="${esc(value||'')}"
+      placeholder="${esc(placeholder||'')}">
+    ${hint?`<div class="cd">${esc(hint)}</div>`:''}
+  </div>`;
+}
+
+function calendarDialog(row,fields){
+  const missing=!fields.date;
+  askModal('Add to calendar',
+    `${missing?`<p class="hint" style="display:block;margin-bottom:10px">No
+       date was found in this message. Fill one in and the rest will
+       follow.</p>`:''}
+     ${calendarField('cal_title','Title',fields.title)}
+     <div class="calrow">
+       ${calendarField('cal_date','Date',fields.date,'YYYY-MM-DD')}
+       ${calendarField('cal_start','Starts',fields.start,'22:00')}
+       ${calendarField('cal_end','Ends',fields.end,'05:00')}
+     </div>
+     ${calendarField('cal_loc','Where',fields.location,'',
+        'Left blank if the message did not say plainly.')}
+     <div class="cf">
+       <label for="cal_notes">Notes</label>
+       <textarea id="cal_notes" class="mlink calnotes"
+         spellcheck="false">${esc(fields.notes||'')}</textarea>
+       <div class="cd">Goes into the calendar entry. Passwords and keys
+         were removed on the way here, because a calendar syncs to iCloud
+         and this text goes with it.</div>
+     </div>
+     <p class="hint" style="display:block;margin-top:10px">Read out of the
+       message by rules, not a model — nothing was sent anywhere. Check the
+       date and time before you keep it. An end before the start is read as
+       running past midnight.</p>`,
+    [{label:'Add to calendar', cls:'primary', fn:()=>saveCalendar(row)},
+     {label:'Cancel', safe:true}],
+    null, {wide:true});
+  setTimeout(()=>{
+    const first=document.getElementById(missing?'cal_date':'cal_title');
+    if(first) first.focus();
+  },0);
+}
+
+/* Build the file from what is on screen, not from what was guessed. */
+function saveCalendar(row){
+  const value=id=>{const el=document.getElementById(id);
+                   return el?el.value:'';};
+  const fields={title:value('cal_title'), date:value('cal_date'),
+                start:value('cal_start'), end:value('cal_end'),
+                location:value('cal_loc'), notes:value('cal_notes')};
+  fetch(CALENDAR_URL,{method:'POST', cache:'no-store',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({id:row.id, fields:fields})})
+    .then(r=>r.json().then(d=>{
+      if(!r.ok||!d.ok||!d.ics) throw new Error(d.error||'HTTP '+r.status);
+      return d;
+    }))
+    .then(d=>{
+      downloadFile(d.filename, d.ics, 'text/calendar');
+      notify('Calendar file saved',
+        (fields.title||'Event')+'\n'+fields.date
+        +(fields.start?' at '+fields.start:'')
+        +'\n\nOpen it to add it — Calendar asks before it keeps anything.',
+        {kind:'ok'});
+    })
+    .catch(exc=>notify('Not added', String(exc.message||exc), {kind:'bad'}));
+}
+
+/* A blob rather than a link to the server: the file is built for this
+   press and there is no reason for it to have a URL that outlives it. */
+function downloadFile(name, text, type){
+  const blob=new Blob([text],{type:type+';charset=utf-8'});
+  const url=URL.createObjectURL(blob);
+  const link=document.createElement('a');
+  link.href=url; link.download=name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(()=>URL.revokeObjectURL(url), 30000);
 }
 
 function replyBlock(r,i){

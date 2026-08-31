@@ -35,9 +35,13 @@ def check(ok, label):
 def message(mid, direction="inbox", **extra):
     record = {"message_id": mid, "direction": direction,
               "subject": "S " + mid, "unread": True,
+              "date": "2026-08-31T10:00:00+00:00",
               "from": [{"name": "A", "email": "a@b.com"}],
               "cc": [{"name": "C", "email": "c@d.com"}],
-              "body_text": "x" * 5000,          # the bulk, and not wanted
+              "body_text": "doors at 10pm",
+              "snippet": "doors at 10pm",
+              "body_html": "<p>" + "x" * 5000 + "</p>",   # the real bulk
+              "body_raw": "x" * 5000,
               "seen_in": [{"account_key": "personal", "direction": direction,
                            "source_id": "g-" + mid}]}
     record.update(extra)
@@ -63,10 +67,16 @@ write([message("a"), message("b")])
 by_id, messages, fetched = serve.archive_headers()
 check(sorted(by_id) == ["a", "b"], "every message is indexed by id")
 check(fetched == "2026-08-31T07:00:00+00:00", "fetched_at comes back")
-check("body_text" not in by_id["a"],
-      "the body is left out — it is all of the size and none of the use")
-for field in ("from", "cc", "subject", "seen_in", "direction", "unread"):
-    check(field in by_id["a"], f"{field} is kept — the send path needs it")
+# The cheap body is cached and the expensive ones are not: of the 56 MB,
+# body_html is 36.6 and body_raw 9.4, while body_text is 2.0. The calendar
+# route reads a body, so it gets the cheap one and shares this cache.
+for field in ("body_html", "body_raw"):
+    check(field not in by_id["a"],
+          f"{field} is left out — it is most of the 56 MB and nothing here "
+          f"reads it")
+for field in ("from", "cc", "subject", "seen_in", "direction", "unread",
+              "body_text", "snippet", "date"):
+    check(field in by_id["a"], f"{field} is kept — a caller needs it")
 
 print("it really is cached")
 first, _, _ = serve.archive_headers()
