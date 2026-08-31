@@ -62,6 +62,18 @@
     to iCloud, and to Google for anyone with that account attached — so
     the body going into it takes the same pass as the two outbound routes.
 
+    POST /mail/calendar/skip {"scope": "sender", "match": "a@b.com",
+                              "subject": "...", "clear": false}
+
+    200  {"ok": true, "skips": [...]}
+    400  unknown scope, or an empty match
+    503  the store could not be opened
+
+    "This is not an invitation." Stops the Calendar button being offered
+    for that message, sender or domain. A stored fact, like a bucket
+    correction and for the same reasons — it can be read, said back in a
+    line and undone. `clear: true` undoes one.
+
     GET /mail/calendar/state
 
     200  {"ok": true, "calendars": [...], "added": {"<message-id>": {...}}}
@@ -432,6 +444,7 @@ OUTBOX_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 UNMARKED_ROUTE = "/mail/unmarked"
 CALENDAR_ROUTE = "/mail/calendar"
 CALENDAR_ADD_ROUTE = "/mail/calendar/add"
+CALENDAR_SKIP_ROUTE = "/mail/calendar/skip"
 CALENDAR_STATE_ROUTE = "/mail/calendar/state"
 CALENDAR_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                              "data", "calendar.json")
@@ -1406,7 +1419,8 @@ class Handler(BaseHTTPRequestHandler):
                                ACCOUNTS_ROUTE, AUTHORISE_ROUTE, APPLY_ROUTE,
                                DRAFT_ROUTE, OPENINGS_ROUTE,
                                SENT_HIDE_ROUTE, SEND_NOW_ROUTE,
-                               CALENDAR_ROUTE, CALENDAR_ADD_ROUTE):
+                               CALENDAR_ROUTE, CALENDAR_ADD_ROUTE,
+                               CALENDAR_SKIP_ROUTE):
             self._send(404, {"error": "not found"}, origin)
             return
         try:
@@ -1435,6 +1449,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == CALENDAR_ADD_ROUTE:
             self._calendar_add(body, origin)
+            return
+        if parsed.path == CALENDAR_SKIP_ROUTE:
+            self._calendar_skip(body, origin)
             return
         if parsed.path == SAVE_ROUTE:
             self._save_pending(body, origin)
@@ -1809,8 +1826,53 @@ class Handler(BaseHTTPRequestHandler):
             error = None
         except calendar_app.CalendarError as exc:
             names, error = [], str(exc)
+        try:
+            db = store.open_db()
+        except (OSError, sqlite3.Error):
+            skips = []
+        else:
+            try:
+                skips = store.load_calendar_skips(db)
+            finally:
+                db.close()
         self._send(200, {"ok": True, "calendars": names,
-                         "added": calendar_added(), "error": error}, origin)
+                         "added": calendar_added(), "skips": skips,
+                         "error": error}, origin)
+
+    def _calendar_skip(self, body, origin):
+        """The reader saying this is not something to put in a calendar.
+
+        Not a bucket correction: the mail may well belong in Events, it
+        just has nothing to put in a calendar. Moving it would be a
+        different and wronger answer, so this gets its own table.
+        """
+        scope = str(body.get("scope") or "").strip()
+        match = str(body.get("match") or "").strip()
+        if scope not in store.SKIP_SCOPES:
+            self._send(400, {"error": "scope must be message, sender or "
+                                      "domain"}, origin)
+            return
+        if not match:
+            self._send(400, {"error": "match required"}, origin)
+            return
+        try:
+            db = store.open_db()
+        except (OSError, sqlite3.Error) as exc:
+            self._send(503, {"error": f"cannot open the store: {exc}"}, origin)
+            return
+        try:
+            if body.get("clear") is True:
+                store.drop_calendar_skip(db, scope, match)
+            else:
+                store.add_calendar_skip(
+                    db, scope, match,
+                    subject=str(body.get("subject") or "")[:200])
+            self._send(200, {"ok": True,
+                             "skips": store.load_calendar_skips(db)}, origin)
+        except ValueError as exc:
+            self._send(400, {"error": str(exc)}, origin)
+        finally:
+            db.close()
 
     def _calendar_add(self, body, origin):
         """Create one event, from fields a person has just looked at."""

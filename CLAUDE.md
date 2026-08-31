@@ -286,6 +286,22 @@ no date.
 - The `UID` is the message id, so pressing twice updates one entry rather
   than leaving two. An end before its start means past midnight. No time
   found gives a whole-day entry rather than a guessed hour.
+- **"This is not an invitation" is a stored fact, not a guess.** The
+  button is offered on a whole bucket, and a bucket is a rule, so it lands
+  on mail that merely mentions a date. The checkbox in the dialog writes
+  to `calendar_skips` — scope `message`/`sender`/`domain`, narrowest
+  first, exactly like `bucket_corrections` — and the reason is the same
+  one: a fact can be read, said back in a line ("you said so on the 31st,
+  while looking at this") and undone, and cannot quietly re-learn what was
+  just corrected. Listed under **Settings → Not invitations**, undone in
+  one press.
+
+  **Its own table, and it must stay its own table.** It is not a bucket
+  correction: saying "this is not an invitation" is not saying "this
+  belongs in another pile" — the mail often *is* an event announcement, it
+  just has nothing to put in a calendar. And it is not `pending`, which
+  `apply_edits.py` clears. `clear_pending()` must never learn about it;
+  there is a test for exactly that.
 - Numeric dates are read **day first** (12/09 is September): this archive
   is Dutch, Portuguese and British mail. An American sender will be read
   wrong, which is one more reason the date is shown before it is kept.

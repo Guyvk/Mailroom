@@ -1601,6 +1601,8 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 .act.cal{border-color:rgba(99,102,241,.5)}
 .act.cal.on{border-color:rgba(var(--good-rgb),.5);color:var(--accent);
   background:rgba(var(--good-rgb),.08)}
+.calskip{margin-top:12px;padding-top:10px;border-top:1px solid var(--border)}
+.mlink:disabled,select.mlink:disabled{opacity:.45;cursor:not-allowed}
 select.mlink{appearance:none;background-image:none}
 
 .mlink{width:100%;box-sizing:border-box;background:var(--surface);
@@ -2308,7 +2310,7 @@ function msgHtml(r,i){
           settled(r.crm)?'CRM':'+ CRM'}</button>
         <button class="act mail" onclick="openInMail('${esc(r.mail_id||r.id)}')"
           title="Open this message in Mail">Mail</button>
-        ${CALENDAR_BUCKETS.indexOf(r.bucket)>-1 ? `<button class="act cal${
+        ${calOffered(r) ? `<button class="act cal${
           CAL_ADDED[r.id]?' on':''}" onclick="openCalendar(${i})"
           title="${CAL_ADDED[r.id]
             ? 'Already in '+esc(CAL_ADDED[r.id].calendar||'your calendar')
@@ -2602,6 +2604,7 @@ const CALENDAR_BUCKETS=['events'];
 const CALENDAR_URL='http://127.0.0.1:8765/mail/calendar';
 const CALENDAR_ADD_URL='http://127.0.0.1:8765/mail/calendar/add';
 const CALENDAR_STATE_URL='http://127.0.0.1:8765/mail/calendar/state';
+const CALENDAR_SKIP_URL='http://127.0.0.1:8765/mail/calendar/skip';
 
 /* What is already in a calendar, and what calendars there are. Read from
    the server rather than this browser, because the answer is a fact about
@@ -2610,6 +2613,22 @@ const CALENDAR_STATE_URL='http://127.0.0.1:8765/mail/calendar/state';
 let CAL_ADDED={};
 let CAL_NAMES=[];
 let CAL_ERROR=null;
+let CAL_SKIPS=[];
+
+/* Narrowest first, the same order bucket corrections use: a sender you
+   have silenced can still have one message you want the button on. */
+function calSkipped(r){
+  for(const s of CAL_SKIPS){
+    if(s.scope==='message' && s.match===r.id) return s;
+    if(s.scope==='sender' && s.match===(r.email||'').toLowerCase()) return s;
+    if(s.scope==='domain' && s.match===(r.domain||'').toLowerCase()) return s;
+  }
+  return null;
+}
+
+function calOffered(r){
+  return CALENDAR_BUCKETS.indexOf(r.bucket)>-1 && !calSkipped(r);
+}
 
 function calAddedWhen(id){
   const at=(CAL_ADDED[id]||{}).at;
@@ -2625,8 +2644,9 @@ function loadCalendarState(){
     .then(r=>r.ok?r.json():Promise.reject(new Error('HTTP '+r.status)))
     .then(d=>{
       CAL_ADDED=d.added||{}; CAL_NAMES=d.calendars||[];
-      CAL_ERROR=d.error||null;
+      CAL_SKIPS=d.skips||[]; CAL_ERROR=d.error||null;
       render();
+      if(view==='settings') renderSettings();
     })
     .catch(()=>{});     /* the page opens without the endpoint */
 }
@@ -2762,6 +2782,13 @@ function calendarDialog(row,fields){
          were removed on the way here, because a calendar syncs to iCloud
          and this text goes with it.</div>
      </div>
+     <div class="opt calskip">
+       <input type="checkbox" id="cal_skip" onchange="calSkipToggled()">
+       <span class="t">This is not an invitation
+         <span class="d">Stop offering the Calendar button for mail from
+           <b>${esc(row.email||'this sender')}</b>. Stored as a fact you
+           can undo in Settings, not something guessed.</span></span>
+     </div>
      <p class="hint" style="display:block;margin-top:10px"
         id="cal_source">Read by the built-in rules. Asking Claude…</p>
      <p class="hint" style="display:block">Goes straight into Calendar when
@@ -2777,10 +2804,27 @@ function calendarDialog(row,fields){
   },0);
 }
 
+/* Ticking it changes what the button does, so the button has to say so —
+   pressing "Add to calendar" and having nothing added would be the worst
+   version of this. */
+function calSkipToggled(){
+  const box=document.getElementById('cal_skip');
+  const button=document.getElementById('mFoot').children[0];
+  if(!box||!button) return;
+  button.textContent=box.checked ? 'Not an invitation' : 'Add to calendar';
+  ['cal_title','cal_date','cal_start','cal_end','cal_loc','cal_which',
+   'cal_notes'].forEach(id=>{
+    const el=document.getElementById(id);
+    if(el) el.disabled=box.checked;
+  });
+}
+
 /* Write it, from what is on screen rather than from what was guessed.
    Straight into Calendar.app — the .ics is kept only as the way out when
    macOS has not granted access. */
 function saveCalendar(row){
+  const skip=document.getElementById('cal_skip');
+  if(skip && skip.checked){ notCalendar(row); return; }
   const value=id=>{const el=document.getElementById(id);
                    return el?el.value:'';};
   const which=value('cal_which');
@@ -2817,6 +2861,43 @@ function saveCalendar(row){
       }
       notify('Not added', String(exc.message||exc), {kind:'bad'});
     });
+}
+
+/* "Not an invitation." Stored against the sender, because the complaint
+   is never about one message — it is about a kind of mail that mentions a
+   date. Undoable from Settings, and said back plainly here rather than
+   disappearing silently. */
+function notCalendar(row){
+  fetch(CALENDAR_SKIP_URL,{method:'POST', cache:'no-store',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({scope:'sender', match:row.email,
+                         subject:row.subject})})
+    .then(r=>r.json().then(d=>{
+      if(!r.ok||!d.ok) throw new Error(d.error||'HTTP '+r.status);
+      return d;
+    }))
+    .then(d=>{
+      CAL_SKIPS=d.skips||[];
+      render();
+      notify('Not an invitation',
+        'No Calendar button on mail from '+(row.email||'this sender')
+        +' from now on.',
+        {kind:'ok', action:{label:'Undo', fn:id=>{
+          dropToast(id); undoNotCalendar(row.email);
+        }}});
+    })
+    .catch(exc=>notify('Not stored', String(exc.message||exc)
+      + '\n\nThe button is still there.', {kind:'bad'}));
+}
+
+function undoNotCalendar(address){
+  fetch(CALENDAR_SKIP_URL,{method:'POST', cache:'no-store',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({scope:'sender', match:address, clear:true})})
+    .then(r=>r.json())
+    .then(d=>{ CAL_SKIPS=d.skips||[]; render();
+      if(view==='settings') renderSettings(); })
+    .catch(()=>{});
 }
 
 /* The way out when Calendar cannot be written to. */
@@ -7176,6 +7257,24 @@ function renderSettings(){
          and never cleared by <code class="path">apply_edits.py</code> —
          a correction is a standing fact about sorting, not a proposal
          against a contact.</p>
+    </div>
+
+    <div class="card">
+      <h3>Not invitations</h3>
+      <p>The Calendar button is offered on the whole <b>Events</b> pile,
+         which is a rule, so it lands on mail that only mentions a date.
+         Ticking <b>This is not an invitation</b> in the dialog stores that
+         here — a fact you said, not something inferred, and undone with
+         one press.</p>
+      ${CAL_SKIPS.length ? CAL_SKIPS.map(s=>`<div class="wrow">
+        <div><b>${esc(s.match)}</b> <span class="wtag">${esc(s.scope)}</span>
+          ${s.subject?`<div class="hint" style="display:block">said while
+            looking at &ldquo;${esc(s.subject)}&rdquo;</div>`:''}</div>
+        <button class="btn" onclick="undoNotCalendar('${
+          esc(s.match).replace(/'/g,"\\'")}')">Offer it again</button>
+      </div>`).join('')
+      : '<p class="hint" style="display:block">Nothing has been marked yet.'
+        + '</p>'}
     </div>
 
     <div class="card" id="credCard">

@@ -140,6 +140,25 @@ CREATE TABLE IF NOT EXISTS bucket_corrections (
   PRIMARY KEY (scope, match)
 );
 
+-- "This is not an invitation." The Calendar button is offered on a whole
+-- bucket, and a bucket is a rule, so it lands on newsletters that merely
+-- mention a date. This is the reader saying so, and it is a stored fact
+-- for the same reasons bucket_corrections is one: it can be read, said
+-- back in a line, and undone, and it cannot quietly re-learn what was
+-- just corrected.
+--
+-- Its own table, not a bucket correction. Saying "this is not an
+-- invitation" is not saying "this belongs in another pile" — the mail is
+-- an event announcement, it just has nothing to put in a calendar. Moving
+-- it would be a different and wronger answer.
+CREATE TABLE IF NOT EXISTS calendar_skips (
+  scope TEXT NOT NULL,         -- message | sender | domain
+  match TEXT NOT NULL,         -- message id, address, or domain
+  subject TEXT,                -- what was on screen when you said so
+  at TEXT NOT NULL,
+  PRIMARY KEY (scope, match)
+);
+
 -- Append-only. Nothing here is ever updated or deleted by this module.
 CREATE TABLE IF NOT EXISTS history (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -458,6 +477,48 @@ def drop_correction(db, scope, match, actor="page"):
             "DELETE FROM bucket_corrections WHERE scope = ? AND match = ?",
             (scope, match))
     return cur.rowcount
+
+
+SKIP_SCOPES = ("message", "sender", "domain")
+
+
+def _skip_key(scope, match):
+    """Addresses and domains compare lowercased; a message id does not."""
+    match = (match or "").strip()
+    return match if scope == "message" else match.lower()
+
+
+def add_calendar_skip(db, scope, match, subject=None, actor="page"):
+    """Remember that this is not something to put in a calendar."""
+    if scope not in SKIP_SCOPES:
+        raise ValueError(f"unknown scope {scope!r}")
+    match = _skip_key(scope, match)
+    if not match:
+        raise ValueError("nothing to match on")
+    with db:
+        log(db, actor, f"calendar-skip:{scope}", match, {"subject": subject})
+        db.execute(
+            "INSERT OR REPLACE INTO calendar_skips "
+            "(scope, match, subject, at) VALUES (?, ?, ?, ?)",
+            (scope, match, subject, now()))
+
+
+def drop_calendar_skip(db, scope, match, actor="page"):
+    """Offer the button again. The history keeps that it was ever off."""
+    match = _skip_key(scope, match)
+    with db:
+        log(db, actor, f"calendar-skip:{scope}:clear", match)
+        cur = db.execute(
+            "DELETE FROM calendar_skips WHERE scope = ? AND match = ?",
+            (scope, match))
+    return cur.rowcount
+
+
+def load_calendar_skips(db):
+    """Everything the reader has said is not an invitation."""
+    return [dict(row) for row in db.execute(
+        "SELECT scope, match, subject, at FROM calendar_skips "
+        "ORDER BY at DESC")]
 
 
 def load_corrections(db):
