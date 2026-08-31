@@ -14,7 +14,16 @@
 
 defaults:
   sent_limit: 2000
-  inbox_days: 14
+  # How far back to FETCH and keep. Six months rather than a fortnight,
+  # asked for on 2026-08-31: a reply is only worth learning from next to
+  # the message it answers, and at 14 days only 17 of 2,226 replies could
+  # be paired with one. Nothing can backfill that — mail not fetched
+  # before it ages out of the window is simply not kept — so the window
+  # grew before there was a use for the data rather than after.
+  inbox_days: 180
+  # How far back the digest SHOWS. Deliberately still a fortnight: the
+  # point of the change above is to keep more, not to read more.
+  digest_days: 14
 
 accounts:
   - key: personal

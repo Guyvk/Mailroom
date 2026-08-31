@@ -93,6 +93,13 @@ def load_roster():
         acct = dict(entry)
         acct["sent_limit"] = entry.get("sent_limit", defaults.get("sent_limit", 2000))
         acct["inbox_days"] = entry.get("inbox_days", defaults.get("inbox_days", 14))
+        # How far back the DIGEST reads, which is not how far back the
+        # archive keeps. They were one number until 2026-08-31, so keeping
+        # more mail meant showing more mail, and the page would have gone
+        # from 153 rows to thousands. Split so retention can grow without
+        # the thing you read every morning growing with it.
+        acct["digest_days"] = entry.get(
+            "digest_days", defaults.get("digest_days", 14))
         out.append(acct)
     return out
 

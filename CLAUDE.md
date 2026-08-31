@@ -549,6 +549,19 @@ branch, and what is on it.
   request path, so even the first send does not pay; priming is
   best-effort and silent, because a cache that fails to prime is not an
   error, just a slower next call.
+- **`inbox_days` is retention; `digest_days` is what you read.** They
+  were one number until 2026-08-31, when the window went from 14 days to
+  180 so message-and-reply pairs accumulate for a model later — at a
+  fortnight only 17 of 2,226 sent replies could be paired with the mail
+  they answered, and **nothing can backfill that**: mail that ages out
+  before it is fetched is simply never kept. Widening the window alone
+  would have taken the digest from 153 rows to thousands, so
+  `build_app.within_digest_window()` cuts it back to `digest_days` (14)
+  at the page. The cut is above everything else, so no stat, bucket or
+  health warning sees the older mail and every number on the page still
+  means what it meant. **The first fetch after this change is a long one**
+  — six months of inbox per account — and the ones after it are normal,
+  because bodies are cached.
 - Accounts fetch independently; one failure must never lose the others.
   `data/messages.json` carries `complete: false` when any account failed.
 - **`data/cache/` caches bodies, never flags.** A body does not change, so

@@ -33,6 +33,7 @@ import sqlite3
 import sys
 import tempfile
 from collections import Counter, defaultdict
+from datetime import datetime, timedelta, timezone
 
 from mailroom import classify as classify_mod
 from mailroom import config as config_mod
@@ -285,6 +286,26 @@ def load_contacts():
     return contacts, meta
 
 
+def within_digest_window(messages, now=None):
+    """The recent slice of the archive that the page is about.
+
+    `digest_days` comes from the roster, and the narrowest across the
+    accounts wins: the window is a property of the page, not of one
+    mailbox, and one account set to 3 days would otherwise decide nothing
+    at all. A message with no date is kept — dropping mail over a missing
+    header would hide it with no way to notice.
+    """
+    try:
+        days = min(a.get("digest_days", 14)
+                   for a in config_mod.load_roster())
+    except Exception:                       # noqa: BLE001 — roster trouble
+        days = 14                           # is no reason to show nothing
+    cutoff = ((now or datetime.now(timezone.utc))
+              - timedelta(days=days)).isoformat()
+    return [m for m in messages
+            if not m.get("date") or m["date"] >= cutoff]
+
+
 def build():
     if not os.path.exists(MESSAGES_FILE):
         sys.exit(f"missing {MESSAGES_FILE} — run fetch_mail.py first")
@@ -298,7 +319,14 @@ def build():
     labels = account_labels(archive["messages"])
     addresses = account_addresses(archive["messages"])
 
+    # The archive keeps six months; the digest shows a fortnight of it.
+    # These were one number until 2026-08-31, so keeping more mail for a
+    # model later would have meant reading more mail every morning. The
+    # cut is here, at the page, and nothing below it — no stat, no bucket,
+    # no health warning — sees the older mail, so every number on the page
+    # goes on meaning what it meant.
     inbox = [m for m in archive["messages"] if m["direction"] == "inbox"]
+    inbox = within_digest_window(inbox)
     inbox.sort(key=lambda m: m.get("date") or "", reverse=True)
 
     tallies = []
