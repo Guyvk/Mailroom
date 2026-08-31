@@ -84,6 +84,40 @@ def reply_recipients(original):
     return to
 
 
+def reply_cc(original, wanted):
+    """Which addresses this reply may cc. Only ones already on the message.
+
+    The rule above is unchanged and this is why it is worded the way it
+    is: recipients come from the archived original and nowhere else. A
+    caller may *narrow* that list — the tick boxes in the page do exactly
+    that — and may not add to it. Nothing here accepts an address that is
+    not already in the original's own Cc header, so no caller, heuristic
+    or model can put a new person on a reply.
+
+    An address that is not on the message is refused rather than dropped:
+    sending to fewer people than the page just showed you is its own bad
+    surprise, and a silent drop is how you find out weeks later.
+    """
+    allowed = {}
+    for person in original.get("cc") or []:
+        email = (person.get("email") or "").strip()
+        if email:
+            allowed.setdefault(email.lower(), email)
+
+    keep, refused = [], []
+    for address in wanted or []:
+        key = str(address).strip().lower()
+        if key not in allowed:
+            refused.append(str(address))
+        elif allowed[key] not in keep:
+            keep.append(allowed[key])
+    if refused:
+        raise SendError(
+            "not on the message being replied to, so they cannot be cc'd: "
+            + ", ".join(refused))
+    return keep
+
+
 def reply_subject(original):
     subject = (original.get("subject") or "").strip()
     if not subject:

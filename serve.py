@@ -26,7 +26,8 @@
     200  {"ok": true,  "steps": [...]}         re-imported and rebuilt
     500  {"ok": false, "steps": [...]}         a step failed, output included
 
-    POST /mail/send          {"message_id": "<id>", "body": "...", "confirm": true}
+    POST /mail/send          {"message_id": "<id>", "body": "...",
+                              "cc": ["a@b.com"], "confirm": true}
 
     200  {"ok": true, "sent_id": ..., "to": [...], "account": ...}
     400  bad JSON, missing body, or confirm not set
@@ -37,6 +38,9 @@
     The only route that puts mail into the world. Recipients are taken from
     the archived original, never from the request: a caller can choose what
     to say and which message to answer, and cannot choose who receives it.
+    `cc` is a *subset* of the original's own Cc header and is checked
+    against it — an address that is not already on the message is a 400,
+    so keeping people on a reply cannot become a way to add them.
     `confirm` must be exactly true, so a malformed or half-built request
     cannot send by falling through a default.
 
@@ -530,6 +534,7 @@ def sent_last_week(now=None):
         rows.append({"id": entry.get("id"),
                      "subject": entry.get("subject") or "",
                      "to": entry.get("to") or [],
+                     "cc": entry.get("cc") or [],
                      "from": (entry.get("from") or addresses.get(key)
                               or key),
                      "account": key,
@@ -562,10 +567,11 @@ def hide_sent(queued_id, hidden=True):
     return found
 
 
-def queue_send(original, account, text):
+def queue_send(original, account, text, cc=None):
     """Hold the reply for SEND_DELAY seconds, then send it."""
     queued_id = uuid.uuid4().hex[:12]
     to = send_mail.reply_recipients(original)
+    cc = list(cc or [])
     subject = send_mail.reply_subject(original)
 
     def fire():
@@ -574,12 +580,12 @@ def queue_send(original, account, text):
                 return              # cancelled between firing and the lock
         stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
         try:
-            result = deliver(original, account, text)
-            journal({"id": queued_id, "status": "sent", "to": to,
+            result = deliver(original, account, text, cc)
+            journal({"id": queued_id, "status": "sent", "to": to, "cc": cc,
                      "subject": subject, "account": account["key"],
                      "from": account["address"], "at": stamp})
         except Exception as exc:                # noqa: BLE001 — journal it
-            journal({"id": queued_id, "status": "failed", "to": to,
+            journal({"id": queued_id, "status": "failed", "to": to, "cc": cc,
                      "subject": subject, "account": account["key"],
                      "from": account["address"], "at": stamp,
                      "error": str(exc)})
@@ -590,11 +596,11 @@ def queue_send(original, account, text):
         _PENDING[queued_id] = timer
     timer.start()
 
-    journal({"id": queued_id, "status": "queued", "to": to,
+    journal({"id": queued_id, "status": "queued", "to": to, "cc": cc,
              "subject": subject, "account": account["key"],
              "from": account["address"],
              "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
-    return {"queued_id": queued_id, "delay": SEND_DELAY, "to": to,
+    return {"queued_id": queued_id, "delay": SEND_DELAY, "to": to, "cc": cc,
             "subject": subject, "account": account["key"],
             "from": account["address"]}
 
@@ -647,13 +653,13 @@ def find_original(message_id):
     return original, account
 
 
-def deliver(original, account, text):
+def deliver(original, account, text, cc=None):
     """Build and send. Returns what was sent, for the page to show back."""
     from_address = account["address"]
     message = send_mail.build_reply(
         original, text,
         from_name=os.environ.get("MAILROOM_FROM_NAME") or "",
-        from_address=from_address)
+        from_address=from_address, cc=cc or None)
 
     if account.get("route") == "gmail":
         sent_id = send_mail.send_gmail(account, message)
@@ -664,6 +670,8 @@ def deliver(original, account, text):
 
     return {
         "sent_id": sent_id,
+        "cc": [a.strip() for a in (message["Cc"] or "").split(",")
+               if a.strip()],
         "to": [a.strip() for a in (message["To"] or "").split(",")],
         "subject": message["Subject"],
         "account": account["key"],
@@ -1985,6 +1993,20 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": str(exc)}, origin)
             return
 
+        # Narrowing the original's own Cc, never adding to it. Checked here
+        # rather than trusted from the page, because "who receives this" is
+        # the one thing about a send that no caller gets to decide.
+        wanted_cc = body.get("cc") or []
+        if not isinstance(wanted_cc, list):
+            self._send(400, {"error": "cc must be a list of addresses"},
+                       origin)
+            return
+        try:
+            cc = send_mail.reply_cc(original, wanted_cc)
+        except send_mail.SendError as exc:
+            self._send(400, {"error": str(exc)}, origin)
+            return
+
         # Everything that can be known before the delay is checked before
         # it. A missing credential surfacing thirty seconds after you pressed
         # send, once the banner has gone, is the worst moment to learn it.
@@ -1997,7 +2019,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(code, {"error": message}, origin)
             return
 
-        queued = queue_send(original, account, text)
+        queued = queue_send(original, account, text, cc)
         self._send(200, dict(queued, ok=True), origin)
 
     def _cancel_send(self, body, origin):

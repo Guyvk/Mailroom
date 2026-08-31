@@ -329,6 +329,16 @@ def build():
             "snippet": (clean.get("snippet") or "")[:240],
             "body": body[:BODY_LIMIT] + ("\n\n[…truncated]" if truncated else ""),
             "redacted": clean.get("redacted") or {},
+            # Everyone else who got this. Kept so a reply can keep them
+            # rather than quietly dropping the thread's other readers —
+            # the sender sees that happen and you do not. The account's
+            # own address is left out: there is no cc'ing yourself.
+            "cc": [{"name": person.get("name") or "",
+                    "email": person.get("email")}
+                   for person in (message.get("cc") or [])
+                   if person.get("email")
+                   and person["email"].lower() != (addresses.get(
+                       received_by(message, labels)[0], "") or "").lower()],
             "crm": crm_for(address),
             "bulk": bool(message.get("bulk")),
             # What a correction can be filed against. Computed here because
@@ -1621,6 +1631,18 @@ button.tag.red:hover{border-color:var(--error)}
 .ractions{display:flex;gap:6px;align-items:center;margin-top:9px;flex-wrap:wrap}
 .act.send{border-color:rgba(var(--good-rgb),.45);color:var(--accent)}
 .act.send:hover{background:rgba(var(--good-rgb),.10)}
+/* Cc, above the box: who else is on this, and which of them to keep. */
+.rcc{display:flex;gap:9px;flex-wrap:wrap;align-items:center;
+  margin-bottom:9px;font-size:12px}
+.rcc .rcclbl{font-family:var(--font-mono);font-size:10.5px;
+  letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.rcc .rccp{display:flex;gap:5px;align-items:center;cursor:pointer;
+  border:1px solid var(--border);border-radius:var(--r);padding:3px 8px;
+  color:var(--muted-bright);transition:border-color .12s,color .12s}
+.rcc .rccp:hover{border-color:var(--btn-line)}
+.rcc .rccp.keep{border-color:var(--accent);color:var(--ink)}
+.rcc .rccp input{margin:0}
+
 .rto{font-family:var(--font-mono);font-size:11px;color:var(--muted);
   margin-left:auto;text-align:right;line-height:1.6}
 .msg.done{opacity:.42}
@@ -2400,6 +2422,43 @@ function scaffoldText(r,which){
   return `${greet}\n\n${s[lang]}\n\n${sign}`;
 }
 
+/* Links worth a button rather than a paste. Add one here and a button
+   appears beside Copy text; nothing else needs changing. */
+const REPLY_LINKS=[
+  {label:'Add cal link', url:'https://bit.ly/Meet-Guy',
+   title:'Paste your booking link into the reply, at the cursor'},
+];
+
+/* At the cursor, not appended: the link nearly always belongs mid
+   sentence ("grab a slot here: <link>"), and a reply that puts it on the
+   end every time is one you then have to edit. Spacing is fixed up so it
+   never lands glued to the previous word or doubles a space. */
+function insertLink(i,url){
+  const box=document.getElementById('rt-'+i);
+  if(!box) return;
+  const value=box.value;
+  const at=(typeof box.selectionStart==='number')?box.selectionStart
+                                                 :value.length;
+  const end=(typeof box.selectionEnd==='number')?box.selectionEnd:at;
+  const before=value.slice(0,at), after=value.slice(end);
+  const lead=(!before||/\s$/.test(before))?'':' ';
+  const tail=(!after||/^\s/.test(after))?'':' ';
+  box.value=before+lead+url+tail+after;
+  const caret=(before+lead+url).length;
+  box.focus();
+  try{ box.setSelectionRange(caret,caret); }catch(e){}
+  growBox(box);
+}
+
+/* Which of the Cc addresses are ticked. Read off the boxes at the moment
+   of sending rather than kept in a variable, so what is sent is what is
+   on screen. */
+function keptCc(i){
+  const box=document.getElementById('rcc-'+i);
+  if(!box) return [];
+  return [...box.querySelectorAll('input:checked')].map(el=>el.value);
+}
+
 function replyBlock(r,i){
   return `<div class="reply" onclick="event.stopPropagation()">
     <div class="rlbl">Your reply</div>
@@ -2411,12 +2470,27 @@ function replyBlock(r,i){
       <button class="act drafter" id="dr-${i}" onclick="runDraft(${i})"
         title="Read this message and write a reply to edit. Sends the
                message, redacted, to the Anthropic API.">Draft a reply</button>
+      ${REPLY_LINKS.map(l=>`<button class="act rlink"
+        onclick="insertLink(${i},'${esc(l.url)}')"
+        title="${esc(l.title)}">${esc(l.label)}</button>`).join('')}
       <button class="act rcopy" onclick="copyReply(${i})"
         title="Put the text of this reply on the clipboard">Copy text</button>
       <button class="act rlang" id="rl-${i}" onclick="flipLang(${i})"
         title="The language the openings are written in. Press to switch."
         >${replyLang(r)==='nl'?'Dutch':'English'}</button>
     </div>
+    ${(r.cc||[]).length ? `<div class="rcc" id="rcc-${i}">
+      <span class="rcclbl">Cc</span>
+      ${r.cc.map((p,n)=>`<label class="rccp" id="ccl-${i}-${n}"
+        title="${esc(p.email)}">
+        <input type="checkbox" value="${esc(p.email)}"
+          onchange="this.closest('.rccp').classList.toggle('keep',
+                    this.checked)">
+        <span>${esc(p.name||p.email)}</span>
+      </label>`).join('')}
+      <span class="hint" style="display:inline">Tick to keep them on the
+        reply. Off by default — a reply goes to the sender only.</span>
+    </div>` : ''}
     <div class="rnote" id="rn-${i}"></div>
     <textarea class="rtext" id="rt-${i}" rows="4" spellcheck="true"
       oninput="growBox(this)"
@@ -3098,27 +3172,31 @@ function sendReply(i){
     return;
   }
   const subject=/^re:/i.test(row.subject||'') ? row.subject : 'Re: '+(row.subject||'');
+  const cc=keptCc(i);
   askModal('Send this reply?',
     `<dl class="kv" style="margin-bottom:12px">
        <dt>to</dt><dd>${esc(row.email||'')}</dd>
+       ${cc.length?`<dt>cc</dt><dd>${esc(cc.join(', '))}</dd>`:''}
        <dt>from</dt><dd>${esc(row.account||'')}</dd>
        <dt>subject</dt><dd>${esc(subject)}</dd>
      </dl>
      <div style="white-space:pre-wrap;max-height:220px;overflow:auto;
        border:1px solid var(--border);border-radius:var(--r-sm);
        padding:10px 12px;font-size:13px">${esc(text)}</div>
-     <div class="hint">This leaves your mailbox immediately and cannot be
-       taken back.</div>`,
-    [{label:'Send it', cls:'primary', fn:()=>doSend(i,row,text)},
+     <div class="hint">It goes in thirty seconds. Until then the
+       notification on the left has an Undo; after that it is gone and
+       cannot be taken back.</div>`,
+    [{label:'Send it', cls:'primary', fn:()=>doSend(i,row,text,cc)},
      {label:'Cancel', safe:true}]);
 }
 
-function doSend(i,row,text){
+function doSend(i,row,text,cc){
   closeModal();
   fetch(SEND_URL,{
     method:'POST', cache:'no-store',
     headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({message_id:row.id, body:text, confirm:true}),
+    body:JSON.stringify({message_id:row.id, body:text, cc:cc||[],
+                         confirm:true}),
   }).then(r=>r.json().then(d=>{
     if(!r.ok || !d.ok) throw new Error(d.error||'the mail server refused it');
     return d;
@@ -3132,7 +3210,8 @@ function doSend(i,row,text){
     render();
     const ms=(d.delay||30)*1000;
     notify('Sending to '+((d.to||[])[0]||''),
-      `From ${d.from||''}\n${d.subject||''}`,
+      `From ${d.from||''}`+((d.cc||[]).length
+        ? `\ncc ${(d.cc||[]).join(', ')}`:'')+`\n${d.subject||''}`,
       {kind:'ok', ms:ms, countdown:true,
        action:{label:'Undo send', fn:id=>undoSend(id, d, row, text, i)}});
   }).catch(exc=>{
@@ -6811,7 +6890,8 @@ function sentHtml(j){
 }
 
 function sentRow(row){
-  const to=(row.to||[]).join(', ');
+  const to=(row.to||[]).join(', ')
+    +((row.cc||[]).length?' + cc '+(row.cc||[]).join(', '):'');
   const who=(row.from||'')+' → '+to;
   return `<div class="srow">
     <span class="ssub" title="${esc(row.subject||'')}">${

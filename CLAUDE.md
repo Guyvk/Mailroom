@@ -29,6 +29,18 @@ outside `mark_read.py` / `send_mail.py` — **stop and ask first.**
   leaves from and the recipient before it will send. No bulk send, no
   scheduled send, no draft: adding any is a separate decision, not a small
   edit.
+- **Cc is a narrowing, never an addition** (asked for 2026-08-31, so a
+  reply stops silently dropping the thread's other readers). The tick
+  boxes above the reply box are seeded from the archived original's own
+  `Cc` header, default off, and `send_mail.reply_cc()` checks every
+  requested address back against that header — an address that is not
+  already on the message is a 400, not a silent drop. **This is the one
+  place a caller influences who receives mail, and it can only ever
+  subtract.** Do not replace the check with a pattern, an allowlist of
+  domains, or a trust in the page; and do not extend it to `To`, which
+  would let a reply reach someone the original only ever bcc'd through a
+  list. The confirmation dialog names every recipient including cc, and
+  the journal records them.
 - **`data/outbox.json` is the record that mail left**, written by
   `serve.py:journal()`: who a reply went to, its subject, which account,
   and when — and *never a word of what it said*. That is what lets
