@@ -1594,6 +1594,12 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 .toast .tbtn:hover{border-color:var(--accent);color:var(--accent)}
 .toast .tcount{font-family:var(--font-mono);font-size:11px;color:var(--muted)}
 
+.mlink{width:100%;box-sizing:border-box;background:var(--surface);
+  border:1px solid var(--border-strong);border-radius:var(--r);
+  padding:8px 10px;font:inherit;font-size:13px;color:var(--ink)}
+.mlink:focus{outline:none;border-color:var(--accent);
+  box-shadow:0 0 0 3px var(--accent-ring)}
+
 .reply{margin-top:12px;border-top:1px solid var(--border);padding-top:12px}
 .rlbl{font-family:var(--font-mono);font-size:11px;letter-spacing:.06em;
   text-transform:uppercase;color:var(--muted);margin-bottom:8px}
@@ -1601,7 +1607,12 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 /* Copy text and the language button are the two controls that are about
    the box rather than about what goes in it, so they sit together at the
    right end, away from the four that write something. */
+/* Copy text and the language button sit right. The link buttons join
+   them, so the first one carries the gap and Copy text stops carrying it.
+   With REPLY_LINKS empty there is no .rlink and Copy text keeps it. */
 .act.rcopy{margin-left:auto}
+.rscaf .act.rgroup{margin-left:auto}
+.rscaf .act.rlink ~ .act.rcopy{margin-left:0}
 .rlang{font-family:var(--font-mono);font-size:11px;
   min-height:26px;letter-spacing:.04em}
 /* The four are this message's own words rather than the standard four.
@@ -2426,29 +2437,101 @@ function scaffoldText(r,which){
    appears beside Copy text; nothing else needs changing. */
 const REPLY_LINKS=[
   {label:'Add cal link', url:'https://bit.ly/Meet-Guy',
-   title:'Paste your booking link into the reply, at the cursor'},
+   title:'Your booking link, at the cursor — or after the words you have '
+        +'selected. Cmd-K adds any other link the same way.'},
 ];
 
 /* At the cursor, not appended: the link nearly always belongs mid
    sentence ("grab a slot here: <link>"), and a reply that puts it on the
-   end every time is one you then have to edit. Spacing is fixed up so it
-   never lands glued to the previous word or doubles a space. */
+   end every time is one you then have to edit.
+
+   With words selected it wraps them — but note what that can and cannot
+   mean here. **Replies are text/plain on purpose** (send_mail.py builds
+   one part and says why), so there is no anchor tag and selected words
+   cannot *become* clickable the way they do in a rich editor. What it
+   writes instead is the convention plain-text mail has always used and
+   that Gmail and Apple Mail both linkify:
+
+       Grab a slot here <https://bit.ly/Meet-Guy>
+
+   The reader sees the words and a link. Making the words themselves the
+   link needs an HTML part, which is a separate decision — see
+   send_mail.build_reply. */
 function insertLink(i,url){
   const box=document.getElementById('rt-'+i);
-  if(!box) return;
+  if(!box||!url) return;
   const value=box.value;
   const at=(typeof box.selectionStart==='number')?box.selectionStart
                                                  :value.length;
   const end=(typeof box.selectionEnd==='number')?box.selectionEnd:at;
   const before=value.slice(0,at), after=value.slice(end);
-  const lead=(!before||/\s$/.test(before))?'':' ';
-  const tail=(!after||/^\s/.test(after))?'':' ';
-  box.value=before+lead+url+tail+after;
-  const caret=(before+lead+url).length;
+
+  const raw=value.slice(at,end);
+  const picked=raw.trim();
+  let piece;
+  if(picked){
+    /* Whitespace the selection happened to include is kept outside the
+       wrap, so dragging one word past its space does not eat the space. */
+    piece=raw.match(/^\s*/)[0] + picked + ' <' + url + '>'
+          + raw.match(/\s*$/)[0];
+  }else{
+    const lead=(!before||/\s$/.test(before))?'':' ';
+    const tail=(!after||/^\s/.test(after))?'':' ';
+    piece=lead+url+tail;
+  }
+  box.value=before+piece+after;
+  const caret=(before+piece).length;
   box.focus();
   try{ box.setSelectionRange(caret,caret); }catch(e){}
   growBox(box);
 }
+
+/* Cmd-K (Ctrl-K elsewhere) in a reply box: any link, not just the ones
+   with buttons. Same insertion, so selected words are wrapped the same
+   way. The selection is read before the dialog opens and put back before
+   inserting — opening a dialog takes focus out of the textarea, and
+   browsers do not agree about whether the selection survives that. */
+function askLink(i){
+  const box=document.getElementById('rt-'+i);
+  if(!box) return;
+  const at=box.selectionStart, end=box.selectionEnd;
+  const picked=box.value.slice(at,end).trim();
+  askModal('Add a link',
+    `<p style="margin-bottom:10px">${picked
+      ? 'The words <b>'+esc(picked)+'</b> will be followed by the address.'
+      : 'The address goes in where the cursor is.'}</p>
+     <input id="linkUrl" class="mlink" type="url" placeholder="https://"
+       autocomplete="off" spellcheck="false"
+       onkeydown="if(event.key==='Enter'){event.preventDefault();
+                  modalPick(0);}">
+     <p class="hint" style="display:block;margin-top:9px">Replies are plain
+       text, so the words cannot themselves become clickable — the address
+       goes in beside them, which every mail app turns into a link.</p>`,
+    [{label:'Add it', cls:'primary', fn:()=>{
+        const field=document.getElementById('linkUrl');
+        let url=(field?field.value:'').trim();
+        if(!url) return;
+        /* Typed without a scheme: assume the common case rather than
+           writing something no client will linkify. */
+        if(!/^[a-z][a-z0-9+.-]*:/i.test(url)) url='https://'+url;
+        try{ box.setSelectionRange(at,end); }catch(e){}
+        insertLink(i,url);
+      }},
+     {label:'Cancel', safe:true}]);
+  /* After askModal, which focuses a button. */
+  setTimeout(()=>{
+    const field=document.getElementById('linkUrl');
+    if(field){ field.value=''; field.focus(); }
+  },0);
+}
+
+document.addEventListener('keydown',e=>{
+  if((e.key!=='k'&&e.key!=='K')||!(e.metaKey||e.ctrlKey)) return;
+  const box=e.target;
+  if(!box||!box.classList||!box.classList.contains('rtext')) return;
+  e.preventDefault();
+  askLink(box.id.replace('rt-',''));
+});
 
 /* Which of the Cc addresses are ticked. Read off the boxes at the moment
    of sending rather than kept in a variable, so what is sent is what is
@@ -2470,7 +2553,7 @@ function replyBlock(r,i){
       <button class="act drafter" id="dr-${i}" onclick="runDraft(${i})"
         title="Read this message and write a reply to edit. Sends the
                message, redacted, to the Anthropic API.">Draft a reply</button>
-      ${REPLY_LINKS.map(l=>`<button class="act rlink"
+      ${REPLY_LINKS.map((l,n)=>`<button class="act rlink${n?'':' rgroup'}"
         onclick="insertLink(${i},'${esc(l.url)}')"
         title="${esc(l.title)}">${esc(l.label)}</button>`).join('')}
       <button class="act rcopy" onclick="copyReply(${i})"

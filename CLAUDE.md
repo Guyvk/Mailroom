@@ -29,18 +29,29 @@ outside `mark_read.py` / `send_mail.py` — **stop and ask first.**
   leaves from and the recipient before it will send. No bulk send, no
   scheduled send, no draft: adding any is a separate decision, not a small
   edit.
-- **Cc is a narrowing, never an addition** (asked for 2026-08-31, so a
-  reply stops silently dropping the thread's other readers). The tick
-  boxes above the reply box are seeded from the archived original's own
-  `Cc` header, default off, and `send_mail.reply_cc()` checks every
-  requested address back against that header — an address that is not
-  already on the message is a 400, not a silent drop. **This is the one
-  place a caller influences who receives mail, and it can only ever
-  subtract.** Do not replace the check with a pattern, an allowlist of
-  domains, or a trust in the page; and do not extend it to `To`, which
-  would let a reply reach someone the original only ever bcc'd through a
-  list. The confirmation dialog names every recipient including cc, and
-  the journal records them.
+- **Cc: you can untick people, you can never add one** (asked for
+  2026-08-31, so a reply stops quietly dropping everyone else on the
+  thread).
+
+  The tick boxes above the reply box list the people who were already
+  cc'd on the message you are answering. Ticking one keeps them on your
+  reply. There is no box to type an address into, anywhere.
+
+  Why it is built that way: the page could be wrong, and a model writing
+  a draft could be very wrong. If either could put a new address on a
+  reply, then a bad suggestion — or a line of text in a received email
+  that talks the model into it — could send your words to a stranger. So
+  the list of people a reply can reach is fixed by the original message
+  before you touch anything, and every choice after that can only make it
+  shorter. `send_mail.reply_cc()` re-checks each address against the
+  original's own `Cc` header and refuses the whole send if one does not
+  match, rather than dropping it quietly — sending to fewer people than
+  the confirmation just showed you is its own nasty surprise.
+
+  If you are changing this: do not swap the check for a pattern or a
+  domain allowlist, do not let the page vouch for an address, and do not
+  extend it to `To`. The confirmation dialog must keep naming every
+  recipient, cc included.
 - **`data/outbox.json` is the record that mail left**, written by
   `serve.py:journal()`: who a reply went to, its subject, which account,
   and when — and *never a word of what it said*. That is what lets
