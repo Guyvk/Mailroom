@@ -1065,6 +1065,23 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
   border-radius:var(--r-pill);padding:3px 7px;margin-left:6px}
 .wrow .btn{flex:none;font-size:12px;padding:6px 12px}
 
+/* Sent, in Settings. One line per reply that left: subject, who to whom,
+   when, and the x that puts the line away. The subject is the part that
+   gives, so it is the one that ellipses. */
+.srow{display:flex;gap:12px;align-items:baseline;padding:9px 0;
+  border-bottom:1px solid var(--border);font-size:13.5px}
+.srow:last-of-type{border-bottom:0}
+.srow .ssub{flex:1 1 auto;min-width:0;color:var(--ink);font-weight:500;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.srow .swho{flex:0 1 auto;min-width:0;font:400 11.5px/1.5 var(--font-mono);
+  color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.srow .swhen{flex:none;font:400 11.5px/1.5 var(--font-mono);color:var(--muted)}
+.srow .sdrop{flex:none;background:none;border:0;padding:0 2px;cursor:pointer;
+  font:400 16px/1 var(--font-body);color:var(--muted);border-radius:var(--r-sm);
+  transition:color .12s}
+.srow .sdrop:hover{color:var(--ink)}
+.srow .sdrop:focus-visible{outline:none;box-shadow:0 0 0 3px var(--accent-ring)}
+
 .msg{background:var(--surface);border:1px solid var(--border);
   border-radius:var(--r);margin-bottom:8px;overflow:hidden;
   transition:border-color .14s,background .14s}
@@ -3195,12 +3212,58 @@ function markRead(ids){
     body:JSON.stringify({message_ids:ids}),
   }).then(r=>r.json().then(d=>{
     if(!r.ok || !d.ok) throw new Error(d.error||'the mailbox refused it');
+    /* A 200 is not the same as a change. The route answers ok:true with
+       marked:0 when it cannot find the message in the archive to mark,
+       which is exactly the case where Handled quietly does not reach the
+       mailbox — so it must be said out loud rather than inferred from a
+       status code. `marked` can exceed the id count: a message seen in
+       two accounts is one row and two mailboxes. */
+    const missed=(d.skipped||[]).length;
+    if(missed || !d.marked)
+      notify('Handled here, but not in the mailbox',
+        (missed ? missed+' of '+ids.length+' could not be found in the '
+                 +'archive to mark'
+                : 'the mailbox reported that nothing changed')
+        + '.\n\nStill marked handled in this browser. The next fetch '
+        + 'will show it as unread again.', {kind:'bad'});
     return d;
   })).catch(exc=>{
     const msg=String(exc.message||exc);
     notify('Handled here, but not in the mailbox',
       msg + '\n\nStill marked handled in this browser.', {kind:'bad'});
   });
+}
+
+/* Fix 2: catch up anything the mailbox still says is unread.
+
+   Handled is pressed once. If the write failed — no token yet, the server
+   down, the endpoint unreachable — the message stays handled on the page
+   for ever and nothing tries again; the only report was a toast that was
+   gone in thirty seconds. Two messages sat like that from 19 August until
+   they were found by hand.
+
+   The server decides what qualifies and applies the rule that makes this
+   safe: only a message handled BEFORE the current archive was fetched,
+   and still unread in it. Anything handled since is expected to read
+   unread — that is the snapshot being old, not a failed write — so a
+   press a minute ago is never re-sent. */
+function retryUnmarked(){
+  return fetch(UNMARKED_URL,{cache:'no-store'})
+    .then(r=>r.ok?r.json():Promise.reject(new Error('HTTP '+r.status)))
+    .then(d=>{
+      const ids=(d&&d.unmarked)||[];
+      if(!ids.length) return;
+      return markRead(ids).then(res=>{
+        if(!res||!res.marked) return;
+        notify('Caught up in the mailbox',
+          ids.length+(ids.length===1?' message was':' messages were')
+          +' marked handled here but never actually marked read. Done now.',
+          {kind:'ok'});
+      });
+    })
+    /* Silent. The page has to open with nothing listening on 8765, and a
+       catch-up that cannot run is not news. */
+    .catch(()=>{});
 }
 
 /* The scheduler fetches four times a day. This is for the times you are
@@ -3904,6 +3967,7 @@ function fixHtml(r,i){
    ================================================================== */
 const SAVE_URL='http://127.0.0.1:8765/crm/save';
 const PENDING_URL='http://127.0.0.1:8765/crm/pending';
+const UNMARKED_URL='http://127.0.0.1:8765/mail/unmarked';
 const SYNC_MS=800;
 
 /* kind -> {key: JSON of what the server has confirmed}. Written only from
@@ -6496,6 +6560,11 @@ function renderSettings(){
       </div>
     </div>
 
+    <div class="card" id="sentCard">
+      <h3>Sent</h3>
+      <p>Loading…</p>
+    </div>
+
     <div class="card">
       <h3>Warnings</h3>
       <p>Everything the page knows is wrong, whether or not it is showing.
@@ -6690,6 +6759,116 @@ function renderSettings(){
     </div>`;
 
   renderCredentials();
+  renderSent();
+}
+
+/* ---- sent, the last week of it ----------------------------------------
+
+   "Did that actually go?" had one answer before this: the countdown toast,
+   which is gone thirty seconds later. The journal always knew; this is the
+   page reading it back.
+
+   It lists what left and never what was said — data/outbox.json has never
+   held a message body, deliberately, and that is what lets this list exist
+   without being a second copy of your mail sitting outside the archive. */
+const SENT_URL='http://127.0.0.1:8765/mail/sent';
+const SENT_HIDE_URL='http://127.0.0.1:8765/mail/sent/hide';
+let SENT=[];
+
+function renderSent(){
+  const card=document.getElementById('sentCard');
+  if(!card) return;
+  fetch(SENT_URL,{cache:'no-store'})
+    .then(r=>r.json().catch(()=>({})).then(j=>{
+      if(!r.ok) throw new Error(j.error||('HTTP '+r.status));
+      return j;
+    }))
+    .then(j=>{ SENT=j.sent||[]; card.innerHTML=sentHtml(j); })
+    .catch(err=>{
+      SENT=[];
+      card.innerHTML=`<h3>Sent</h3>
+        <p>Nothing answered on <code class="path">127.0.0.1:8765</code>, so
+           this cannot be read from here. What left is recorded in
+           <code class="path">data/outbox.json</code> either way.</p>
+        <p class="hint" style="display:block">${esc(String(err.message||err))}</p>`;
+    });
+}
+
+function sentHtml(j){
+  const days=j.days||7;
+  const rows=j.sent||[];
+  return `<h3>Sent</h3>
+    <p>Replies that actually left, newest first, going back ${days} days.
+       Only mail that went: one you pulled back inside its thirty seconds,
+       or one the mail server refused, is not here.</p>
+    ${rows.length ? rows.map(sentRow).join('')
+      : `<p class="hint" style="display:block">Nothing has gone out in the
+           last ${days} days.</p>`}
+    <p class="hint" style="display:block;margin-top:12px">Read from
+       <code class="path">data/outbox.json</code>, which records who a reply
+       went to and when, and never a word of what it said. The &times; puts
+       a line away; the record of the send itself is kept.</p>`;
+}
+
+function sentRow(row){
+  const to=(row.to||[]).join(', ');
+  const who=(row.from||'')+' → '+to;
+  return `<div class="srow">
+    <span class="ssub" title="${esc(row.subject||'')}">${
+      esc(row.subject||'(no subject)')}</span>
+    <span class="swho" title="${esc(who)}">${esc(who)}</span>
+    <span class="swhen">${esc(sentWhen(row.at))}</span>
+    <button class="sdrop" title="Put this line away"
+      aria-label="Put this line away"
+      onclick="dropSent('${esc(String(row.id||''))}')">&times;</button>
+  </div>`;
+}
+
+/* Local time, because that is the clock you pressed send on. Written out
+   rather than left to toLocaleString so the column stays one width. */
+function sentWhen(iso){
+  const d=new Date(iso);
+  if(isNaN(d.getTime())) return String(iso||'');
+  const day=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][d.getDay()];
+  const mon=['Jan','Feb','Mar','Apr','May','Jun',
+             'Jul','Aug','Sep','Oct','Nov','Dec'][d.getMonth()];
+  return `${day} ${d.getDate()} ${mon}, ${
+    String(d.getHours()).padStart(2,'0')}:${
+    String(d.getMinutes()).padStart(2,'0')}`;
+}
+
+/* The x. It hides the line and nothing more — so Undo is the same call
+   with the flag the other way round, and puts back the row that was
+   always still there rather than a new one made to look like it. */
+function dropSent(id){
+  const row=SENT.find(r=>r.id===id);
+  setSentHidden(id, true).then(()=>{
+    renderSent();
+    notify('Put away', (row&&row.subject ? row.subject+'\n' : '')
+      + 'Out of the list. The send is still recorded in data/outbox.json.',
+      {kind:'ok', action:{label:'Undo', fn:tid=>{
+        dropToast(tid);
+        setSentHidden(id, false).then(renderSent).catch(sentUnchanged);
+      }}});
+  }).catch(sentUnchanged);
+}
+
+function setSentHidden(id, hidden){
+  return fetch(SENT_HIDE_URL,{
+    method:'POST', cache:'no-store',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({id:id, hidden:hidden}),
+  }).then(r=>r.json().catch(()=>({})).then(j=>{
+    if(!r.ok || !j.ok) throw new Error(j.error||('HTTP '+r.status));
+    return j;
+  }));
+}
+
+/* Say so and re-read, rather than leave the list showing something the
+   server did not agree to. */
+function sentUnchanged(err){
+  notify('Sent list unchanged', String(err.message||err), {kind:'bad'});
+  renderSent();
 }
 
 /* ---- corrections, listed so they can be undone ------------------------
@@ -7292,7 +7471,8 @@ render();
 /* resumePanel runs after hydrate either way: a contact should reopen even
    when the endpoint is down, and opening it before the stored edits land
    would show values that change under the reader a moment later. */
-Promise.resolve(hydrate()).catch(()=>{}).then(resumePanel);
+Promise.resolve(hydrate()).catch(()=>{}).then(resumePanel)
+  .then(retryUnmarked);
 hydrateCorrections();
 </script>
 __DEV_RELOAD__

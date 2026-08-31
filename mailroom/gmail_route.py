@@ -161,6 +161,16 @@ def fetch(account, interactive=True, progress=print):
         cached = cache.load(account["key"], direction)
         ids = _list_ids(service, query, limit=limit)
         fresh = [i for i in ids if i not in cached]
+
+        # A flag is not part of the message the way the body is. The cache
+        # exists so a body is downloaded once — bodies do not change — but
+        # it was storing UNREAD alongside, so a cached record kept whatever
+        # was true the first time it was seen. Mail read since, in any
+        # client or by Handled, stayed unread here for ever: the digest
+        # went on showing it unread and the archive disagreed with the
+        # mailbox. One extra list call asks what is unread *now*.
+        unread_now = (set(_list_ids(service, f"{query} is:unread"))
+                      if direction == "inbox" else set())
         progress(f"  {account['key']}/{direction}: {len(ids)} ids "
                  f"({len(ids) - len(fresh)} cached, {len(fresh)} to fetch)")
 
@@ -173,6 +183,11 @@ def fetch(account, interactive=True, progress=print):
                 failures.append({"id": mid, "error": str(e)})
             if n % 200 == 0:
                 progress(f"    {n}/{len(fresh)}")
+
+        if direction == "inbox":
+            for mid in ids:
+                if mid in cached:
+                    cached[mid]["unread"] = mid in unread_now
 
         cache.save(account["key"], direction, cached)
         records.extend(cached[i] for i in ids if i in cached)

@@ -40,6 +40,27 @@
     `confirm` must be exactly true, so a malformed or half-built request
     cannot send by falling through a default.
 
+    GET /mail/sent
+
+    200  {"ok": true, "sent": [{"id", "subject", "from", "to", "at"}, ...],
+          "days": 7}
+
+    What has actually left in the last week, newest first, read out of
+    data/outbox.json. Only `sent` rows appear: a queued reply has not gone
+    yet, and a cancelled or failed one never did. Rows hidden with the
+    route below are left out.
+
+    POST /mail/sent/hide     {"id": "<queued_id>", "hidden": true}
+
+    200  {"ok": true, "id": ..., "hidden": true}
+    400  no id, or `hidden` that is not a boolean
+    404  no send with that id
+    500  the journal could not be written
+
+    The x on a line in the Sent list. It sets a flag and **deletes
+    nothing** — the journal is the only record that mail left this
+    machine, and it is what makes undo real rather than a re-created row.
+
     POST /mail/mark-read     {"message_ids": ["<id>", ...]}
 
     200  {"ok": true, "marked": 3, "accounts": {...}, "skipped": [...]}
@@ -51,6 +72,17 @@
     that changes anything outside this repo. It removes UNREAD (Gmail) or
     sets \Seen (IMAP) for the given Message-IDs and does nothing else —
     see mailroom/mark_read.py, which holds the only write credential.
+
+    GET /mail/unmarked
+
+    200  {"ok": true, "unmarked": ["<message-id>", ...]}
+    503  the archive or the store could not be read
+
+    Messages marked handled whose mailbox still says unread — a mark that
+    did not take. Only counts one handled BEFORE the fetch that produced
+    the current archive: `unread` is only as fresh as that fetch, so a
+    message handled since is expected to still read unread and is not a
+    failure. Writes nothing; the page passes the ids to /mail/mark-read.
 
     POST /crm/save           {"changes": [{"kind": ..., "key": ...,
                                             "payload": ...}]}
@@ -295,7 +327,7 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import import_whatsapp
 import socket
@@ -341,6 +373,13 @@ CANCEL_ROUTE = "/mail/cancel-send"
 SEND_DELAY = 30          # seconds you have to change your mind
 OUTBOX_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "data", "outbox.json")
+UNMARKED_ROUTE = "/mail/unmarked"
+SENT_ROUTE = "/mail/sent"
+SENT_HIDE_ROUTE = "/mail/sent/hide"
+# How far back the Sent list in Settings looks. A window on the journal,
+# not a retention policy: nothing prunes outbox.json, because it is the
+# only record that mail left this machine.
+SENT_WINDOW_DAYS = 7
 REFRESH_ROUTE = "/mail/refresh"
 MESSAGES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                              "data", "messages.json")
@@ -418,6 +457,29 @@ def preflight(account):
         send_mail.smtp_settings(account, os.environ)
 
 
+# The journal is read-modify-written whole, and it now has three writers:
+# a send firing, a cancel, and the x in the Sent list. One lock over all of
+# them, because two that interleave lose whichever wrote first.
+_OUTBOX_LOCK = threading.Lock()
+
+
+def read_journal():
+    """Everything in the journal, oldest first. [] if it cannot be read."""
+    try:
+        with open(OUTBOX_FILE, encoding="utf-8") as handle:
+            log = json.load(handle)
+    except (OSError, ValueError):
+        return []
+    return log if isinstance(log, list) else []
+
+
+def _write_journal(log):
+    os.makedirs(os.path.dirname(OUTBOX_FILE), exist_ok=True)
+    with open(OUTBOX_FILE, "w", encoding="utf-8") as handle:
+        json.dump(log[-500:], handle, indent=2, ensure_ascii=False)
+    os.chmod(OUTBOX_FILE, 0o600)
+
+
 def journal(entry):
     """Append one line of what happened. No message body is written here.
 
@@ -426,18 +488,78 @@ def journal(entry):
     and status are enough to answer 'did that go?'.
     """
     try:
-        os.makedirs(os.path.dirname(OUTBOX_FILE), exist_ok=True)
-        try:
-            with open(OUTBOX_FILE, encoding="utf-8") as handle:
-                log = json.load(handle)
-        except (OSError, ValueError):
-            log = []
-        log.append(entry)
-        with open(OUTBOX_FILE, "w", encoding="utf-8") as handle:
-            json.dump(log[-500:], handle, indent=2, ensure_ascii=False)
-        os.chmod(OUTBOX_FILE, 0o600)
+        with _OUTBOX_LOCK:
+            log = read_journal()
+            log.append(entry)
+            _write_journal(log)
     except OSError:
         pass          # a journal that cannot be written must not block a send
+
+
+def _stamp(text):
+    """One journal timestamp as an aware datetime, or None."""
+    try:
+        moment = datetime.fromisoformat(str(text))
+    except (TypeError, ValueError):
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+def sent_last_week(now=None):
+    """The last SENT_WINDOW_DAYS of sends, newest first, minus hidden ones.
+
+    `from` is resolved out of the roster for rows written before the
+    address was journalled, so a line from an older send still names the
+    mailbox it left from rather than a bare account key.
+    """
+    cutoff = (now or datetime.now(timezone.utc)) - timedelta(
+        days=SENT_WINDOW_DAYS)
+    try:
+        addresses = {a["key"]: a.get("address") for a in config.load_roster()}
+    except Exception:                           # noqa: BLE001
+        addresses = {}    # a roster that will not load must not empty this
+
+    rows = []
+    for entry in read_journal():
+        if entry.get("status") != "sent" or entry.get("hidden"):
+            continue
+        at = _stamp(entry.get("at"))
+        if at is None or at < cutoff:
+            continue
+        key = entry.get("account") or ""
+        rows.append({"id": entry.get("id"),
+                     "subject": entry.get("subject") or "",
+                     "to": entry.get("to") or [],
+                     "from": (entry.get("from") or addresses.get(key)
+                              or key),
+                     "account": key,
+                     "at": entry.get("at")})
+    rows.sort(key=lambda row: row["at"] or "", reverse=True)
+    return rows
+
+
+def hide_sent(queued_id, hidden=True):
+    """Show or hide one line of the Sent list. True if there was one.
+
+    Sets a flag on every journal row for that send and deletes nothing.
+    The x tidies a list; it does not erase the record that mail left this
+    machine, and keeping the row is also what makes undo an undo rather
+    than a second row invented to look like the first.
+    """
+    with _OUTBOX_LOCK:
+        log = read_journal()
+        found = False
+        for entry in log:
+            if entry.get("id") == queued_id:
+                entry["hidden"] = bool(hidden)
+                found = True
+        if found:
+            try:
+                _write_journal(log)
+            except OSError as exc:
+                raise send_mail.SendError(
+                    f"the journal could not be written: {exc}")
+    return found
 
 
 def queue_send(original, account, text):
@@ -455,11 +577,12 @@ def queue_send(original, account, text):
             result = deliver(original, account, text)
             journal({"id": queued_id, "status": "sent", "to": to,
                      "subject": subject, "account": account["key"],
-                     "at": stamp})
+                     "from": account["address"], "at": stamp})
         except Exception as exc:                # noqa: BLE001 — journal it
             journal({"id": queued_id, "status": "failed", "to": to,
                      "subject": subject, "account": account["key"],
-                     "at": stamp, "error": str(exc)})
+                     "from": account["address"], "at": stamp,
+                     "error": str(exc)})
 
     timer = threading.Timer(SEND_DELAY, fire)
     timer.daemon = True
@@ -469,6 +592,7 @@ def queue_send(original, account, text):
 
     journal({"id": queued_id, "status": "queued", "to": to,
              "subject": subject, "account": account["key"],
+             "from": account["address"],
              "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
     return {"queued_id": queued_id, "delay": SEND_DELAY, "to": to,
             "subject": subject, "account": account["key"],
@@ -595,6 +719,54 @@ def mark_read_ids(message_ids):
         per_account[key] = done
         total += done
     return total, per_account, skipped
+
+
+def unmarked_handled():
+    """Handled here, still unread in the mailbox: a mark that did not land.
+
+    The timestamp comparison is the whole safety of this. `unread` in the
+    archive is only as fresh as the last fetch, so a message handled since
+    then is *expected* to still read unread and must not be counted — that
+    is a stale snapshot, not a failed write. Only one handled BEFORE the
+    fetch that produced this archive, and still unread in it, is a message
+    the write genuinely missed.
+
+    Two of these were found on 2026-08-31, both from before a write token
+    existed. Nothing retried them and nothing ever would have: the toast
+    that reported the failure was gone thirty seconds later, and Handled
+    is pressed once.
+    """
+    try:
+        with open(MESSAGES_FILE, encoding="utf-8") as handle:
+            archive = json.load(handle)
+    except (OSError, ValueError) as exc:
+        raise mark_read.MarkError(f"cannot read the archive: {exc}")
+
+    fetched = _stamp(archive.get("fetched_at"))
+    if fetched is None:
+        return []
+
+    try:
+        db = store.open_db()
+    except (OSError, sqlite3.Error) as exc:
+        raise mark_read.MarkError(f"cannot open the store: {exc}")
+    try:
+        handled = {row["key"]: row["updated_at"] for row in db.execute(
+            "SELECT key, updated_at FROM pending WHERE kind = 'handled'")}
+    finally:
+        db.close()
+
+    missed = []
+    for message in archive.get("messages") or []:
+        if not message.get("unread"):
+            continue
+        when = _stamp(handled.get(message.get("message_id")))
+        if when is None or when >= fetched:
+            continue          # handled since the fetch: the snapshot is old
+        if any(s.get("direction") == "inbox"
+               for s in message.get("seen_in") or []):
+            missed.append(message["message_id"])
+    return missed
 
 
 def stored_ids():
@@ -1030,7 +1202,8 @@ class Handler(BaseHTTPRequestHandler):
                                CANCEL_ROUTE, SAVE_ROUTE, RECLASSIFY_ROUTE,
                                CREDENTIALS_ROUTE, TEST_CREDENTIALS_ROUTE,
                                ACCOUNTS_ROUTE, AUTHORISE_ROUTE, APPLY_ROUTE,
-                               DRAFT_ROUTE, OPENINGS_ROUTE):
+                               DRAFT_ROUTE, OPENINGS_ROUTE,
+                               SENT_HIDE_ROUTE):
             self._send(404, {"error": "not found"}, origin)
             return
         try:
@@ -1080,6 +1253,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == OPENINGS_ROUTE:
             self._openings(body, origin)
+            return
+        if parsed.path == SENT_HIDE_ROUTE:
+            self._hide_sent(body, origin)
             return
         self._link_chat(body, origin)
 
@@ -1336,6 +1512,51 @@ class Handler(BaseHTTPRequestHandler):
             self._send(500, {"error": f"could not store it: {exc}"}, origin)
         finally:
             db.close()
+
+    def _unmarked(self, origin):
+        """Which handled messages the mailbox still says are unread.
+
+        Read-only. It names the messages; marking them is the page coming
+        back to /mail/mark-read, so the one route that writes stays the
+        one route that writes.
+        """
+        try:
+            missed = unmarked_handled()
+        except mark_read.MarkError as exc:
+            self._send(503, {"error": str(exc)}, origin)
+            return
+        self._send(200, {"ok": True, "unmarked": missed}, origin)
+
+    def _sent(self, origin):
+        """What has left in the last week, for the Sent list in Settings.
+
+        Reads the journal and nothing else. No mailbox is touched and no
+        message body is involved: the journal has never held one, which is
+        why this list can exist without being a second copy of your mail.
+        """
+        self._send(200, {"ok": True, "sent": sent_last_week(),
+                         "days": SENT_WINDOW_DAYS}, origin)
+
+    def _hide_sent(self, body, origin):
+        """The x on a Sent line, and the Undo that puts it back."""
+        queued_id = str(body.get("id") or "").strip()
+        if not queued_id:
+            self._send(400, {"error": "id required"}, origin)
+            return
+        hidden = body.get("hidden")
+        if not isinstance(hidden, bool):
+            self._send(400, {"error": "hidden must be true or false"}, origin)
+            return
+        try:
+            found = hide_sent(queued_id, hidden)
+        except send_mail.SendError as exc:
+            self._send(500, {"error": str(exc)}, origin)
+            return
+        if not found:
+            self._send(404, {"error": "no send with that id"}, origin)
+            return
+        self._send(200, {"ok": True, "id": queued_id, "hidden": hidden},
+                   origin)
 
     def _corrections(self, origin):
         """Every standing correction, for the page to show and to apply."""
@@ -1845,6 +2066,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == CORRECTIONS_ROUTE:
             self._corrections(origin)
+            return
+        if parsed.path == SENT_ROUTE:
+            self._sent(origin)
+            return
+        if parsed.path == UNMARKED_ROUTE:
+            self._unmarked(origin)
             return
         if parsed.path == CREDENTIALS_ROUTE:
             self._credentials(origin)

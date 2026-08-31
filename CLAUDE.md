@@ -29,9 +29,38 @@ outside `mark_read.py` / `send_mail.py` — **stop and ask first.**
   leaves from and the recipient before it will send. No bulk send, no
   scheduled send, no draft: adding any is a separate decision, not a small
   edit.
+- **`data/outbox.json` is the record that mail left**, written by
+  `serve.py:journal()`: who a reply went to, its subject, which account,
+  and when — and *never a word of what it said*. That is what lets
+  **Settings → Sent** (`GET /mail/sent`, added 2026-08-31) list the last
+  seven days without being a second copy of your mail sitting outside the
+  archive. Two things hold:
+  - **Nothing prunes the journal.** Seven days is a window the read route
+    applies, not a retention policy. It is the only evidence a message was
+    sent, and it caps at 500 rows on its own.
+  - **The × on a line hides it; `POST /mail/sent/hide` deletes nothing.**
+    It sets `hidden` on the rows for that send, which is also what makes
+    Undo restore the row that was always there rather than invent one that
+    looks like it. A route that could erase a send from the record is a
+    route that could hide one.
 - **Marking read** (asked for 2026-08-18, so the digest clears as you work)
   is confined to `mailroom/mark_read.py`: it removes the Gmail `UNREAD`
   label, sets IMAP `\Seen`, and has no other write call.
+- **A mark that fails is retried** (2026-08-31). Handled is pressed once,
+  so a write that failed — no token yet, the endpoint down — left the
+  message handled on the page and unread in the mailbox for ever; the only
+  report was a toast gone in thirty seconds. `GET /mail/unmarked` names
+  them and the page passes them back to `/mail/mark-read`, so the one
+  route that writes stays the one route that writes. **The rule that keeps
+  it quiet is the timestamp**: only a message handled *before* the fetch
+  that produced the current archive counts. `unread` is only as fresh as
+  that fetch, so a press since is expected to still read unread — that is
+  a stale snapshot, not a failed write, and re-sending it would mean a
+  mailbox write on every page load.
+- **`marked: 0` is not success.** `/mail/mark-read` answers `ok: true` when
+  it cannot find the message to mark, so the page must check `marked` and
+  `skipped` rather than the status code. The one case where Handled does
+  not reach the mailbox was also the one case that looked fine.
 - **The fetcher stays read-only:** `gmail.readonly`, IMAP `EXAMINE` +
   `BODY.PEEK[]`. Writes use a **separate** token, `token_write_<key>.json`,
   minted with `gmail.modify` by `authorise_write.py` and read by nothing
@@ -351,6 +380,17 @@ branch, and what is on it.
   instead of reporting a clean zero. Do not "fix" that by removing it.
 - Accounts fetch independently; one failure must never lose the others.
   `data/messages.json` carries `complete: false` when any account failed.
+- **`data/cache/` caches bodies, never flags.** A body does not change, so
+  a message already cached is not re-downloaded — but `unread`/`\Seen` was
+  being cached with it, so a message read since it was first seen stayed
+  unread in the archive for ever. The digest went on showing handled mail
+  as unread and the archive quietly disagreed with the mailbox: on
+  2026-08-31 it claimed 57 unread that Gmail said were read. Both routes
+  now re-read the flag on every fetch and restamp every record, cached or
+  fresh — Gmail with one extra `is:unread` list call, IMAP with `SEARCH
+  UNSEEN` on the mailbox it has already selected. Both are read-only.
+  **Anything else cached from a message that can change server-side has
+  the same bug**; the fix belongs beside these two, not in the caller.
 - **Do not name a class `open`, `fix`, or anything else generic, when CSS
   depends on it.** A browser extension injecting styles into the page —
   Claude's, at least — carries rules for both, and stylesheets added with

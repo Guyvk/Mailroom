@@ -124,7 +124,8 @@ unknown = sorted({n for n in called
                                 "round", "max", "min", "abs", "floor",
                                 "querySelectorAll", "stringify", "parse",
                                 "getTime", "getFullYear", "getMonth",
-                                "getDate", "assign", "from", "now", "add",
+                                "getDate", "getHours", "getMinutes",
+                                "assign", "from", "now", "add",
                                 "delete", "get", "set", "call", "apply",
                                 "bind", "toFixed", "repeat", "endsWith",
                                 "localeCompare", "flat"}})
