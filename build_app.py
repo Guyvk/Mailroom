@@ -1599,6 +1599,9 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 .calnotes{min-height:150px;resize:vertical;font-size:12.5px;
   line-height:1.5;white-space:pre-wrap}
 .act.cal{border-color:rgba(99,102,241,.5)}
+.act.cal.on{border-color:rgba(var(--good-rgb),.5);color:var(--accent);
+  background:rgba(var(--good-rgb),.08)}
+select.mlink{appearance:none;background-image:none}
 
 .mlink{width:100%;box-sizing:border-box;background:var(--surface);
   border:1px solid var(--border-strong);border-radius:var(--r);
@@ -2305,10 +2308,14 @@ function msgHtml(r,i){
           settled(r.crm)?'CRM':'+ CRM'}</button>
         <button class="act mail" onclick="openInMail('${esc(r.mail_id||r.id)}')"
           title="Open this message in Mail">Mail</button>
-        ${CALENDAR_BUCKETS.indexOf(r.bucket)>-1 ? `<button class="act cal"
-          onclick="openCalendar(${i})"
-          title="Read the date, time and place out of this and make a
-                 calendar entry you can check first">Calendar</button>`:''}
+        ${CALENDAR_BUCKETS.indexOf(r.bucket)>-1 ? `<button class="act cal${
+          CAL_ADDED[r.id]?' on':''}" onclick="openCalendar(${i})"
+          title="${CAL_ADDED[r.id]
+            ? 'Already in '+esc(CAL_ADDED[r.id].calendar||'your calendar')
+              +' — added '+esc(calAddedWhen(r.id))
+            : 'Read the date, time and place out of this and put it in your '
+              +'calendar'}">${CAL_ADDED[r.id]?'In calendar':'Calendar'
+          }</button>`:''}
         <button class="act rebucket" onclick="openFix(${i})"
           title="Move this to another bucket, and teach the classifier"
           >Wrong bucket?</button>
@@ -2593,6 +2600,36 @@ function keptCc(i){
    Everywhere else the button would be noise on mail with no date. */
 const CALENDAR_BUCKETS=['events'];
 const CALENDAR_URL='http://127.0.0.1:8765/mail/calendar';
+const CALENDAR_ADD_URL='http://127.0.0.1:8765/mail/calendar/add';
+const CALENDAR_STATE_URL='http://127.0.0.1:8765/mail/calendar/state';
+
+/* What is already in a calendar, and what calendars there are. Read from
+   the server rather than this browser, because the answer is a fact about
+   your Mac — the same message opened in another tab must not offer to add
+   it a second time as though nothing had happened. */
+let CAL_ADDED={};
+let CAL_NAMES=[];
+let CAL_ERROR=null;
+
+function calAddedWhen(id){
+  const at=(CAL_ADDED[id]||{}).at;
+  if(!at) return '';
+  const d=new Date(at);
+  if(isNaN(d.getTime())) return at;
+  return d.getDate()+' '+['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug',
+    'Sep','Oct','Nov','Dec'][d.getMonth()];
+}
+
+function loadCalendarState(){
+  return fetch(CALENDAR_STATE_URL,{cache:'no-store'})
+    .then(r=>r.ok?r.json():Promise.reject(new Error('HTTP '+r.status)))
+    .then(d=>{
+      CAL_ADDED=d.added||{}; CAL_NAMES=d.calendars||[];
+      CAL_ERROR=d.error||null;
+      render();
+    })
+    .catch(()=>{});     /* the page opens without the endpoint */
+}
 
 /* Ask the server what it read out of the message, then show it for
    correcting. The dialog is the point: the extraction is rules, and rules
@@ -2601,6 +2638,30 @@ const CALENDAR_URL='http://127.0.0.1:8765/mail/calendar';
 function openCalendar(i){
   const row=DATA.rows[i];
   if(!row) return;
+  const already=CAL_ADDED[row.id];
+  if(already){
+    /* Not a refusal — you may well want it in a second calendar. But
+       Calendar has no idea these are the same event, so a second press
+       leaves two, and that has to be said before it happens rather than
+       discovered later. */
+    askModal('Already in your calendar',
+      `<p>Added <b>${esc(calAddedWhen(row.id))}</b> to
+         <b>${esc(already.calendar||'a calendar')}</b>
+         as “${esc(already.title||row.subject||'')}”.</p>
+       <p class="hint" style="display:block">Adding it again makes a second
+         entry — nothing here can find or replace the first one.</p>`,
+      [{label:'Add again', cls:'primary', fn:()=>proposeCalendar(row)},
+       {label:'Leave it', safe:true}]);
+    return;
+  }
+  proposeCalendar(row);
+}
+
+/* Open on the rules immediately, then let the model improve it while you
+   are already reading. Waiting five seconds on a model before showing
+   anything is the thing that made Send feel broken; this shows the
+   answer it already has and fills in the better one when it arrives. */
+function proposeCalendar(row){
   fetch(CALENDAR_URL,{method:'POST', cache:'no-store',
     headers:{'Content-Type':'application/json'},
     body:JSON.stringify({id:row.id})})
@@ -2608,17 +2669,62 @@ function openCalendar(i){
       if(!r.ok||!d.ok) throw new Error(d.error||'HTTP '+r.status);
       return d;
     }))
-    .then(d=>calendarDialog(row,d.fields))
+    .then(d=>{ calendarDialog(row,d.fields); askModelForEvent(row); })
     .catch(exc=>notify('Could not read the event', String(exc.message||exc)
       + '\n\nIf nothing answered, check that the endpoint is running.',
       {kind:'bad'}));
 }
+
+/* Fields you have typed in are never overwritten by the model landing a
+   moment later. */
+function calDirty(id){
+  const el=document.getElementById(id);
+  return el && el.dataset.touched==='1';
+}
+
+function askModelForEvent(row){
+  fetch(CALENDAR_URL,{method:'POST', cache:'no-store',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({id:row.id, model:true})})
+    .then(r=>r.json().then(d=>{
+      if(!r.ok||!d.ok) throw new Error(d.error||'HTTP '+r.status);
+      return d;
+    }))
+    .then(d=>{
+      const note=document.getElementById('cal_source');
+      if(!document.getElementById('cal_title')) return;   /* closed */
+      if(d.fields.source!=='model'){
+        if(note) note.textContent='Claude could not read it ('
+          +(d.fields.model_error||'no reason given')
+          +'). These are from the built-in rules.';
+        return;
+      }
+      const put=(id,value)=>{
+        const el=document.getElementById(id);
+        if(el && !calDirty(id) && value!==undefined) el.value=value||'';
+      };
+      put('cal_title', d.fields.title); put('cal_date', d.fields.date);
+      put('cal_start', d.fields.start); put('cal_end', d.fields.end);
+      put('cal_loc', d.fields.location); put('cal_notes', d.fields.notes);
+      CAL_SOURCE='model';
+      if(note) note.textContent='Filled in by Claude, which read this one '
+        +'message with passwords and keys removed first. Check the date.';
+    })
+    .catch(exc=>{
+      const note=document.getElementById('cal_source');
+      if(note) note.textContent='Claude could not be reached ('
+        +String(exc.message||exc)+'). These are from the built-in rules.';
+    });
+}
+
+let CAL_SOURCE='rules';
 
 function calendarField(id,label,value,placeholder,hint){
   return `<div class="cf">
     <label for="${id}">${esc(label)}</label>
     <input id="${id}" class="mlink" type="text" autocomplete="off"
       spellcheck="false" value="${esc(value||'')}"
+      oninput="this.dataset.touched='1'"
       placeholder="${esc(placeholder||'')}">
     ${hint?`<div class="cd">${esc(hint)}</div>`:''}
   </div>`;
@@ -2639,6 +2745,16 @@ function calendarDialog(row,fields){
      ${calendarField('cal_loc','Where',fields.location,'',
         'Left blank if the message did not say plainly.')}
      <div class="cf">
+       <label for="cal_which">Calendar</label>
+       ${CAL_NAMES.length ? `<select id="cal_which" class="mlink">
+         ${CAL_NAMES.map(n=>`<option value="${esc(n)}"${
+           n===(PREFS.calendarName||CAL_NAMES[0])?' selected':''
+           }>${esc(n)}</option>`).join('')}
+       </select>` : `<div class="cd">${esc(CAL_ERROR
+         || 'No calendars found. Allow access in System Settings > Privacy '
+          + '& Security > Automation.')}</div>`}
+     </div>
+     <div class="cf">
        <label for="cal_notes">Notes</label>
        <textarea id="cal_notes" class="mlink calnotes"
          spellcheck="false">${esc(fields.notes||'')}</textarea>
@@ -2646,26 +2762,65 @@ function calendarDialog(row,fields){
          were removed on the way here, because a calendar syncs to iCloud
          and this text goes with it.</div>
      </div>
-     <p class="hint" style="display:block;margin-top:10px">Read out of the
-       message by rules, not a model — nothing was sent anywhere. Check the
-       date and time before you keep it. An end before the start is read as
-       running past midnight.</p>`,
+     <p class="hint" style="display:block;margin-top:10px"
+        id="cal_source">Read by the built-in rules. Asking Claude…</p>
+     <p class="hint" style="display:block">Goes straight into Calendar when
+       you press the button — no file to open. An end before the start is
+       read as running past midnight.</p>`,
     [{label:'Add to calendar', cls:'primary', fn:()=>saveCalendar(row)},
      {label:'Cancel', safe:true}],
     null, {wide:true});
+  CAL_SOURCE='rules';
   setTimeout(()=>{
     const first=document.getElementById(missing?'cal_date':'cal_title');
     if(first) first.focus();
   },0);
 }
 
-/* Build the file from what is on screen, not from what was guessed. */
+/* Write it, from what is on screen rather than from what was guessed.
+   Straight into Calendar.app — the .ics is kept only as the way out when
+   macOS has not granted access. */
 function saveCalendar(row){
   const value=id=>{const el=document.getElementById(id);
                    return el?el.value:'';};
+  const which=value('cal_which');
   const fields={title:value('cal_title'), date:value('cal_date'),
                 start:value('cal_start'), end:value('cal_end'),
                 location:value('cal_loc'), notes:value('cal_notes')};
+  if(which) setPref('calendarName', which);
+  fetch(CALENDAR_ADD_URL,{method:'POST', cache:'no-store',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({id:row.id, fields:fields, calendar:which,
+                         source:CAL_SOURCE})})
+    .then(r=>r.json().then(d=>{
+      if(!r.ok||!d.ok) throw Object.assign(new Error(
+        d.error||'HTTP '+r.status),{status:r.status});
+      return d;
+    }))
+    .then(d=>{
+      CAL_ADDED[row.id]=d;
+      render();
+      notify('In your calendar',
+        (fields.title||'Event')+'\n'+fields.date
+        +(fields.start?' at '+fields.start:' (all day)')
+        +'\nin '+(which||'your calendar'), {kind:'ok'});
+    })
+    .catch(exc=>{
+      /* No access is the one failure with a way round it, so it is the
+         one failure that offers something rather than only apologising. */
+      if(exc.status===403){
+        notify('Calendar would not let this in', String(exc.message||exc),
+          {kind:'bad', sticky:true,
+           action:{label:'Save a file instead',
+                   fn:id=>{dropToast(id); saveCalendarFile(row,fields);}}});
+        return;
+      }
+      notify('Not added', String(exc.message||exc), {kind:'bad'});
+    });
+}
+
+/* The way out when Calendar cannot be written to. */
+function saveCalendarFile(row,fields){
   fetch(CALENDAR_URL,{method:'POST', cache:'no-store',
     headers:{'Content-Type':'application/json'},
     body:JSON.stringify({id:row.id, fields:fields})})
@@ -2675,13 +2830,10 @@ function saveCalendar(row){
     }))
     .then(d=>{
       downloadFile(d.filename, d.ics, 'text/calendar');
-      notify('Calendar file saved',
-        (fields.title||'Event')+'\n'+fields.date
-        +(fields.start?' at '+fields.start:'')
-        +'\n\nOpen it to add it — Calendar asks before it keeps anything.',
-        {kind:'ok'});
+      notify('Calendar file saved', (fields.title||'Event')
+        +'\n\nOpen it to add it.', {kind:'ok'});
     })
-    .catch(exc=>notify('Not added', String(exc.message||exc), {kind:'bad'}));
+    .catch(exc=>notify('Not saved', String(exc.message||exc), {kind:'bad'}));
 }
 
 /* A blob rather than a link to the server: the file is built for this
@@ -7839,7 +7991,7 @@ render();
    when the endpoint is down, and opening it before the stored edits land
    would show values that change under the reader a moment later. */
 Promise.resolve(hydrate()).catch(()=>{}).then(resumePanel)
-  .then(retryUnmarked);
+  .then(retryUnmarked).then(loadCalendarState);
 hydrateCorrections();
 </script>
 __DEV_RELOAD__

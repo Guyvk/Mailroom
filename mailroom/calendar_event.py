@@ -364,3 +364,176 @@ def _as_time(text):
     hour, _, minute = str(text).partition(":")
     return datetime.strptime(f"{int(hour):02d}:{int(minute or 0):02d}",
                              "%H:%M").time()
+
+
+# ---------------------------------------------------------------------------
+# Reading the event with the model.
+#
+# **This is the third thing that sends message content off this machine**,
+# and it was a decision, taken on 2026-08-31, not an edit. The other two
+# are summarise_chat.py and draft_reply.py. It keeps the shape that makes
+# those two safe and must go on keeping it:
+#
+#   * one message at a time, never a batch;
+#   * reached only by a button someone pressed on that message;
+#   * **redacted inside build_prompt**, so there is no path to the API
+#     that can skip it. A caller that can forget is a caller that will.
+#
+# The rules above stay, and stay first: they are the fallback when the key
+# is missing, the network is down or the reply will not parse, so the
+# button always does something. `source` says which of the two answered.
+
+MODEL = "claude-sonnet-5"
+MAX_BODY = 6000
+
+PROMPT = """Read this email and pull out the calendar event it describes.
+
+Today is {today}. The email arrived on {received}.
+
+Reply with ONLY a JSON object, no prose and no code fence:
+
+{{"title": "short name for the calendar entry",
+  "date": "YYYY-MM-DD",
+  "start": "HH:MM 24-hour, or empty if no time is given",
+  "end": "HH:MM 24-hour, or empty",
+  "location": "the venue and address if stated, otherwise empty",
+  "notes": "the practical details someone needs on the day"}}
+
+Rules:
+- The date must be the date of the event, not the date of the email. If
+  the email gives a weekday and a day-month with no year, work out the
+  year from the date it arrived.
+- If the event runs past midnight, `end` is still the clock time it ends.
+- Put nothing in `date` you are not sure of. An empty string is better
+  than a guess, because a wrong date is worse than a missing one.
+- `notes` is what you would want on your phone at the door: times, price,
+  tickets or the lack of them, door policy, what to bring, who it is from.
+  Plain lines, no markdown, no invented facts.
+- Some text may read [REDACTED:something]. That is a secret removed before
+  sending. Never repeat those markers and never guess what was behind one.
+
+From: {sender}
+Subject: {subject}
+
+{body}
+"""
+
+
+def build_prompt(message, today=None):
+    """The exact bytes that would leave this machine, and what was removed.
+
+    Redaction happens here rather than in the caller so that no path to
+    the API exists that has not been through it — the same rule the other
+    two outbound paths follow.
+    """
+    body = (message.get("body_text") or message.get("snippet") or "")[:MAX_BODY]
+    body, tally = redact.redact_text(body)
+    subject, subject_hits = redact.redact_text(message.get("subject") or "")
+    for kind, count in subject_hits.items():
+        tally[kind] = tally.get(kind, 0) + count
+
+    received = (message.get("date") or "")[:10] or "an unknown date"
+    prompt = PROMPT.format(
+        today=(today or date.today()).isoformat(),
+        received=received,
+        sender=sender_of(message) or "(unknown)",
+        subject=subject or "(no subject)",
+        body=body or "(no body stored)")
+    return prompt, tally
+
+
+def _valid_date(text):
+    try:
+        date.fromisoformat(str(text).strip())
+        return str(text).strip()
+    except (TypeError, ValueError):
+        return ""
+
+
+def _valid_time(text):
+    match = re.fullmatch(r"\s*(\d{1,2})[:.](\d{2})\s*", str(text or ""))
+    if not match:
+        return ""
+    hour, minute = int(match.group(1)), int(match.group(2))
+    if hour > 23 or minute > 59:
+        return ""
+    return f"{hour:02d}:{minute:02d}"
+
+
+def extract_with_model(message, model=MODEL, today=None):
+    """Ask the model for the fields. Falls back to the rules on any failure.
+
+    Every value is validated here rather than trusted: a date that is not
+    a date, or an hour of 99, would otherwise travel all the way into
+    Calendar. What the model is good at is reading prose; what it is not
+    allowed to do is decide what a date looks like.
+    """
+    import summarise_chat
+
+    fields = extract(message)
+    prompt, tally = build_prompt(message, today=today)
+    try:
+        # call_model already parses the reply — it returns
+        # (extract_json(reply), response), not the raw text.
+        answer, _response = summarise_chat.call_model(
+            prompt, model=model, max_tokens=1200)
+    except Exception as exc:                     # noqa: BLE001 — fall back
+        fields["source"] = "rules"
+        fields["model_error"] = str(exc)
+        return fields
+
+    if not isinstance(answer, dict):
+        fields["source"] = "rules"
+        fields["model_error"] = "the model did not return an object"
+        return fields
+
+    title = _clean(_strip_emoji(str(answer.get("title") or "")))
+    when = _valid_date(answer.get("date"))
+    start = _valid_time(answer.get("start"))
+    end = _valid_time(answer.get("end"))
+    location = _clean(str(answer.get("location") or ""))[:200]
+    notes = str(answer.get("notes") or "").strip()
+
+    if "[REDACTED:" in notes or "[REDACTED:" in title:
+        # The same guard draft_reply has: a marker echoed back would be
+        # pasted into a real calendar entry.
+        notes = notes.replace("[REDACTED:", "[removed:")
+        title = title.replace("[REDACTED:", "[removed:")
+
+    if title:
+        fields["title"] = title
+    if when:
+        fields["date"] = when
+    if start:
+        fields["start"] = start
+    if end:
+        fields["end"] = end
+    if location:
+        fields["location"] = location
+    if notes:
+        fields["notes"] = _notes_with_provenance(message, notes)
+
+    fields["source"] = "model"
+    fields["model"] = model
+    fields["redacted"] = tally
+    return fields
+
+
+def _notes_with_provenance(message, written):
+    """What the model wrote, plus where it came from and the links.
+
+    The links are appended rather than left to the model: a URL retyped
+    from memory is a URL that goes somewhere else.
+    """
+    lines = [written]
+    urls = []
+    body = message.get("body_text") or message.get("snippet") or ""
+    for url in URL_RE.findall(body):
+        if url not in urls and url not in written:
+            urls.append(url)
+    if urls:
+        lines += ["", "Links:"] + [f"- {url}" for url in urls[:12]]
+    sender = sender_of(message)
+    lines += ["", f"From: {sender}" if sender else "",
+              "Added from Mailroom, read by Claude. Check the date."]
+    return "\n".join(line for line in lines if line != "" or True).strip()

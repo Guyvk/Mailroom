@@ -62,6 +62,27 @@
     to iCloud, and to Google for anyone with that account attached — so
     the body going into it takes the same pass as the two outbound routes.
 
+    GET /mail/calendar/state
+
+    200  {"ok": true, "calendars": [...], "added": {"<message-id>": {...}}}
+
+    Which calendars exist, and which messages have already been put in one
+    — so the button can say so and a second press is a decision rather
+    than an accident.
+
+    POST /mail/calendar/add  {"id": ..., "fields": {...},
+                              "calendar": "Personal"}
+
+    200  {"ok": true, "uid": "...", "at": "..."}
+    400  the fields do not make an event
+    403  macOS has not granted access to Calendar
+    404  no message with that id
+    500  Calendar refused it
+
+    Creates one event, through mailroom/calendar_app.py, which is the only
+    module that writes a calendar. What is written is what the dialog
+    showed, so nothing reaches Calendar unseen.
+
     GET /mail/sent
 
     200  {"ok": true, "sent": [{"id", "subject", "from", "to", "at"}, ...],
@@ -367,7 +388,8 @@ import draft_reply
 import summarise_chat
 
 from google_auth_oauthlib.flow import InstalledAppFlow
-from mailroom import (calendar_event, classify, config, crm_lookup,
+from mailroom import (calendar_app, calendar_event, classify, config,
+                      crm_lookup,
                       envfile, gmail_route,
                       imap_route, mark_read, redact, roster, send_mail, store,
                       whatsapp)
@@ -409,6 +431,10 @@ OUTBOX_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "data", "outbox.json")
 UNMARKED_ROUTE = "/mail/unmarked"
 CALENDAR_ROUTE = "/mail/calendar"
+CALENDAR_ADD_ROUTE = "/mail/calendar/add"
+CALENDAR_STATE_ROUTE = "/mail/calendar/state"
+CALENDAR_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                             "data", "calendar.json")
 SENT_ROUTE = "/mail/sent"
 SENT_HIDE_ROUTE = "/mail/sent/hide"
 # How far back the Sent list in Settings looks. A window on the journal,
@@ -546,6 +572,44 @@ def archive_headers():
         _ARCHIVE.update(stamp=stamp, by_id=by_id, messages=messages,
                         fetched_at=archive.get("fetched_at"))
         return by_id, messages, _ARCHIVE["fetched_at"]
+
+
+# What has been put in a calendar, so the button can say so and a second
+# press is a decision rather than an accident. Same shape and the same
+# discipline as the outbox journal: what happened, never what was said.
+_CALENDAR_LOCK = threading.Lock()
+
+
+def read_calendar_log():
+    try:
+        with open(CALENDAR_FILE, encoding="utf-8") as handle:
+            log = json.load(handle)
+    except (OSError, ValueError):
+        return []
+    return log if isinstance(log, list) else []
+
+
+def calendar_added():
+    """message_id -> the last time it was added, for the page to show."""
+    added = {}
+    for entry in read_calendar_log():
+        key = entry.get("message_id")
+        if key:
+            added[key] = entry
+    return added
+
+
+def journal_calendar(entry):
+    try:
+        with _CALENDAR_LOCK:
+            log = read_calendar_log()
+            log.append(entry)
+            os.makedirs(os.path.dirname(CALENDAR_FILE), exist_ok=True)
+            with open(CALENDAR_FILE, "w", encoding="utf-8") as handle:
+                json.dump(log[-500:], handle, indent=2, ensure_ascii=False)
+            os.chmod(CALENDAR_FILE, 0o600)
+    except OSError:
+        pass       # a journal that cannot be written must not lose the event
 
 
 def warm_archive():
@@ -1342,7 +1406,7 @@ class Handler(BaseHTTPRequestHandler):
                                ACCOUNTS_ROUTE, AUTHORISE_ROUTE, APPLY_ROUTE,
                                DRAFT_ROUTE, OPENINGS_ROUTE,
                                SENT_HIDE_ROUTE, SEND_NOW_ROUTE,
-                               CALENDAR_ROUTE):
+                               CALENDAR_ROUTE, CALENDAR_ADD_ROUTE):
             self._send(404, {"error": "not found"}, origin)
             return
         try:
@@ -1368,6 +1432,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == CALENDAR_ROUTE:
             self._calendar(body, origin)
+            return
+        if parsed.path == CALENDAR_ADD_ROUTE:
+            self._calendar_add(body, origin)
             return
         if parsed.path == SAVE_ROUTE:
             self._save_pending(body, origin)
@@ -1695,7 +1762,16 @@ class Handler(BaseHTTPRequestHandler):
                        origin)
             return
 
-        proposed = calendar_event.extract(message)
+        # The rules answer instantly and are the fallback; the model is
+        # asked only when the page asks for it, which it does in the
+        # background once the dialog is already open and readable. This is
+        # the third thing that sends message content off this machine and
+        # it is per-press, per-message, redacted inside build_prompt.
+        if body.get("model") is True:
+            config.load_dotenv()
+            proposed = calendar_event.extract_with_model(message)
+        else:
+            proposed = calendar_event.extract(message)
         given = body.get("fields")
         if isinstance(given, dict):
             fields = dict(proposed)
@@ -1719,6 +1795,63 @@ class Handler(BaseHTTPRequestHandler):
                       fields.get("title") or "event").strip("-").lower()
         self._send(200, {"ok": True, "fields": fields, "ics": ics,
                          "filename": (name or "event")[:60] + ".ics"}, origin)
+
+    def _calendar_state(self, origin):
+        """The calendars you could file in, and what is already filed.
+
+        Asked of Calendar rather than remembered, so a calendar you
+        deleted stops being offered. If Calendar will not answer — no
+        permission granted yet — the list comes back empty with the reason
+        beside it, rather than the tab failing.
+        """
+        try:
+            names = calendar_app.calendars()
+            error = None
+        except calendar_app.CalendarError as exc:
+            names, error = [], str(exc)
+        self._send(200, {"ok": True, "calendars": names,
+                         "added": calendar_added(), "error": error}, origin)
+
+    def _calendar_add(self, body, origin):
+        """Create one event, from fields a person has just looked at."""
+        message_id = str(body.get("id") or "").strip()
+        fields = body.get("fields")
+        name = str(body.get("calendar") or "").strip()
+        if not message_id or not isinstance(fields, dict):
+            self._send(400, {"error": "id and fields are both required"},
+                       origin)
+            return
+        try:
+            by_id, _messages, _fetched = archive_headers()
+        except mark_read.MarkError as exc:
+            self._send(503, {"error": str(exc)}, origin)
+            return
+        if message_id not in by_id:
+            self._send(404, {"error": "no archived message with that id"},
+                       origin)
+            return
+
+        try:
+            uid = calendar_app.add_event(fields, name)
+        except calendar_app.CalendarError as exc:
+            message = str(exc)
+            if "is not a date" in message or "not a time" in message:
+                code = 400
+            elif "Automation" in message:
+                code = 403
+            else:
+                code = 500
+            self._send(code, {"error": message}, origin)
+            return
+
+        at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        entry = {"message_id": message_id, "uid": uid, "calendar": name,
+                 "title": str(fields.get("title") or "")[:200],
+                 "date": str(fields.get("date") or ""),
+                 "start": str(fields.get("start") or ""),
+                 "source": str(body.get("source") or ""), "at": at}
+        journal_calendar(entry)
+        self._send(200, dict(entry, ok=True), origin)
 
     def _sent(self, origin):
         """What has left in the last week, for the Sent list in Settings.
@@ -2290,6 +2423,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == SENT_ROUTE:
             self._sent(origin)
+            return
+        if parsed.path == CALENDAR_STATE_ROUTE:
+            self._calendar_state(origin)
             return
         if parsed.path == UNMARKED_ROUTE:
             self._unmarked(origin)

@@ -127,6 +127,32 @@ for bad, label in [("", "no date"), ("next tuesday", "not a date")]:
     except ValueError:
         check(True, True, f"{label} is refused")
 
+print("the prompt — the third thing that sends mail off this machine")
+secret = {"subject": "Party", "date": "2026-08-31T10:00:00+00:00",
+          "from": [{"name": "Them", "email": "them@example.com"}],
+          "body_text": "Doors 10pm.\nwachtwoord: hunter2playtime\n"
+                       "api key: sk-ant-abcdefghijklmnopqrstuvwxyz012345"}
+prompt, tally = cal.build_prompt(secret)
+check("hunter2playtime" not in prompt, True,
+      "a password never reaches the prompt — redaction is inside "
+      "build_prompt, so no caller can skip it")
+check("sk-ant-abcdefghijklmnopqrstuvwxyz012345" not in prompt, True,
+      "nor does a key")
+check("[REDACTED:" in prompt, True, "and the model is told one was removed")
+check(bool(tally), True, "the tally says what went")
+check(secret["body_text"].count("hunter2playtime"), 1,
+      "the archive record itself is untouched")
+check(cal.MODEL, "claude-sonnet-5", "the model asked for")
+
+print("what comes back from the model is checked, not trusted")
+check(cal._valid_date("2026-09-12"), "2026-09-12", "a real date passes")
+for bad in ("next tuesday", "2026-13-45", "", None, "12/09/2026"):
+    check(cal._valid_date(bad), "", f"{bad!r} is not accepted as a date")
+check(cal._valid_time("22:00"), "22:00", "a real time passes")
+check(cal._valid_time("9:05"), "09:05", "and is normalised")
+for bad in ("25:00", "22:99", "later", "", None):
+    check(cal._valid_time(bad), "", f"{bad!r} is not accepted as a time")
+
 if failures:
     print(f"\n{len(failures)} failure(s)")
     sys.exit(1)

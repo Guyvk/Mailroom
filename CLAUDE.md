@@ -260,10 +260,23 @@ no date.
   correcting, and the corrected version is what the `.ics` is built from.
   The parsing is rules and rules misread dates — one you can see and fix
   beats one you never looked at.
-- **It is rules, and must stay rules.** Reading the message with the API
-  would extract better and would be a *third* thing sending mail off this
-  machine. There are two. Adding another is the decision described above,
-  not a quality improvement to this file.
+- **Claude fills it in — this is the THIRD outbound path** (asked for
+  deliberately, 2026-08-31; the others are `summarise_chat.py` and
+  `draft_reply.py`). It keeps the shape that makes those safe and must go
+  on keeping it: one message at a time, only from a button someone
+  pressed, and **redacted inside `build_prompt`** so no caller can skip
+  it. `MODEL = "claude-sonnet-5"`, no extended thinking — this is
+  extraction, not reasoning.
+- **The rules stay, and stay first.** They answer instantly, so the dialog
+  opens on them and the model fills in over the top while you are already
+  reading; a field you have typed in is never overwritten (`data-touched`).
+  They are also the fallback when the key is missing, the network is down
+  or the reply will not parse, so the button always does something.
+  `source` says which of the two answered.
+- **What the model returns is validated, not trusted.** A date that is not
+  a date, or an hour of 99, would otherwise travel into Calendar.
+  `_valid_date` / `_valid_time` are the gate, and a `[REDACTED:` marker
+  echoed back is defanged the way `draft_reply` does it.
 - **The notes are redacted, and this is the easy thing to get wrong.** A
   calendar entry is not local: Calendar syncs to iCloud, and to Google for
   anyone with that account attached. So the body going into `DESCRIPTION`
@@ -276,6 +289,33 @@ no date.
 - Numeric dates are read **day first** (12/09 is September): this archive
   is Dutch, Portuguese and British mail. An American sender will be read
   wrong, which is one more reason the date is shown before it is kept.
+
+### Writing to Calendar.app
+
+`mailroom/calendar_app.py` is **the only module that writes a calendar**,
+kept separate for the same reason `mark_read.py` and `send_mail.py` are.
+It can create one event and nothing else: no delete, no move, no edit of
+anything already there, and no read of your events beyond the list of
+calendar names.
+
+- **Values cross into AppleScript as `argv`, never as script text.** The
+  description carries a whole email body, which a stranger wrote. Building
+  a script by string interpolation would be a command injection with extra
+  steps — there is a test that puts `" & (do shell script ...)` in a
+  description and checks nothing runs.
+- **A timeout after the write is its own error.** Calendar can take longer
+  than the timeout and still create the event; saying "not added" leads
+  straight to a duplicate on the next press. `TimedOut` exists so
+  `add_event` can say "it may have made it anyway — look before adding
+  again". Seen for real on 2026-08-31, which is how the two duplicates
+  that day happened.
+- **`data/calendar.json` records what was added**, so the button reads
+  **In calendar** and a second press asks first. Calendar has no idea two
+  entries are the same event and nothing here can find or replace the
+  first, so the warning is the only protection there is.
+- The launchd job needs `ProcessType` **not** `Background`, or macOS will
+  not show the Automation permission prompt and every call blocks until it
+  times out. It is `Interactive` now for that reason.
 
 ## Backups
 
