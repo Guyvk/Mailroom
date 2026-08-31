@@ -459,6 +459,92 @@ _PENDING = {}
 _PENDING_LOCK = threading.Lock()
 
 
+# The archive is 56 MB and json.load of it costs well over a second. That
+# was being paid on **every send and every Handled press**, before the
+# reply was queued and therefore before the page could show anything — so
+# pressing Send looked for several seconds like nothing had happened.
+#
+# Only headers are needed off those paths. The bodies are all of the size,
+# so they are left out and what remains is a few MB, built once and reused.
+_ARCHIVE_FIELDS = ("message_id", "message_id_raw", "direction",
+                   "account_key", "seen_in", "from", "reply_to", "cc",
+                   "subject", "references", "unread")
+_ARCHIVE_LOCK = threading.Lock()
+_ARCHIVE = {"stamp": None, "by_id": {}, "messages": [], "fetched_at": None}
+
+
+def _archive_stamp():
+    """What makes a cached archive stale: the file changing at all."""
+    try:
+        info = os.stat(MESSAGES_FILE)
+    except OSError:
+        return None
+    return (info.st_mtime_ns, info.st_size)
+
+
+def archive_headers():
+    """(by_id, messages, fetched_at) from data/messages.json, cached.
+
+    Keyed on the file's mtime and size rather than on a clock, so a fetch
+    landing invalidates it at that moment and nothing here can answer with
+    mail that has been superseded. The lock is held across the parse on
+    purpose: two requests arriving together should wait on one parse
+    rather than start two.
+
+    Headers only — no body_text, no body_html. Every caller here is
+    deciding who a reply goes to or which mailbox to mark, and none of
+    them reads a body. Redaction is unaffected: nothing on this path was
+    ever going to leave the machine.
+    """
+    stamp = _archive_stamp()
+    with _ARCHIVE_LOCK:
+        if stamp is not None and _ARCHIVE["stamp"] == stamp:
+            return (_ARCHIVE["by_id"], _ARCHIVE["messages"],
+                    _ARCHIVE["fetched_at"])
+        try:
+            with open(MESSAGES_FILE, encoding="utf-8") as handle:
+                archive = json.load(handle)
+        except (OSError, ValueError) as exc:
+            raise mark_read.MarkError(f"cannot read the archive: {exc}")
+
+        messages = [{key: message[key] for key in _ARCHIVE_FIELDS
+                     if key in message}
+                    for message in archive.get("messages") or []]
+        by_id = {}
+        for message in messages:
+            # An id can appear twice, inbox and sent. The inbox copy is the
+            # one a reply answers, so it wins; find_original re-checks.
+            key = message.get("message_id")
+            if key and (key not in by_id
+                        or message.get("direction") == "inbox"):
+                by_id[key] = message
+        _ARCHIVE.update(stamp=stamp, by_id=by_id, messages=messages,
+                        fetched_at=archive.get("fetched_at"))
+        return by_id, messages, _ARCHIVE["fetched_at"]
+
+
+def warm_archive():
+    """Parse the archive off the request path, so no send waits for it.
+
+    Called at startup and after a rebuild — a rebuild is what happens
+    after a fetch lands, which is the one moment the index goes stale. The
+    page is asked for far more often than mail is sent, so by the time
+    Send is pressed this has almost always already run.
+
+    Best-effort and silent on purpose: it is a cache being primed. If it
+    fails, the next real caller parses the file itself exactly as before,
+    and nothing about the answer changes.
+    """
+    def run():
+        try:
+            archive_headers()
+        except Exception:            # noqa: BLE001 — priming must not raise
+            pass
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread
+
+
 def preflight(account):
     """Raise if this account could not send, before anything is queued."""
     if account.get("route") == "gmail":
@@ -656,15 +742,12 @@ def find_original(message_id):
     invisible one, because the sender sees it and you do not.
     """
     try:
-        with open(MESSAGES_FILE, encoding="utf-8") as handle:
-            archive = json.load(handle)
-    except (OSError, ValueError) as exc:
-        raise send_mail.SendError(f"cannot read the archive: {exc}")
+        by_id, _messages, _fetched = archive_headers()
+    except mark_read.MarkError as exc:
+        raise send_mail.SendError(str(exc))
 
-    original = next((m for m in archive.get("messages") or []
-                     if m.get("message_id") == message_id
-                     and m.get("direction") == "inbox"), None)
-    if not original:
+    original = by_id.get(message_id)
+    if not original or original.get("direction") != "inbox":
         raise send_mail.SendError("no inbox message with that id")
 
     config.load_dotenv()
@@ -723,14 +806,10 @@ def mark_read_ids(message_ids):
     page re-reads state from the next fetch rather than from this reply.
     """
     wanted = set(message_ids)
-    try:
-        with open(MESSAGES_FILE, encoding="utf-8") as handle:
-            archive = json.load(handle)
-    except (OSError, ValueError) as exc:
-        raise mark_read.MarkError(f"cannot read the archive: {exc}")
+    _, messages, _unused = archive_headers()
 
     by_account, skipped = {}, []
-    for message in archive.get("messages") or []:
+    for message in messages:
         if message.get("message_id") not in wanted:
             continue
         for sighting in message.get("seen_in") or []:
@@ -775,13 +854,8 @@ def unmarked_handled():
     that reported the failure was gone thirty seconds later, and Handled
     is pressed once.
     """
-    try:
-        with open(MESSAGES_FILE, encoding="utf-8") as handle:
-            archive = json.load(handle)
-    except (OSError, ValueError) as exc:
-        raise mark_read.MarkError(f"cannot read the archive: {exc}")
-
-    fetched = _stamp(archive.get("fetched_at"))
+    _, messages, fetched_at = archive_headers()
+    fetched = _stamp(fetched_at)
     if fetched is None:
         return []
 
@@ -796,7 +870,7 @@ def unmarked_handled():
         db.close()
 
     missed = []
-    for message in archive.get("messages") or []:
+    for message in messages:
         if not message.get("unread"):
             continue
         when = _stamp(handled.get(message.get("message_id")))
@@ -2213,6 +2287,9 @@ class Handler(BaseHTTPRequestHandler):
                     if not ok:
                         self._send_page(500, _build_failed_html(output))
                         return
+                    # The page being out of date means the archive changed,
+                    # which is exactly when the send index went stale.
+                    warm_archive()
         try:
             with open(PAGE_FILE, "rb") as handle:
                 body = handle.read()
@@ -2487,6 +2564,7 @@ def main():
         indexed = unreachable = "?"
 
     httpd = ThreadingHTTPServer((HOST, args.port), Handler)
+    warm_archive()          # so the first send does not pay for the parse
     print(f"\n  the app on     http://{HOST}:{args.port}/")
     if config.dev_mode():
         print(f"  dev reload on  http://{HOST}:{args.port}{DEV_VERSION_ROUTE}"

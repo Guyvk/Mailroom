@@ -447,6 +447,20 @@ branch, and what is on it.
 - `guy@spacekadett.de` had permanent delivery failures in Aug 2026, so it is
   marked `expect_recent_mail: true` — an empty or stale inbox warns loudly
   instead of reporting a clean zero. Do not "fix" that by removing it.
+- **The send and mark-read paths read a cached index, not the archive.**
+  `data/messages.json` is 56 MB and parsing it costs ~1.4s, which was
+  being paid on every send and every Handled press *before* the reply was
+  queued — so pressing Send looked for about five seconds like nothing
+  had happened. `serve.archive_headers()` keeps the headers only (the
+  bodies are all of the size and none of the use on this path: ~2 MB
+  instead of 56) and is keyed on the file's **mtime and size**, so a fetch
+  landing invalidates it at that moment. This is a cache on the one path
+  that decides who receives mail — if you touch it, keep the staleness key
+  as strict as this and keep the test that a changed archive is picked up.
+  `warm_archive()` primes it at startup and after a page rebuild, off the
+  request path, so even the first send does not pay; priming is
+  best-effort and silent, because a cache that fails to prime is not an
+  error, just a slower next call.
 - Accounts fetch independently; one failure must never lose the others.
   `data/messages.json` carries `complete: false` when any account failed.
 - **`data/cache/` caches bodies, never flags.** A body does not change, so
