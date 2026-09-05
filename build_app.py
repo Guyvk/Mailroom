@@ -1109,6 +1109,11 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
 .srow{display:flex;gap:12px;align-items:baseline;padding:9px 0;
   border-bottom:1px solid var(--border);font-size:13.5px}
 .srow:last-of-type{border-bottom:0}
+/* A failed send, or one that went but was never filed, says why on its own
+   line rather than behind a hover: it is the whole reason the row is here. */
+.srow{flex-wrap:wrap}
+.srow .swhy{flex:1 0 100%;margin:2px 0 0;font:400 11.5px/1.5 var(--font-mono);
+  color:var(--muted)}
 .srow .ssub{flex:1 1 auto;min-width:0;color:var(--ink);font-weight:500;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .srow .swho{flex:0 1 auto;min-width:0;font:400 11.5px/1.5 var(--font-mono);
@@ -3659,6 +3664,89 @@ const SEND_URL='http://127.0.0.1:8765/mail/send';
 const CANCEL_URL='http://127.0.0.1:8765/mail/cancel-send';
 const SEND_NOW_URL='http://127.0.0.1:8765/mail/send-now';
 
+/* ---- a press that never reached the server ---------------------------
+
+   On 4 September a reply was written, approved and sent, and nothing
+   happened: no row in the journal, no request in the server log, nothing
+   in the mailbox — and the words were gone with the tab. The server can
+   only record what reaches it, so for this failure the record has to
+   start here, on the page, BEFORE the request.
+
+   An attempt is written before the fetch and removed the moment the
+   server confirms the reply is queued. Anything still sitting here on the
+   next load is a press whose outcome nobody knows, and it is shown, with
+   the words handed back, instead of disappearing.
+
+   It holds the draft text, which nothing else in this project stores
+   anywhere. That is deliberate and it is bounded: your own unsent words,
+   in your own browser, deleted the moment the send is confirmed. A
+   recovery buffer measured in seconds, not a second copy of your mail. */
+const ATTEMPT_KEY='mailroom.sendattempts.v1';
+
+function readAttempts(){
+  try{ return JSON.parse(localStorage.getItem(ATTEMPT_KEY)||'[]')||[]; }
+  catch(e){ return []; }
+}
+function writeAttempts(list){
+  try{ localStorage.setItem(ATTEMPT_KEY,JSON.stringify(list.slice(-20))); }
+  catch(e){}   /* a browser refusing storage must not block a send */
+}
+function noteAttempt(row,text,cc){
+  const id='a'+Date.now().toString(36)+Math.random().toString(36).slice(2,7);
+  const list=readAttempts();
+  list.push({id:id, rowId:row.id, to:row.email||'', account:row.account||'',
+             subject:row.subject||'', cc:cc||[], text:text,
+             at:new Date().toISOString()});
+  writeAttempts(list);
+  return id;
+}
+function clearAttempt(id){
+  writeAttempts(readAttempts().filter(a=>a.id!==id));
+}
+function failAttempt(id,why){
+  const list=readAttempts();
+  const one=list.find(a=>a.id===id);
+  if(one){ one.failed=why||''; writeAttempts(list); }
+}
+
+/* "May not have been sent", never "was not sent". The one case this
+   cannot tell apart is a reply that was queued and confirmed a moment
+   before the tab died, so it points at the record that does know rather
+   than claiming something it cannot check. */
+function checkStrandedSends(){
+  readAttempts().forEach(a=>{
+    notify(a.failed ? 'This reply was not sent'
+                    : 'This reply may not have been sent',
+      (a.subject?a.subject+'\n':'')+'To '+(a.to||'')
+        +(a.failed?'\n\n'+a.failed:'')
+        +'\n\nYour words were kept. Check Settings → Sent before'
+        +' sending it again.',
+      {kind:'bad', sticky:true,
+       actions:[{label:'Show the text', fn:()=>showAttempt(a.id)},
+                {label:'Discard', fn:tid=>{clearAttempt(a.id);
+                                           dropToast(tid);}}]});
+  });
+}
+
+function showAttempt(id){
+  const a=readAttempts().find(x=>x.id===id);
+  if(!a) return;
+  askModal('The reply that may not have gone',
+    `<dl class="kv" style="margin-bottom:12px">
+       <dt>to</dt><dd>${esc(a.to||'')}</dd>
+       <dt>subject</dt><dd>${esc(a.subject||'')}</dd>
+       <dt>written</dt><dd>${esc(sentWhen(a.at))}</dd>
+     </dl>
+     <div style="white-space:pre-wrap;max-height:320px;overflow:auto;
+       border:1px solid var(--border);border-radius:var(--r-sm);
+       padding:10px 12px;font-size:13px;-webkit-user-select:text;
+       user-select:text">${esc(a.text||'')}</div>
+     <div class="hint" style="display:block;margin-top:8px">Select and copy
+       it. This is the only copy: nothing on disk holds what a reply
+       said.</div>`,
+    [{label:'Close', safe:true}]);
+}
+
 /* Sending is the one thing this page does that cannot be undone. So it
    asks first, and the question shows the whole message — who it goes to,
    which account it leaves from, the subject and every word of the body.
@@ -3701,6 +3789,9 @@ function sendReply(i){
 
 function doSend(i,row,text,cc,html){
   closeModal();
+  /* Written before the request, so a press that never becomes a request
+     is still a press this page knows about. */
+  const attempt=noteAttempt(row,text,cc);
   fetch(SEND_URL,{
     method:'POST', cache:'no-store',
     headers:{'Content-Type':'application/json'},
@@ -3710,6 +3801,9 @@ function doSend(i,row,text,cc,html){
     if(!r.ok || !d.ok) throw new Error(d.error||'the mail server refused it');
     return d;
   })).then(d=>{
+    /* Confirmed queued: the server has it, the journal has a row for it,
+       and this page is no longer the only thing that knows. */
+    clearAttempt(attempt);
     /* Handled straight away rather than after the window closes: the reply
        is written and confirmed, and if you undo it you get the message back
        along with the text. Leaving it sitting in the digest for thirty
@@ -3727,8 +3821,15 @@ function doSend(i,row,text,cc,html){
                 {label:'Send now', fn:id=>sendNow(id, d)}]});
   }).catch(exc=>{
     const msg=String(exc.message||exc);
+    failAttempt(attempt, msg);
+    /* Sticky. This used to time out like any other toast, so the one
+       report that a reply had not gone was gone itself in a few seconds
+       and the reader was left believing the opposite. */
     notify('Not sent', msg + (/write token|SMTP/.test(msg)
-        ? '' : '\n\nYour reply is still in the box.'), {kind:'bad'});
+        ? '' : '\n\nYour reply is still in the box.'),
+      {kind:'bad', sticky:true,
+       actions:[{label:'Dismiss', fn:tid=>{clearAttempt(attempt);
+                                           dropToast(tid);}}]});
   });
 }
 
@@ -7443,9 +7544,11 @@ function sentHtml(j){
   const days=j.days||7;
   const rows=j.sent||[];
   return `<h3>Sent</h3>
-    <p>Replies that actually left, newest first, going back ${days} days.
-       Only mail that went: one you pulled back inside its thirty seconds,
-       or one the mail server refused, is not here.</p>
+    <p>Outgoing replies, newest first, going back ${days} days — what
+       went, and what did not. One you pulled back inside its thirty
+       seconds is not here; you did that on purpose. A send that failed
+       <b>is</b>, because the alternative was a failure recorded on disk
+       and shown nowhere.</p>
     ${rows.length ? rows.map(sentRow).join('')
       : `<p class="hint" style="display:block">Nothing has gone out in the
            last ${days} days.</p>`}
@@ -7455,11 +7558,35 @@ function sentHtml(j){
        a line away; the record of the send itself is kept.</p>`;
 }
 
+/* Two bad outcomes, and they are emphatically not the same news.
+   "Not sent" means the mail never left and the person is still waiting.
+   "Not in Sent" means it DID leave — the send stands, the recipient has
+   it — and only your own copy is missing. Saying the second in the words
+   of the first would be the worse of the two lies, so they get different
+   words and different colours.
+
+   `filed` is undefined on every row written before filing existed. That
+   is "not known", which is not "not filed", and an old good send must not
+   be accused of a fault that had not been invented yet — hence === false
+   rather than a falsy test. */
 function sentRow(row){
   const to=(row.to||[]).join(', ')
     +((row.cc||[]).length?' + cc '+(row.cc||[]).join(', '):'');
   const who=(row.from||'')+' → '+to;
+  const failed=row.status==='failed';
+  const unfiled=!failed && row.filed===false;
+  const flag=failed
+    ? '<span class="tag red">Not sent</span>'
+    : unfiled ? '<span class="tag later">Not in Sent</span>' : '';
+  const why=failed
+    ? 'It did not go. '+(row.error||'The mail server refused it.')
+    : unfiled
+      ? 'It went — the recipient has it — but no copy could be filed in '
+        +'your Sent folder, so it will not appear in your mail app. '
+        +(row.filing_error||'')
+      : '';
   return `<div class="srow">
+    ${flag}
     <span class="ssub" title="${esc(row.subject||'')}">${
       esc(row.subject||'(no subject)')}</span>
     <span class="swho" title="${esc(who)}">${esc(who)}</span>
@@ -7467,6 +7594,7 @@ function sentRow(row){
     <button class="sdrop" title="Put this line away"
       aria-label="Put this line away"
       onclick="dropSent('${esc(String(row.id||''))}')">&times;</button>
+    ${why?`<p class="swhy">${esc(why)}</p>`:''}
   </div>`;
 }
 
@@ -8118,7 +8246,7 @@ render();
    when the endpoint is down, and opening it before the stored edits land
    would show values that change under the reader a moment later. */
 Promise.resolve(hydrate()).catch(()=>{}).then(resumePanel)
-  .then(retryUnmarked).then(loadCalendarState);
+  .then(retryUnmarked).then(loadCalendarState).then(checkStrandedSends);
 hydrateCorrections();
 </script>
 __DEV_RELOAD__

@@ -7,8 +7,16 @@ The list in Settings is the answer to "did that actually go?", which
 before it had only the thirty-second countdown toast. Two things have to
 stay true or it is worse than nothing:
 
-  * only sends that really left are on it — a queued reply has not gone,
-    and a cancelled or failed one never did;
+  * a queued reply has not gone yet and is not on it, and one you pulled
+    back with Undo is not either — you cancelled that on purpose, and a
+    line for it would be noise;
+  * a send that FAILED is on it, marked as failed. It was written to the
+    journal and then filtered out of the only screen that showed it, so
+    the single durable record of a failure never reached a reader — the
+    mail did not go and nothing anywhere said so (2026-09-05);
+  * a send that went but could not be filed into the account's Sent
+    folder says so too, because "did that go?" and "will I find it in my
+    mail app?" are two questions and this list is where both are asked;
   * the x hides a line and deletes nothing. outbox.json is the only
     record that mail left this machine, and it is also what makes Undo
     put back the row that was there rather than invent one.
@@ -102,7 +110,8 @@ status, answer = call("/mail/sent")
 check(status == 200 and answer.get("ok"), "GET /mail/sent answers 200")
 check(answer.get("days") == 7, "the window is seven days")
 ids = [row["id"] for row in answer["sent"]]
-check(ids == ["aaa", "fff"], f"only sends inside the window, newest first: {ids}")
+check(ids == ["aaa", "ddd", "fff"],
+      f"sends and failures inside the window, newest first: {ids}")
 
 by_id = {row["id"]: row for row in answer["sent"]}
 check(by_id["aaa"]["subject"] == "Re: queued", "the subject is on the line")
@@ -112,11 +121,16 @@ check(by_id["fff"]["from"] == "guyvankool@gmail.com",
       "a row with no from field resolves the address from the roster")
 check("body" not in json.dumps(answer) and "text" not in by_id["aaa"],
       "no message body is anywhere in the answer")
+check(by_id["aaa"]["status"] == "sent", "a send says it was sent")
+check(by_id["ddd"]["status"] == "failed", "a failure is on the list, as failed")
+check(by_id["ddd"].get("error"), "and it carries the reason it failed")
+check("ccc" not in by_id,
+      "a reply you pulled back yourself is still not listed")
 
 print("the x, and the undo")
 status, answer = call("/mail/sent/hide", {"id": "aaa", "hidden": True})
 check(status == 200 and answer.get("hidden") is True, "hiding answers 200")
-check([r["id"] for r in call("/mail/sent")[1]["sent"]] == ["fff"],
+check([r["id"] for r in call("/mail/sent")[1]["sent"]] == ["ddd", "fff"],
       "the hidden line is gone from the list")
 
 log = json.load(open(serve.OUTBOX_FILE, encoding="utf-8"))
@@ -126,7 +140,7 @@ check(sum(1 for e in log if e["id"] == "aaa" and e.get("hidden")) == 2,
 
 status, answer = call("/mail/sent/hide", {"id": "aaa", "hidden": False})
 check(status == 200 and answer.get("hidden") is False, "undo answers 200")
-check([r["id"] for r in call("/mail/sent")[1]["sent"]] == ["aaa", "fff"],
+check([r["id"] for r in call("/mail/sent")[1]["sent"]] == ["aaa", "ddd", "fff"],
       "undo puts the line back where it was")
 
 print("what it refuses")

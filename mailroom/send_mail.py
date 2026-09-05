@@ -12,11 +12,15 @@ claiming something that is no longer true.
 What it does, and nothing else:
 
   Gmail   users().messages().send, scope gmail.send.
-  IMAP    SMTP submission over TLS, credentials from .env.
+  IMAP    SMTP submission over TLS, credentials from .env, followed by an
+          IMAP APPEND of that same message into the account's Sent folder
+          (see `file_to_sent`, added 2026-09-05). Gmail needs no equivalent
+          because its send files the copy itself.
 
 It cannot delete, trash, archive, move, label, or create a draft. It sends
 one message that you wrote and pressed send on, to recipients taken from
-the message being replied to. There is no bulk path and no scheduling.
+the message being replied to, and files a copy of that one message where
+your mail client will show it. There is no bulk path and no scheduling.
 
 Three things it always does, because a reply that gets these wrong is
 worse than no reply:
@@ -33,12 +37,16 @@ the text. Nothing in here should ever be reached without that.
 """
 
 import base64
+import email
 import html as html_module
+import imaplib
 import re
 import smtplib
 import ssl
+import time
 from email.message import EmailMessage
-from email.utils import formataddr, formatdate, make_msgid, parseaddr
+from email.utils import (formataddr, formatdate, make_msgid, parseaddr,
+                         parsedate_to_datetime)
 
 from googleapiclient.errors import HttpError
 
@@ -314,3 +322,155 @@ def send_smtp(account, creds, settings, message):
         except (smtplib.SMTPException, OSError):
             pass
     return message["Message-ID"]
+
+
+# ---------------------------------------------------------------------------
+# Filing the sent copy. THE THIRD MAILBOX WRITE, and the narrowest of them.
+#
+# Asked for 2026-09-05, after a reply sent from an IMAP account on 31 August
+# was delivered to its recipient and left no trace anywhere the sender could
+# see it. SMTP is submission and nothing else: it hands the message to a
+# server for delivery and never files a copy. Gmail has no such gap —
+# users().messages().send puts the message in SENT by itself — so this is
+# only ever reached for the IMAP accounts.
+#
+# What makes it safe to add to a two-write invariant:
+#
+#   * It appends ONE message: the exact bytes just accepted by the SMTP
+#     server, into the Sent folder, flagged \Seen. Nothing is read back,
+#     nothing is deleted, moved, flagged or labelled, and no other message
+#     is touched.
+#   * It runs only AFTER delivery has succeeded. It cannot cause a send.
+#   * If it fails, THE SEND STILL SUCCEEDED. That is why FilingError does
+#     not inherit from SendError: a caller that treats a filing failure as
+#     a send failure would tell you a mail did not go when it did, which is
+#     the worse of the two lies. The journal records `filed: false` and the
+#     reason instead.
+
+class FilingError(RuntimeError):
+    """The mail went; the copy of it did not. Never a send failure."""
+
+
+# Server-side names for "Sent", across the mail clients that have touched
+# these mailboxes. Deliberately a closed list: a pattern like /sent/i also
+# matches "Sent by newsletter" and would file a reply into a folder nobody
+# reads.
+SENT_NAMES = re.compile(
+    r"^(?:inbox[./])?"
+    r"(?:sent(?:\s+(?:messages|items|mail))?"
+    r"|verzonden(?:\s+items)?"
+    r"|gesendet(?:\s+objekte)?)$", re.I)
+
+_LIST_RE = re.compile(rb'^\(([^)]*)\)\s+("[^"]*"|\S+)\s+(.*)$')
+
+
+def _mailbox_names(imap):
+    """Every mailbox on the server, decoded, in the order it listed them."""
+    try:
+        typ, boxes = imap.list()
+    except Exception as exc:                    # noqa: BLE001
+        raise FilingError(f"could not list mailboxes: {exc}")
+    if typ != "OK":
+        raise FilingError(f"could not list mailboxes: {typ}")
+    names = []
+    for raw in boxes or []:
+        if not raw:
+            continue
+        match = _LIST_RE.match(raw if isinstance(raw, bytes) else bytes(raw))
+        if not match:
+            continue
+        names.append(match.group(3).decode(errors="replace").strip().strip('"'))
+    return names
+
+
+def find_sent_mailbox(imap, override=None):
+    """Which folder the mail client is actually filing sent mail into.
+
+    Neither of this project's IMAP servers advertises SPECIAL-USE, so the
+    \\Sent flag cannot be asked for and the name has to be recognised. Both
+    accounts carry *two* plausible folders — "Sent Messages" and "Sent" —
+    and only one of them is live: on the business account "Sent" was last
+    written to in October 2022 while "Sent Messages" has mail from this
+    month. Filing into the stale one would satisfy the code and still leave
+    nothing where anybody looks.
+
+    So the tie is broken on evidence rather than on a preferred spelling:
+    the candidate holding the most recently dated message wins, and message
+    count breaks a tie in that. An explicit MAILROOM_IMAP_<KEY>_SENT always
+    wins over both.
+    """
+    if override:
+        return override
+
+    best, best_key = None, None
+    for name in _mailbox_names(imap):
+        if not SENT_NAMES.match(name):
+            continue
+        try:
+            typ, data = imap.select(f'"{name}"', readonly=True)   # EXAMINE
+            if typ != "OK":
+                continue
+            total = int(data[0])
+        except Exception:                       # noqa: BLE001
+            continue
+        newest = ""
+        if total:
+            try:
+                typ, fetched = imap.fetch(
+                    str(total), "(BODY.PEEK[HEADER.FIELDS (DATE)])")
+                if typ == "OK" and fetched and fetched[0]:
+                    header = email.message_from_bytes(fetched[0][1])
+                    parsed = parsedate_to_datetime(header.get("Date") or "")
+                    newest = parsed.isoformat()
+            except Exception:                   # noqa: BLE001
+                newest = ""
+        key = (newest, total)
+        if best_key is None or key > best_key:
+            best, best_key = name, key
+
+    if best is None:
+        raise FilingError(
+            "no Sent folder found on the server. Set "
+            "MAILROOM_IMAP_<KEY>_SENT in .env to name it.")
+    return best
+
+
+def file_to_sent(account, creds, message, override=None):
+    """APPEND the message just sent into this account's Sent folder.
+
+    Returns the folder it was filed into. Raises FilingError, which the
+    caller must not confuse with a send that failed.
+    """
+    host = creds.get("host")
+    port = int(creds.get("port") or 993)
+    try:
+        server = imaplib.IMAP4_SSL(
+            host, port, ssl_context=ssl.create_default_context(),
+            timeout=SMTP_TIMEOUT)
+    except OSError as exc:
+        raise FilingError(f"cannot reach {host}:{port} — {exc}")
+    try:
+        try:
+            server.login(creds["user"], creds["password"])
+        except imaplib.IMAP4.error as exc:
+            raise FilingError(f"the mail server rejected the login — {exc}")
+
+        mailbox = find_sent_mailbox(server, override)
+        # imaplib.append does NOT quote the mailbox name, and every folder
+        # this files into has a space in it ("Sent Messages"). Unquoted, the
+        # server reads the second word as the flag list and the APPEND fails.
+        try:
+            typ, data = server.append(
+                f'"{mailbox}"', r"(\Seen)",
+                imaplib.Time2Internaldate(time.time()),
+                message.as_bytes())
+        except Exception as exc:                # noqa: BLE001
+            raise FilingError(f"APPEND to {mailbox!r} failed: {exc}")
+        if typ != "OK":
+            raise FilingError(f"APPEND to {mailbox!r} refused: {typ} {data}")
+        return mailbox
+    finally:
+        try:
+            server.logout()
+        except Exception:                       # noqa: BLE001
+            pass

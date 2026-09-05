@@ -14,12 +14,16 @@ hunting for it in git.
 
 ## Hard invariants
 
-### Mailbox writes: two are allowed, and no others
+### Mailbox writes: three are allowed, and no others
 
-**Marking a message read, and sending a reply you wrote and pressed send
-on.** No draft, label, delete, trash, move or archive, on any route, ever.
-Any change that would widen what the write path can do, or put a write
-outside `mark_read.py` / `send_mail.py` — **stop and ask first.**
+**Marking a message read, sending a reply you wrote and pressed send on,
+and filing a copy of that reply into your own Sent folder.** No draft,
+label, delete, trash, move or archive, on any route, ever. Any change that
+would widen what the write path can do, or put a write outside
+`mark_read.py` / `send_mail.py` — **stop and ask first.**
+
+It was two writes until 2026-09-05. The third was added because the second
+was quietly incomplete: see **Filing the sent copy** below.
 
 - **Sending** (asked for deliberately, 2026-08-19) is confined to
   `mailroom/send_mail.py`. Recipients come from the archived original's
@@ -29,6 +33,49 @@ outside `mark_read.py` / `send_mail.py` — **stop and ask first.**
   leaves from and the recipient before it will send. No bulk send, no
   scheduled send, no draft: adding any is a separate decision, not a small
   edit.
+- **Filing the sent copy** (asked for 2026-09-05) is the third write, and
+  the narrowest. SMTP is submission and nothing else: it hands a message
+  to a server for delivery and never files a copy. So a reply sent from an
+  IMAP account was delivered to its recipient and left **no trace anywhere
+  the sender could see** — not in Mail.app, not in the mailbox, nowhere a
+  future Gmail connection would find it. Confirmed against two real sends
+  from `business`: both present in the recipient's mailbox at the exact
+  second the journal recorded, both absent from that account's own Sent
+  folder. Gmail has no such gap — `users().messages().send` files the copy
+  itself, verified on five sends across two accounts — so this is only
+  ever reached for the IMAP accounts.
+
+  `send_mail.file_to_sent()` appends **one** message: the exact bytes the
+  SMTP server just accepted, into the Sent folder, flagged `\Seen`.
+  Nothing is read back, nothing is deleted, moved, flagged or labelled,
+  and no other message is touched.
+
+  - **It runs only after delivery has succeeded, so it cannot cause a
+    send.**
+  - **A filing failure is not a send failure.** `FilingError` deliberately
+    does *not* inherit from `SendError`: a caller that conflated them
+    would report that a mail did not go when it did, which is the worse of
+    the two lies. `deliver()` catches it — and catches bare `Exception`
+    after it, for the same reason — and journals `filed: false` with the
+    reason. The send still stands.
+  - **The folder is chosen on evidence, not on a preferred spelling.**
+    Neither IMAP server here advertises SPECIAL-USE, so the `\Sent` flag
+    cannot be asked for and the name has to be recognised. Both accounts
+    carry *two* plausible folders, and only one is live: on `business`,
+    "Sent" was last written to in October 2022 while "Sent Messages" has
+    mail from this month. Filing into the stale one would satisfy the code
+    and still leave nothing where anybody looks. So the candidate holding
+    the most recently dated message wins, count breaking a tie.
+    `MAILROOM_IMAP_<KEY>_SENT` pins it explicitly and beats the search.
+  - **`SENT_NAMES` is a closed list, not `/sent/i`.** A loose pattern also
+    matches "Sent by newsletter", and filing a reply into a folder nobody
+    reads is the same bug wearing a different hat.
+  - **The mailbox name is quoted.** `imaplib.append` does not quote it, and
+    every folder this files into has a space in it — unquoted, the server
+    reads `Messages` as the flag list and the APPEND fails.
+  - IMAP has no second token: the same password reads and writes, which is
+    inherent to the protocol and is why the narrowness has to live in this
+    module. The Gmail two-token split is untouched.
 - **A reply with a link goes twice: text, and HTML** (asked for
   2026-08-31; `PREFS.htmlLinks`, on by default, off in Settings). The
   reply box holds one thing — `[words](url)` — and nobody receives that
@@ -96,10 +143,23 @@ outside `mark_read.py` / `send_mail.py` — **stop and ask first.**
   and when — and *never a word of what it said*. That is what lets
   **Settings → Sent** (`GET /mail/sent`, added 2026-08-31) list the last
   seven days without being a second copy of your mail sitting outside the
-  archive. Two things hold:
+  archive. Four things hold:
   - **Nothing prunes the journal.** Seven days is a window the read route
     applies, not a retention policy. It is the only evidence a message was
     sent, and it caps at 500 rows on its own.
+  - **A send that FAILED is on the list** (2026-09-05). `journal()` had
+    always written `status: "failed"`, and `sent_last_week()` had always
+    filtered it back out — so the single durable record of a failure never
+    reached a reader, and a reply that did not go said so nowhere at all.
+    Cancelled stays hidden, because you pulled that one back on purpose;
+    failed does not. A send that went but could not be filed is shown too,
+    in different words and a different colour: *Not sent* and *Not in
+    Sent* are not the same news, and saying the second in the words of the
+    first would be its own lie.
+  - **`filed` is `undefined` on every row written before filing existed.**
+    That means "not known", which is not "not filed" — the page tests
+    `=== false`, so an old good send is never accused of a fault that had
+    not been invented yet.
   - **The × on a line hides it; `POST /mail/sent/hide` deletes nothing.**
     It sets `hidden` on the rows for that send, which is also what makes
     Undo restore the row that was always there rather than invent one that
@@ -112,6 +172,35 @@ outside `mark_read.py` / `send_mail.py` — **stop and ask first.**
   beside its timer and pops `_PENDING` under the lock before doing
   anything, so the timer and the button racing cannot send twice — and a
   reply already pulled back cannot be resurrected by it.
+- **A press that never reaches the server is recorded on the page**
+  (2026-09-05). A reply to `naomi@pr.co` was written, approved and sent on
+  4 September and nothing happened: no `queued` row in the journal, no
+  `/mail/send` in the server log, nothing in the mailbox — and the words
+  went with the tab. `queue_send()` journals `queued` unconditionally
+  before `_send_reply` answers 200, so **no queued row means the endpoint
+  never accepted it**; that is what makes the journal trustworthy evidence
+  either way. But the server cannot record what never reached it, so for
+  this one failure the record has to start on the page.
+
+  `noteAttempt()` writes the attempt to `mailroom.sendattempts.v1` **before**
+  the fetch and `clearAttempt()` removes it the moment the server confirms
+  the reply is queued. Anything still there on the next load is a press
+  whose outcome nobody knows, and `checkStrandedSends()` says so with the
+  words handed back.
+
+  - **It says "may not have been sent", never "was not sent".** The one
+    case it cannot tell apart is a reply confirmed a moment before the tab
+    died, so it points at Settings → Sent rather than claiming something
+    it cannot check.
+  - **It holds the draft text, which nothing else here stores anywhere.**
+    Deliberate and bounded: your own unsent words, in your own browser,
+    deleted the moment the send is confirmed. A recovery buffer measured
+    in seconds, not a second copy of your mail. Do not let it grow into
+    one — no server copy, no persistence past confirmation.
+  - **The "Not sent" toast is sticky.** It timed out like any other, so
+    the one report that a reply had not gone was itself gone in seconds
+    and the reader was left believing the opposite. Same lesson as the
+    mark-read toast before `/mail/unmarked`.
 - **Marking read** (asked for 2026-08-18, so the digest clears as you work)
   is confined to `mailroom/mark_read.py`: it removes the Gmail `UNREAD`
   label, sets IMAP `\Seen`, and has no other write call.

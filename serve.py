@@ -723,9 +723,13 @@ def sent_last_week(now=None):
     except Exception:                           # noqa: BLE001
         addresses = {}    # a roster that will not load must not empty this
 
+    # "sent" and "failed" both, because a send that failed was written to
+    # the journal and then filtered out of the one screen that shows it —
+    # the single durable record of a failure never reached a reader. A
+    # queued row is still on its way and is not listed; nothing else is.
     rows = []
     for entry in read_journal():
-        if entry.get("status") != "sent" or entry.get("hidden"):
+        if entry.get("status") not in ("sent", "failed") or entry.get("hidden"):
             continue
         at = _stamp(entry.get("at"))
         if at is None or at < cutoff:
@@ -738,7 +742,15 @@ def sent_last_week(now=None):
                      "from": (entry.get("from") or addresses.get(key)
                               or key),
                      "account": key,
-                     "at": entry.get("at")})
+                     "at": entry.get("at"),
+                     "status": entry.get("status"),
+                     "error": entry.get("error"),
+                     # Older rows predate filing entirely. None means "not
+                     # known", which is not the same as "not filed", and the
+                     # page says so rather than accusing a good send.
+                     "filed": entry.get("filed"),
+                     "filed_to": entry.get("filed_to"),
+                     "filing_error": entry.get("filing_error")})
     rows.sort(key=lambda row: row["at"] or "", reverse=True)
     return rows
 
@@ -781,9 +793,17 @@ def queue_send(original, account, text, cc=None, html=False):
         stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
         try:
             result = deliver(original, account, text, cc, html)
+            # `filed` is the answer to "will I see this in my mail app?".
+            # Kept beside the send rather than inferred later: it is only
+            # knowable at this moment, and a reply that went out but was
+            # never filed is exactly the case this journal exists to make
+            # visible.
             journal({"id": queued_id, "status": "sent", "to": to, "cc": cc,
                      "subject": subject, "account": account["key"],
-                     "from": account["address"], "at": stamp})
+                     "from": account["address"], "at": stamp,
+                     "filed": bool(result.get("filed")),
+                     "filed_to": result.get("filed_to"),
+                     "filing_error": result.get("filing_error")})
         except Exception as exc:                # noqa: BLE001 — journal it
             journal({"id": queued_id, "status": "failed", "to": to, "cc": cc,
                      "subject": subject, "account": account["key"],
@@ -879,13 +899,35 @@ def deliver(original, account, text, cc=None, html=False):
 
     if account.get("route") == "gmail":
         sent_id = send_mail.send_gmail(account, message)
+        # Gmail's own send files the copy into SENT. Nothing to append.
+        filed, filed_to, filing_error = True, "SENT", None
     else:
         creds = config.imap_credentials(account)
         settings = send_mail.smtp_settings(account, os.environ)
         sent_id = send_mail.send_smtp(account, creds, settings, message)
 
+        # THE MAIL HAS GONE. Nothing from here on may raise out of this
+        # function: a reply that was delivered and then failed to be filed
+        # is a send that succeeded, and journalling it as a failure would
+        # be the worse of the two lies. Hence the bare except as well as
+        # FilingError — an unforeseen fault filing the copy must not
+        # rewrite what we say about the delivery.
+        filed, filed_to, filing_error = False, None, None
+        try:
+            filed_to = send_mail.file_to_sent(
+                account, creds, message,
+                os.environ.get(config.env_prefix(account["key"]) + "_SENT"))
+            filed = True
+        except send_mail.FilingError as exc:
+            filing_error = str(exc)
+        except Exception as exc:                # noqa: BLE001 — see above
+            filing_error = f"unexpected error filing the copy: {exc}"
+
     return {
         "sent_id": sent_id,
+        "filed": filed,
+        "filed_to": filed_to,
+        "filing_error": filing_error,
         "cc": [a.strip() for a in (message["Cc"] or "").split(",")
                if a.strip()],
         "to": [a.strip() for a in (message["To"] or "").split(",")],
