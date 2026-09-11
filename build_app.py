@@ -2317,17 +2317,21 @@ ul.pbul li{margin-bottom:5px}
    them (asked for 2026-09-11): the docked panel can then sit over the
    right-hand columns and you scroll to peek under it, rather than the
    board squeezing itself to fit beside it. */
-body.boardwide main{max-width:none;margin-left:324px;margin-right:0;
-  width:max-content;min-width:calc(100vw - 324px - 56px)}
+body.boardwide main{max-width:none;margin-left:324px;margin-right:0}
 /* Docked, the panel overlaps the board rather than squeezing it, and the
-   page gains the panel's width on the right so scrolling sideways brings
-   the covered columns out from under it. */
-body.boardwide.docked main{margin-right:0;padding-right:min(480px,92vw)}
+   board gains the panel's width on the right so scrolling it sideways
+   brings the covered columns out from under the panel. It is the board
+   that scrolls, not the page: the header stays where it is (asked for
+   2026-09-11). */
+body.boardwide.docked main{margin-right:0}
+body.boardwide.docked .board{padding-right:min(480px,92vw)}
 @media (max-width:1100px){
-  body.boardwide main{margin-left:auto;min-width:0}
+  body.boardwide main{margin-left:auto}
 }
 .board{display:grid;grid-template-columns:repeat(5,272px);
-  gap:12px;align-items:start;padding-bottom:8px}
+  gap:12px;align-items:start;padding-bottom:8px;overflow-x:auto}
+/* Dropping onto a card puts the dragged one above it. */
+.pcard.before{box-shadow:0 -3px 0 0 var(--accent)}
 .pcol.over{border-color:var(--accent);background:var(--surface-high)}
 .pcard[draggable=true]{cursor:grab}
 .pcard.dragging{opacity:.45}
@@ -2353,10 +2357,18 @@ body.boardwide.docked main{margin-right:0;padding-right:min(480px,92vw)}
 .pcard .ptop{display:flex;gap:8px;align-items:baseline;
   justify-content:space-between;min-width:0}
 .pcard .ptop .ptitle{margin-top:0;font-weight:600;flex:1 1 auto}
-.pcard .pwho.sub{margin-top:3px;font-size:12.5px}
-.pcard .pwho.sub .pname{flex:1 1 auto;min-width:0;overflow:hidden;
+.pcard .pwho.pwith{margin-top:3px;font-size:12.5px}
+.pcard .porg{font-size:12.5px;color:var(--muted);margin-top:2px;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* The opp panel: the card's own fields first, the contact a link away. */
+.oppwith{margin-top:18px}
+.oppwith .vrow dd a{color:var(--accent);text-decoration:none}
+.oppwith .vrow dd a:hover{text-decoration:underline}
+.fsec.row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.fsec.row .fixb{text-transform:none;letter-spacing:0;font-size:12px}
+.pcard .pwho.pwith .pname{flex:1 1 auto;min-width:0;overflow:hidden;
   text-overflow:ellipsis;white-space:nowrap}
-.pcard .pwho.sub a{font-weight:500;color:var(--muted)}
+.pcard .pwho.pwith a{font-weight:500;color:var(--muted)}
 .pcard .ptitle{font-size:14px;color:var(--ink);font-weight:500;margin-top:5px;
   word-break:break-word}
 .pcard .pnext{font-size:13px;color:var(--muted);margin-top:4px;word-break:break-word}
@@ -4543,6 +4555,7 @@ function openLastMail(id){
    call, not `pending` — it is its own table, like reminders. */
 const PIPELINE_URL='http://127.0.0.1:8765/pipeline';
 const PIPELINE_SAVE_URL='http://127.0.0.1:8765/pipeline/save';
+const PIPELINE_ORDER_URL='http://127.0.0.1:8765/pipeline/order';
 
 /* Mirrors store.PIPELINE_STAGES and store.OUTCOMES, in order. Keys are
    what the store validates against; the words are what the board says.
@@ -4568,6 +4581,30 @@ function dueOpps(){
    will open. */
 function oppMailId(o,c){
   return o.message_id || (c&&c.last_sent&&c.last_sent.id) || '';
+}
+/* The organisation on a card is the contact's company unless the opp
+   says otherwise — set on the opp it stays with the opp, so a person
+   who moves company keeps the work filed where it happened. */
+function oppOrg(o,c){ return o.organisation || (c&&c.company) || ''; }
+
+/* One write for a whole column, in the order it now reads. */
+function orderColumn(stage,ids){
+  return fetch(PIPELINE_ORDER_URL,{method:'POST', cache:'no-store',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({stage:stage, ids:ids})})
+    .then(r=>r.json().catch(()=>({})).then(d=>{
+      if(!r.ok||!d.ok) throw new Error(d.error||('HTTP '+r.status));
+      OPPS=d.opportunities||OPPS;
+      afterPipelineChange();
+    }))
+    .catch(exc=>{
+      notify('Not moved', String(exc.message||exc), {kind:'bad'});
+      afterPipelineChange();
+    });
+}
+function columnIds(stage){
+  const col=document.querySelector(`.pcol[data-stage="${CSS.escape(stage)}"]`);
+  return col ? [...col.querySelectorAll('.pcard[data-opp]')].map(el=>el.dataset.opp) : [];
 }
 
 function loadPipeline(){
@@ -4657,8 +4694,8 @@ function renderPipeline(){
   if(sub) sub.textContent=
     `${remCards.length} ${remCards.length===1?'reminder':'reminders'}, `
     + `${live} ${live===1?'opportunity':'opportunities'} live, `
-    + `${closed} closed. A card opens the contact beside the board; `
-    + `that is where it is edited.`;
+    + `${closed} closed. A card opens beside the board; that is where it `
+    + `is edited. Drag to move, sideways or up and down.`;
 }
 
 function pipeColumn(id,title,n,body){
@@ -4695,21 +4732,36 @@ function dragLeave(ev){
   if(ev.currentTarget.contains(ev.relatedTarget)) return;
   ev.currentTarget.classList.remove('over');
 }
-function dropCard(ev,stage){
+function dropCard(ev,stage,beforeId){
   ev.preventDefault();
+  ev.stopPropagation();
   ev.currentTarget.classList.remove('over');
+  ev.currentTarget.classList.remove('before');
   const d=DRAG; DRAG=null;
   if(!d) return;
   if(d.kind==='opp'){
     const o=oppById(d.id);
-    if(!o || o.stage===stage) return;
-    moveOpp(d.id, stage);
+    if(!o || d.id===beforeId) return;
+    /* Into Closed is a question, not a position: the outcome first. */
+    if(stage==='closed' && o.stage!=='closed'){ moveOpp(d.id, stage); return; }
+    const ids=columnIds(stage).filter(i=>i!==d.id);
+    const at=beforeId ? ids.indexOf(beforeId) : -1;
+    if(at<0) ids.push(d.id); else ids.splice(at,0,d.id);
+    orderColumn(stage, ids);
   } else if(d.kind==='contact'){
     promoteReminder(d.id, stage);
   } else if(d.kind==='mail'){
     promoteMail(d.id, stage);
   }
 }
+function cardOver(ev){
+  if(!DRAG || DRAG.kind!=='opp') return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  ev.dataTransfer.dropEffect='move';
+  ev.currentTarget.classList.add('before');
+}
+function cardLeave(ev){ ev.currentTarget.classList.remove('before'); }
 
 function whenTag(date){
   if(!date) return '';
@@ -4795,16 +4847,20 @@ function oppCard(o){
       <button class="btn" onclick="openInMail('${esc(mid)}')"${mid?'':' disabled'}
         title="${mid?'Open the mail this is about':'No mail on record'}">Open mail</button>`;
   }
-  return `<div class="pcard" onclick="openOpp('${esc(o.id)}')" draggable="true"
+  const org=oppOrg(o,c);
+  return `<div class="pcard" data-opp="${esc(o.id)}" onclick="openOpp('${esc(o.id)}')"
+      draggable="true"
       ondragstart="dragStart(event,'opp','${esc(o.id)}')" ondragend="dragEnd(event)"
-      title="Open the contact beside the board and edit this there">
+      ondragover="cardOver(event)" ondragleave="cardLeave(event)"
+      ondrop="dropCard(event,'${esc(o.stage)}','${esc(o.id)}')"
+      title="Open this beside the board">
     <div class="ptop"><div class="ptitle">${esc(o.title)}</div></div>
-    <div class="pwho sub"><span class="pname">${known
+    <div class="pwho pwith"><span class="pname">${known
       ? `<a href="#" onclick="event.stopPropagation();goContact('${esc(o.contact_id)}');return false;"
-           title="Open this contact beside the board">${esc(contactLabel(c))}</a>${
-           c.company?` <span>· ${esc(c.company)}</span>`:''}`
+           title="Open the contact card">${esc(contactLabel(c))}</a>`
       : `<span title="This contact is no longer in the CRM">(contact gone)</span>`}</span>${
       closed?'':whenTag(o.due)}</div>
+    ${org?`<div class="porg" title="${esc(org)}">${esc(org)}</div>`:''}
     ${o.next_step&&!closed?`<div class="pnext"><b>Next</b>${esc(o.next_step)}</div>`:''}
     ${closed?`<span class="otag${o.outcome==='won'?' won':''}">${
       esc(outcomeLabel(o.outcome))} · ${esc(String(o.closed_at||'').slice(0,10))}</span>`:''}
@@ -4828,15 +4884,66 @@ function oppDateDone(id){
   savePipeline({id:id, due:''}).catch(()=>{});
 }
 
-/* The card is edited in the panel; this is the hop there. */
+/* A card opens as itself (asked for 2026-09-11): the panel leads with
+   the opp's fields and the contact is a link under them, rather than
+   the contact card with the opp somewhere down it. Same drawer, a
+   third mode beside view and edit. */
+let OPP_FOCUS=null;
 function openOpp(id){
   const o=oppById(id);
   if(!o||!byId[o.contact_id]) return;
-  goContact(o.contact_id);
-  requestAnimationFrame(()=>{
-    const el=document.getElementById('opp-'+id);
-    if(el) el.scrollIntoView({block:'center'});
+  guard(()=>{
+    current=o.contact_id; draft={}; EXTRA_ADDR=0;
+    Object.assign(draft, EDITS[current]||{});
+    panelMode='opp'; OPP_FOCUS=id;
+    drawContact();
+    openDrawer();
+    renderCrm();
   });
+}
+function showContactCard(){
+  panelMode='view'; OPP_FOCUS=null;
+  drawContact();
+}
+function drawOppPanel(){
+  const o=oppById(OPP_FOCUS);
+  const base=byId[current];
+  if(!o||!base){ showContactCard(); return; }
+  const c=merged(base);
+  document.getElementById('dTitle').textContent=o.title||'(unnamed)';
+  const sent=c.last_sent;
+  let h=`<div class="fsec">Opportunity</div>`+oppEditor(o,c);
+  h+=`<div class="oppwith"><div class="fsec row">With
+      <button class="fixb" onclick="showContactCard()"
+        title="The whole contact: address, notes, profile">Contact card</button>
+    </div><dl style="margin:0">
+    <div class="vrow"><dt>Contact</dt><dd><a href="#"
+      onclick="showContactCard();return false;">${esc(contactLabel(c))}</a>${
+      c.job_title?` <span class="at">· ${esc(c.job_title)}</span>`:''}</dd></div>
+    ${c.company?`<div class="vrow"><dt>Company</dt><dd>${esc(c.company)}</dd></div>`:''}
+    ${c.email?`<div class="vrow"><dt>Email</dt><dd><a href="mailto:${esc(c.email)}">${
+      esc(c.email)}</a></dd></div>`:''}
+    ${c.phone?`<div class="vrow"><dt>Phone</dt><dd>${esc(c.phone)}</dd></div>`:''}
+    ${sent&&sent.id?`<div class="vrow"><dt>Last sent</dt><dd><a href="#"
+      onclick="openLastMail('${esc(c.id)}');return false;">${esc(sentWhen(sent.date))}${
+      sent.subject?' · '+esc(sent.subject):''}</a></dd></div>`:''}
+    </dl></div>`;
+  document.getElementById('dBody').innerHTML=h;
+  document.getElementById('dEdit').style.display='none';
+  document.getElementById('dSave').style.display='none';
+  document.getElementById('dRevert').style.display='none';
+  document.getElementById('dState').textContent=
+    'opportunity · '+stageLabel(o.stage).toLowerCase();
+}
+
+/* From the contact card to the board, showing only theirs: the search
+   box carries the name, and clearing it shows everything again. */
+function boardFor(cid){
+  const c=merged(byId[cid]||{});
+  show('pipeline');
+  const pq=document.getElementById('pq');
+  if(pq){ pq.value=contactLabel(c); }
+  renderPipeline();
 }
 
 /* From a date on a person to a record of what the date is for. The
@@ -4910,7 +5017,7 @@ function oppContactLabel(c){
 function oppDialog(seed){
   OPP_SEED=Object.assign({contact_id:'', title:'', next_step:'', due:'',
                           notes:'', message_id:'', stage:'open',
-                          clearFollowUp:false}, seed||{});
+                          organisation:'', clearFollowUp:false}, seed||{});
   const gone=absorbed();
   OPP_PICK={};
   const opts=baseContacts().map(merged)
@@ -4931,6 +5038,8 @@ function oppDialog(seed){
          `<option value="${esc(l)}"></option>`).join('')}</datalist>
        <div class="cd">Someone in the CRM. Not there yet? Add them first.</div>
      </div>
+     ${calendarField('opp_org','Organisation',OPP_SEED.organisation,
+        seedC&&seedC.company ? seedC.company : 'Empty means the contact\'s company')}
      ${calendarField('opp_next','Next step',OPP_SEED.next_step,
         'The one thing to do next')}
      <div class="cf">
@@ -4960,6 +5069,7 @@ function addOppFromDialog(){
   const v=id=>{ const el=document.getElementById(id); return el?el.value:''; };
   const seed=Object.assign({}, OPP_SEED, {
     title:v('opp_title').trim(), next_step:v('opp_next').trim(),
+    organisation:v('opp_org').trim(),
     due:v('opp_due'), notes:v('opp_notes')});
   const who=v('opp_who').trim();
   const cid=OPP_PICK[who] || (who && byId[who] ? who : '');
@@ -4976,6 +5086,7 @@ function addOppFromDialog(){
     who ? who+'\nis not a contact in the CRM. Pick one from the list.'
         : 'Pick a contact from the list.', 'opp_who');
   savePipeline({contact_id:cid, title:seed.title, next_step:seed.next_step,
+                organisation:seed.organisation,
                 due:seed.due, notes:seed.notes, message_id:seed.message_id,
                 stage:seed.stage||'open'})
     .then(o=>{
@@ -4999,10 +5110,14 @@ function oppsBlock(c){
   const list=oppsFor(c.id).slice().sort((a,b)=>
     (a.stage==='closed')-(b.stage==='closed')
     || String(a.due||'9999').localeCompare(String(b.due||'9999')));
-  let h='<div class="fsec">Pipeline</div>';
+  let h=`<div class="fsec row">Pipeline
+    <span><button class="fixb" onclick="oppDialog({contact_id:'${esc(c.id)}'})"
+      title="A new opportunity with them">+ New</button>
+    <button class="fixb" onclick="boardFor('${esc(c.id)}')"${list.length?'':' disabled'}
+      title="${list.length?'The board, showing only theirs':'Nothing of theirs on the board yet'}"
+      >On the board</button></span></div>`;
   if(!list.length)
-    h+=`<div class="vempty">No opportunity with them yet. <a href="#"
-      onclick="oppDialog({contact_id:'${esc(c.id)}'});return false;">Add one</a>.</div>`;
+    h+=`<div class="vempty">No opportunity with them yet.</div>`;
   h+=list.map(o=>oppEditor(o,c)).join('');
   return h;
 }
@@ -5025,6 +5140,10 @@ function oppEditor(o,c){
   return `<div class="opp${!closed&&isDue(o.due)?' due':''}" id="opp-${id}">
     <label class="ol">Name</label>
     <input value="${esc(o.title)}" onchange="editOpp('${id}','title',this.value)">
+    <label class="ol">Organisation</label>
+    <input value="${esc(o.organisation||'')}" placeholder="${esc(c.company||'None on the contact')}"
+      title="Empty means the contact's company. Set it here and it stays with this opportunity."
+      onchange="editOpp('${id}','organisation',this.value)">
     <label class="ol">Next step</label>
     <input value="${esc(o.next_step||'')}" placeholder="The one thing to do next"
       onchange="editOpp('${id}','next_step',this.value)">
@@ -7758,6 +7877,7 @@ function drawContact(){
   const base=byId[current];
   if(!base) return;
   const isNew=current===NEW_ID;
+  if(panelMode==='opp' && !isNew){ drawOppPanel(); return; }
   const c=isNew?base:merged(base);
   document.getElementById('dTitle').textContent =
     isNew ? 'New contact' : contactLabel(c);
@@ -8144,7 +8264,7 @@ function revertContact(){
 }
 
 function closeContact(){
-  current=null; draft={}; panelMode='view';
+  current=null; draft={}; panelMode='view'; OPP_FOCUS=null;
   document.getElementById('drawer').classList.remove('on');
   document.getElementById('scrim').classList.remove('on');
   document.body.classList.remove('docked');

@@ -214,6 +214,8 @@ CREATE TABLE IF NOT EXISTS opportunities (
   stage TEXT NOT NULL,         -- one of PIPELINE_STAGES
   outcome TEXT,                -- won | lost | not_now, only when closed
   message_id TEXT,             -- the mail it came from, if any (raw id)
+  organisation TEXT,           -- overrides the contact's company when set
+  rank REAL,                   -- order within its column, lowest first
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   closed_at TEXT
@@ -294,6 +296,14 @@ def add_missing_columns(db):
         if name not in have:
             db.execute(f"ALTER TABLE contacts ADD COLUMN {name} {kind}")
             added.append(name)
+    # The same for opportunities, whose columns grew after the table
+    # shipped (organisation and rank, 2026-09-11).
+    have = {row["name"] for row in
+            db.execute("PRAGMA table_info(opportunities)")}
+    for name, kind in OPPORTUNITY_COLUMNS:
+        if name not in have:
+            db.execute(f"ALTER TABLE opportunities ADD COLUMN {name} {kind}")
+            added.append("opportunities." + name)
     if added:
         log(db, "store", "add_columns", None, {"columns": added})
         db.commit()
@@ -662,7 +672,13 @@ OUTCOMES = ("won", "lost", "not_now")
 # stray key cannot become a column and a row cannot be re-parented by a
 # field nobody validated.
 OPPORTUNITY_FIELDS = ("contact_id", "title", "notes", "next_step", "due",
-                      "stage", "outcome", "message_id")
+                      "stage", "outcome", "message_id", "organisation")
+
+# Columns added after the table first shipped, so add_missing_columns can
+# put them on a database that predates them. `rank` is not in
+# OPPORTUNITY_FIELDS on purpose: the page never sets it directly, only
+# through order_opportunities, which writes a whole column at once.
+OPPORTUNITY_COLUMNS = (("organisation", "TEXT"), ("rank", "REAL"))
 
 
 def _clean_due(value):
@@ -699,7 +715,8 @@ def save_opportunity(db, fields, actor="page"):
                              secrets.token_hex(3))
         row = {"id": oid, "contact_id": None, "title": "", "notes": None,
                "next_step": None, "due": None, "stage": "open",
-               "outcome": None, "message_id": None,
+               "outcome": None, "message_id": None, "organisation": None,
+               "rank": None,
                "created_at": now(), "updated_at": now(), "closed_at": None}
     before = dict(row)
     for key in OPPORTUNITY_FIELDS:
@@ -726,6 +743,13 @@ def save_opportunity(db, fields, actor="page"):
         row["closed_at"] = None
     row["due"] = _clean_due(row.get("due"))
     row["updated_at"] = now()
+    # A new row, or one that changed column, goes to the bottom of its
+    # column: the order is the reader's, and nothing here second-guesses
+    # it. A row that stayed put keeps its place.
+    if row.get("rank") is None or row["stage"] != before.get("stage"):
+        top = db.execute("SELECT MAX(rank) FROM opportunities WHERE stage = ?",
+                         (row["stage"],)).fetchone()[0]
+        row["rank"] = (top or 0) + 1
     with db:
         log(db, actor, "opportunity", oid,
             {k: row[k] for k in OPPORTUNITY_FIELDS if row[k] != before.get(k)}
@@ -733,22 +757,74 @@ def save_opportunity(db, fields, actor="page"):
         db.execute(
             "INSERT OR REPLACE INTO opportunities "
             "(id, contact_id, title, notes, next_step, due, stage, outcome, "
-            " message_id, created_at, updated_at, closed_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " message_id, organisation, rank, created_at, updated_at, "
+            " closed_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (oid, row["contact_id"], row["title"], row["notes"],
              row["next_step"], row["due"], row["stage"], row["outcome"],
-             row["message_id"], row["created_at"], row["updated_at"],
-             row["closed_at"]))
+             row["message_id"], row["organisation"], row["rank"],
+             row["created_at"], row["updated_at"], row["closed_at"]))
     return row
 
 
+def order_opportunities(db, stage, ids, actor="page"):
+    """Put these rows in this column, in this order (asked for 2026-09-11).
+
+    One write for a whole column: the page sends every id in the column
+    as it should now read, and each gets its place as its rank. A row
+    coming from another column changes stage on the way — that is what a
+    drop between two cards means — with the same rules as
+    save_opportunity: leaving Closed clears the outcome, and Closed
+    cannot be entered here because it needs an outcome the drop did not
+    ask for. Rows in the column that are not named keep their stage and
+    go after the named ones.
+    """
+    if stage not in PIPELINE_STAGES:
+        raise ValueError("stage must be one of " + ", ".join(PIPELINE_STAGES))
+    ids = [str(i or "").strip() for i in (ids or [])]
+    ids = [i for i in ids if i]
+    if len(set(ids)) != len(ids):
+        raise ValueError("an id is listed twice")
+    rows = {}
+    for oid in ids:
+        got = db.execute("SELECT * FROM opportunities WHERE id = ?",
+                         (oid,)).fetchone()
+        if got is None:
+            raise KeyError(oid)
+        rows[oid] = dict(got)
+    if stage == "closed" and any(r["stage"] != "closed" for r in rows.values()):
+        raise ValueError("a closed opportunity needs an outcome")
+    with db:
+        log(db, actor, "opportunity:order", stage, {"ids": ids})
+        stamp = now()
+        for n, oid in enumerate(ids, 1):
+            row = rows[oid]
+            leaving_closed = row["stage"] == "closed" and stage != "closed"
+            db.execute(
+                "UPDATE opportunities SET stage = ?, rank = ?, updated_at = ?"
+                + (", outcome = NULL, closed_at = NULL" if leaving_closed
+                   else "")
+                + " WHERE id = ?",
+                (stage, float(n), stamp, oid))
+        # Anything in the column the page did not name goes after.
+        rest = [r["id"] for r in db.execute(
+            "SELECT id FROM opportunities WHERE stage = ? ORDER BY rank, "
+            "created_at", (stage,)) if r["id"] not in rows]
+        for m, oid in enumerate(rest, len(ids) + 1):
+            db.execute("UPDATE opportunities SET rank = ? WHERE id = ?",
+                       (float(m), oid))
+    return load_opportunities(db)
+
+
 def load_opportunities(db):
-    """Every opportunity, the live ones first and the oldest first within
-    a stage — the order a column reads in."""
+    """Every opportunity, column by column and in the reader's order
+    within each — rank first, then the oldest first for anything never
+    ordered by hand."""
     order = {s: n for n, s in enumerate(PIPELINE_STAGES)}
     rows = [dict(r) for r in db.execute("SELECT * FROM opportunities")]
     rows.sort(key=lambda r: (order.get(r["stage"], 99),
-                             r.get("due") or "9999",
+                             r.get("rank") if r.get("rank") is not None
+                             else float("inf"),
                              r["created_at"]))
     return rows
 

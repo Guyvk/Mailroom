@@ -116,16 +116,67 @@ row = store.save_opportunity(db, {"contact_id": "c-2", "title": "Stray",
 check(row["created_at"] != "1999-01-01T00:00:00",
       "a field outside OPPORTUNITY_FIELDS is dropped, not stored")
 
+print("the reader's order")
+a = store.save_opportunity(db, {"contact_id": "c-3", "title": "A"})
+b = store.save_opportunity(db, {"contact_id": "c-3", "title": "B",
+                                "organisation": "Acme"})
+check(a["rank"] < b["rank"], "a new row goes to the bottom of its column")
+check(b["organisation"] == "Acme", "an organisation set on the opp is kept")
+rows = store.order_opportunities(db, "open", [b["id"], a["id"]])
+titles = [r["title"] for r in rows if r["stage"] == "open"]
+check(titles.index("B") < titles.index("A"), "ordering a column is kept")
+rows = store.order_opportunities(db, "talking", [a["id"]])
+moved = next(r for r in rows if r["id"] == a["id"])
+check(moved["stage"] == "talking" and moved["rank"] == 1.0,
+      "a row named in another column moves there, at that place")
+store.save_opportunity(db, {"id": a["id"], "stage": "closed", "outcome": "won"})
+rows = store.order_opportunities(db, "open", [a["id"]])
+moved = next(r for r in rows if r["id"] == a["id"])
+check(moved["outcome"] is None and moved["closed_at"] is None,
+      "dragged out of Closed, the outcome goes with it")
+for bad, label in (([a["id"], a["id"]], "an id twice"),
+                   (["opp-nope"], "an id that does not exist")):
+    try:
+        store.order_opportunities(db, "open", bad)
+        check(False, f"{label} is refused")
+    except (ValueError, KeyError):
+        check(True, f"{label} is refused")
+try:
+    store.order_opportunities(db, "closed", [b["id"]])
+    check(False, "a drop into Closed is refused — it needs an outcome")
+except ValueError:
+    check(True, "a drop into Closed is refused — it needs an outcome")
+
+print("a database from before organisation and rank")
+old_db = os.path.join(TMP, "old.db")
+import sqlite3
+raw = sqlite3.connect(old_db)
+raw.executescript("""
+CREATE TABLE opportunities (id TEXT PRIMARY KEY, contact_id TEXT NOT NULL,
+  title TEXT NOT NULL, notes TEXT, next_step TEXT, due TEXT,
+  stage TEXT NOT NULL, outcome TEXT, message_id TEXT,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, closed_at TEXT);
+INSERT INTO opportunities VALUES ('opp-old','c','Old',NULL,NULL,NULL,'open',
+  NULL,NULL,'2026-09-01T00:00:00','2026-09-01T00:00:00',NULL);
+""")
+raw.commit(); raw.close()
+odb = store.open_db(old_db)
+cols = {r["name"] for r in odb.execute("PRAGMA table_info(opportunities)")}
+check({"organisation", "rank"} <= cols, "opening it adds the two columns")
+check(store.load_opportunities(odb)[0]["title"] == "Old",
+      "and the row it held is still there")
+odb.close()
+
 print("nothing deletes")
 check(not any(name.startswith("drop_opp") or name.startswith("delete_opp")
               for name in dir(store)),
       "the store has no call that removes an opportunity")
-check(len(store.load_opportunities(db)) == 2, "both rows are still there")
+check(len(store.load_opportunities(db)) == 4, "every row is still there")
 
 print("it is kept apart from the tables it must not join")
 store.save_pending(db, "edit", "contact-1", {"company": "Somewhere"})
 store.clear_pending(db)
-check(len(store.load_opportunities(db)) == 2,
+check(len(store.load_opportunities(db)) == 4,
       "apply_edits.py clearing the pending set leaves the pipeline alone")
 check(store.load_pending(db).get("edit") in (None, {}, []),
       "and the pending set really was cleared")
@@ -199,8 +250,17 @@ try:
     status, data = call("POST", "/pipeline/save", {"title": "x"})
     check(status == 400, "no contact is a 400")
 
+    status, data = call("POST", "/pipeline/order",
+                        {"stage": "talking", "ids": [new_id]})
+    check(status == 200 and any(o["id"] == new_id and o["stage"] == "talking"
+                                for o in data.get("opportunities", [])),
+          "the order route moves a row and answers with the whole list")
+    status, data = call("POST", "/pipeline/order", {"stage": "open",
+                                                    "ids": "x"})
+    check(status == 400, "ids that are not a list is a 400")
+
     status, data = call("GET", "/pipeline")
-    check(status == 200 and len(data.get("opportunities", [])) == 3,
+    check(status == 200 and len(data.get("opportunities", [])) == 5,
           "the list route answers with what is stored")
     check(data.get("stages") == list(store.PIPELINE_STAGES),
           "and names the stages, in order")

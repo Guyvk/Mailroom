@@ -472,6 +472,7 @@ REMIND_ROUTE = "/mail/remind"
 REMINDERS_ROUTE = "/mail/reminders"
 PIPELINE_ROUTE = "/pipeline"
 PIPELINE_SAVE_ROUTE = "/pipeline/save"
+PIPELINE_ORDER_ROUTE = "/pipeline/order"
 SENT_ROUTE = "/mail/sent"
 SENT_HIDE_ROUTE = "/mail/sent/hide"
 # How far back the Sent list in Settings looks. A window on the journal,
@@ -1487,7 +1488,7 @@ class Handler(BaseHTTPRequestHandler):
                                SENT_HIDE_ROUTE, SEND_NOW_ROUTE,
                                CALENDAR_ROUTE, CALENDAR_ADD_ROUTE,
                                CALENDAR_SKIP_ROUTE, REMIND_ROUTE,
-                               PIPELINE_SAVE_ROUTE):
+                               PIPELINE_SAVE_ROUTE, PIPELINE_ORDER_ROUTE):
             self._send(404, {"error": "not found"}, origin)
             return
         try:
@@ -1522,6 +1523,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == PIPELINE_SAVE_ROUTE:
             self._pipeline_save(body, origin)
+            return
+        if parsed.path == PIPELINE_ORDER_ROUTE:
+            self._pipeline_order(body, origin)
             return
         if parsed.path == CALENDAR_SKIP_ROUTE:
             self._calendar_skip(body, origin)
@@ -2075,6 +2079,28 @@ class Handler(BaseHTTPRequestHandler):
             if "does not match format" in msg:
                 msg = "due must be YYYY-MM-DD"
             self._send(400, {"error": msg}, origin)
+        finally:
+            db.close()
+
+    def _pipeline_order(self, body, origin):
+        """One column, in the order the reader put it."""
+        ids = body.get("ids")
+        if not isinstance(ids, list):
+            self._send(400, {"error": "ids must be a list"}, origin)
+            return
+        try:
+            db = store.open_db()
+        except (OSError, sqlite3.Error) as exc:
+            self._send(503, {"error": f"cannot open the store: {exc}"}, origin)
+            return
+        try:
+            rows = store.order_opportunities(
+                db, str(body.get("stage") or ""), [str(i) for i in ids])
+            self._send(200, {"ok": True, "opportunities": rows}, origin)
+        except KeyError:
+            self._send(404, {"error": "no such opportunity"}, origin)
+        except ValueError as exc:
+            self._send(400, {"error": str(exc)}, origin)
         finally:
             db.close()
 

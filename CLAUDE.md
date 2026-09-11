@@ -590,8 +590,39 @@ page by `build_app.load_opportunities()` the way reminders are.
   with them still in. The panel lists a contact's opportunities and
   edits them; it does not have its own draft form any more.
 - **A card leads with what it is**, the contact under it, smaller, with
-  the due tag on that line. A reminder card has no title and leads with
-  the name.
+  the due tag on that line, and the organisation under that. A reminder
+  card has no title and leads with the name. The contact line's class is
+  `pwith`, not `sub` — `.sub` is the page subtitle and carries a 24px
+  margin, which is how the first version got a gap in every card.
+- **The organisation is the contact's company unless the opp says
+  otherwise** (`organisation`, asked for 2026-09-11). Set on the opp it
+  stays with the opp, so a person who moves company keeps the work filed
+  where it happened; empty means "whatever the contact says now".
+  `oppOrg()` is the one place that rule lives.
+- **Cards order within a column, and the order is the reader's**
+  (`rank`, asked for 2026-09-11). Dropping onto a card puts the dragged
+  one above it; dropping onto the column puts it last. It is one write
+  of the whole column — `POST /pipeline/order` with the ids as they now
+  read, `store.order_opportunities` — rather than a rank per card, so a
+  drop cannot leave two cards claiming one place. A row that changes
+  column on the way changes stage with the same rules as a save, and
+  Closed cannot be entered through it because the drop did not ask for
+  an outcome. `rank` is deliberately not in `OPPORTUNITY_FIELDS`: the
+  page never sets it on one row. A new row, or one that changed column
+  by button, goes to the bottom. `add_missing_columns` adds
+  `organisation` and `rank` to a store from before them.
+- **A card opens as itself** (asked for 2026-09-11, "the contact card
+  shows up, not the opp"): `panelMode='opp'` is a third drawer mode
+  beside view and edit. `drawOppPanel()` leads with the opp's own
+  editor and puts the contact under it — name, company, email, phone,
+  last sent — with **Contact card** to switch to the full contact view.
+  The name link on a card still opens the contact. `OPP_FOCUS` names
+  the opp; `closeContact` clears it.
+- **From the contact card to the board**: **On the board** in the
+  panel's Pipeline section switches tabs and puts the contact's name in
+  the search box, so only theirs show; clearing the box shows all. It is
+  disabled when they have none. **+ New** beside it opens the dialog
+  with them filled in.
 - **Opened from the board, the panel is about the work**: *From the
   import* and the chat drop are left out, because that view is reached
   from a card, not from the CRM. Everywhere else the panel is unchanged.
@@ -603,13 +634,16 @@ page by `build_app.load_opportunities()` the way reminders are.
   **Open mail** hands to Mail, and lowercasing it is what breaks the link
   (see Remind me). With none, the card falls back to the contact's
   `last_sent`; with neither the button is disabled, not hidden.
-- **The columns have a fixed width and the page scrolls sideways.**
-  `body.boardwide` goes on for this view alone: `main` is `max-content`
-  wide with a left margin that clears the toast column, and when the
-  panel is docked it gains the panel's width as right padding, so the
-  covered columns scroll out from under it rather than the board
-  squeezing itself to fit beside it (asked for 2026-09-11, "so I can
-  peek under it").
+- **The columns have a fixed width and the board scrolls sideways —
+  the board, not the page.** `header` is `position: sticky`, which holds
+  only vertically, so a page wider than the window carried the header
+  off to the left with it; `.board` is the scroll container instead and
+  the header stays put (asked for 2026-09-11). `body.boardwide` goes on
+  for this view alone and gives `main` a left margin that clears the
+  toast column; docked, `.board` gains the panel's width as right
+  padding, so the covered columns scroll out from under it rather than
+  the board squeezing itself to fit beside it ("so I can peek under
+  it").
 - **The search box in the header filters every column**, reminders
   included, on name, title, next step, notes, company and address.
 
