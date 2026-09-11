@@ -63,16 +63,13 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 # store somewhere else moves the backup with it.
 CONTACTS_FILE = crm_store.CONTACTS_FILE
 
-# Must match EDITABLE_FIELDS in build_app.py.
-EDITABLE = {"display_name", "job_title", "email", "alternate_emails",
-            "email_tags", "company", "discipline",
-            "kind", "stage", "notes", "phone", "links", "confirmed",
-            "profile", "follow_up", "candidates"}
-
-# The page's name on the left, the store's on the right. `candidates` is
-# the candidate address list, which the page shortens when you reject one.
-FIELD_MAP = {"first_seen": "first_seen_iso", "last_seen": "last_seen_iso",
-             "candidates": "unconfirmed_candidates"}
+# One definition, in the store, shared with the write-through route:
+# since 2026-09-11 an edit to an existing contact is applied the moment
+# it is typed (store.apply_edit), and this script sees `edits` only from
+# an export file or a pending set written before then. Must match
+# EDITABLE_FIELDS in build_app.py; test_addresses.py checks.
+EDITABLE = crm_store.EDITABLE
+FIELD_MAP = crm_store.FIELD_MAP
 
 # Scalars a merge may fill on the primary, but never overwrite.
 FILL_SCALARS = ("display_name", "company", "discipline", "stage")

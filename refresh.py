@@ -187,7 +187,7 @@ def main():
         # that would train you to ignore it.
         if not args.no_backup:
             if backup_passphrase_available():
-                kinds = ["--all"] if fetched_anything else ["--crm"]
+                kinds = ["--all"] if fetched_anything else ["--crm", "--files"]
                 saved, _ = run("backup", ["backup.py"] + kinds, 900)
                 ok = saved and ok
             else:

@@ -399,6 +399,60 @@ def put_contact(db, contact):
         [row[c] for c in columns])
 
 
+# What the page may change on an existing contact. One definition:
+# apply_edits.py imports it, serve.py checks against it, and
+# test_addresses.py holds it to the page's EDITABLE_FIELDS.
+EDITABLE = frozenset({"display_name", "job_title", "email",
+                      "alternate_emails", "email_tags", "company",
+                      "discipline", "kind", "stage", "notes", "phone",
+                      "links", "confirmed", "profile", "follow_up",
+                      "candidates"})
+
+# The page's name on the left, the store's on the right.
+FIELD_MAP = {"first_seen": "first_seen_iso", "last_seen": "last_seen_iso",
+             "candidates": "unconfirmed_candidates"}
+
+
+def apply_edit(db, contact_id, fields, actor="page"):
+    """Change fields on a contact that exists, now (decided 2026-09-11).
+
+    This is the CRM save split: an edit to an existing contact is real
+    the moment it is typed, like a stage moved on the board, and no
+    longer a proposal waiting for apply_edits.py. Additions, deletions
+    and merges still wait — the backup and the typed `delete` earn their
+    keep there. The same rules apply_edits.py applies: only EDITABLE
+    fields, FIELD_MAP for the two names that differ, `confirmed_at`
+    stamped the first time a contact is confirmed. Every changed field is
+    logged before it is written. Returns the contact as it now is, and
+    which fields changed.
+    """
+    contact_id = str(contact_id or "").strip()
+    contact = get_contact(db, contact_id)
+    if contact is None:
+        raise KeyError(contact_id)
+    if not isinstance(fields, dict):
+        raise ValueError("fields must be an object")
+    bad = sorted(set(fields) - EDITABLE)
+    if bad:
+        raise ValueError("not editable: " + ", ".join(bad))
+    changed = {}
+    for field, new in fields.items():
+        target = FIELD_MAP.get(field, field)
+        if contact.get(target) != new:
+            changed[target] = {"from": contact.get(target), "to": new}
+            contact[target] = new
+            if (field == "confirmed" and new
+                    and not contact.get("confirmed_at")):
+                contact["confirmed_at"] = (
+                    datetime.now().astimezone().isoformat())
+    if changed:
+        with db:
+            log(db, actor, "edit", contact_id, changed)
+            put_contact(db, contact)
+        export_json(db)
+    return contact, sorted(changed)
+
+
 def get_contact(db, contact_id):
     row = db.execute("SELECT * FROM contacts WHERE id = ?",
                      (contact_id,)).fetchone()

@@ -1745,10 +1745,35 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             saved = 0
+            stored = []
             for entry in changes:
                 kind = entry["kind"]
                 key = str(entry["key"]).strip()
-                if entry.get("clear"):
+                if kind == "edit" and not entry.get("clear"):
+                    # The CRM save split (2026-09-11): an edit to a
+                    # contact that exists goes into `contacts` now, not
+                    # into `pending`. The page gets the record back and
+                    # takes it as its base, so "edited locally" only ever
+                    # means in flight. A contact the store does not have
+                    # — one added on the page and not yet applied — keeps
+                    # its whole record under `added`, so it never lands
+                    # here; anything else unknown is refused, not parked.
+                    try:
+                        contact, changed = store.apply_edit(
+                            db, key, entry["payload"])
+                    except KeyError:
+                        self._send(400, {"error": f"no contact {key} in "
+                                                  "the store"}, origin)
+                        return
+                    except ValueError as exc:
+                        self._send(400, {"error": str(exc)}, origin)
+                        return
+                    stored.append({"id": key, "contact": contact,
+                                   "changed": changed})
+                    # Anything parked for it from before the split is
+                    # superseded by what was just written.
+                    store.drop_pending(db, "edit", key)
+                elif entry.get("clear"):
                     store.drop_pending(db, kind, key)
                 else:
                     store.save_pending(db, kind, key, entry["payload"])
@@ -1759,7 +1784,7 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             db.close()
 
-        self._send(200, {"ok": True, "saved": saved}, origin)
+        self._send(200, {"ok": True, "saved": saved, "stored": stored}, origin)
 
     def _pending(self, origin):
         """Hand back everything the store is holding.

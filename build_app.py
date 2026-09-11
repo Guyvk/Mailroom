@@ -1732,7 +1732,15 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
    knew, in the middle of the next thing you were doing. */
 .toasts{position:fixed;top:74px;left:12px;z-index:60;display:flex;
   flex-direction:column;gap:9px;width:min(300px,calc(100vw - 24px));
-  pointer-events:none}
+  pointer-events:none;
+  /* The stack scrolls rather than running off the bottom of the window
+     (2026-09-11: two health banners and four reminders hid a "not
+     attached" under the fold). The container keeps pointer-events off so
+     clicks between toasts reach the page; a wheel over a toast still
+     scrolls the stack, and a new toast scrolls itself into view. */
+  max-height:calc(100vh - 86px);overflow-y:auto;scrollbar-width:none;
+  padding-bottom:12px;box-sizing:border-box}
+.toasts::-webkit-scrollbar{display:none}
 /* One width for every notification. Reminders and warnings used to be
    sized to the margin beside the centred column, so the same stack held
    two shapes: a narrow reminder above a full-width "Fetched", which read
@@ -2695,6 +2703,8 @@ function notify(title, text, opts){
       ${opts.countdown?`<span class="tcount" id="${id}-c"></span>`:''}
     </div>`:''}`;
   document.getElementById('toasts').appendChild(el);
+  /* Newest at the bottom, which with a full stack is below the fold. */
+  try{ el.scrollIntoView({block:'nearest'}); }catch(e){}
 
   acts.forEach((a,n)=>{
     const button=document.getElementById(id+'-btn'+n);
@@ -2854,8 +2864,8 @@ function msgHtml(r,i){
         <button class="act track${oppForMessage(r)?' on':''}" onclick="trackOpp(${i})"
           title="${oppForMessage(r)
             ? 'On the Pipeline board as '+esc(oppForMessage(r).title)
-            : 'Put this on the Pipeline board as a piece of work that '
-              +'might happen'}">${oppForMessage(r)?'On the board':'+ Pipeline'}</button>
+            : 'Make an opp of this — a piece of work that might happen — '
+              +'on the Pipeline board'}">${oppForMessage(r)?'Opp ✓':'+ Opp'}</button>
         <button class="act rebucket" onclick="openFix(${i})"
           title="Move this to another bucket, and teach the classifier"
           >Wrong bucket?</button>
@@ -4569,7 +4579,7 @@ function patchContact(id,patch){
      value. Same rule edit() uses, so the two agree about what "changed"
      means. */
   for(const k of Object.keys(patch))
-    if(sameField(base[k], patch[k])) delete next[k];
+    if(sameField(base[k], patch[k]) && !inFlight(id)) delete next[k];
   if(Object.keys(next).length) EDITS[id]=next; else delete EDITS[id];
   return saveJson(EDIT_KEY,EDITS);
 }
@@ -6678,6 +6688,15 @@ const SYNC_MS=800;
    is the failure this whole path exists to remove. */
 let SYNCED={};
 let syncTimer=null, syncing=false, syncDirty=false, syncBanner=null;
+/* Contacts with an edit in the request currently in flight. Until the
+   store answers, this page's base copy of them is stale — the answer is
+   what updates it — so a change typed meanwhile must not be judged "the
+   same as stored" against the old base and dropped. edit() and
+   patchContact() keep every key for a contact in flight; takeStored()
+   normalises once the confirmed record is in. Found the hard way on
+   2026-09-11: a date set and cleared within a second kept the date. */
+let INFLIGHT=new Set();
+function inFlight(id){ return syncing && INFLIGHT.has(id); }
 
 /* Each store as a flat key->payload map, which is what the server files
    things under. Built fresh rather than tracked incrementally so an undo
@@ -6729,6 +6748,7 @@ function flushSync(){
   if(!changes.length) return;
   const sent=frozen(maps);
   syncing=true;
+  INFLIGHT=new Set(Object.keys(maps.edit));
   fetch(SAVE_URL,{method:'POST',
                   headers:{'Content-Type':'application/json'},
                   body:JSON.stringify({changes})})
@@ -6736,17 +6756,75 @@ function flushSync(){
       if(!r.ok) throw new Error(j.error||('HTTP '+r.status));
       return j;
     }))
-    .then(()=>{
+    .then(j=>{
       /* `sent`, not the live maps: anything typed while the request was
          in flight is not stored yet and must stay in the next diff. */
       SYNCED=sent;
+      takeStored(j&&j.stored);
       syncRecovered();
     })
     .catch(err=>syncFailed(err))
     .then(()=>{
       syncing=false;
+      INFLIGHT=new Set();
       if(syncDirty){ syncDirty=false; scheduleSync(); }
     });
+}
+
+/* The CRM save split (decided 2026-09-11): an edit to a contact that
+   exists is written into the store the moment the flush lands, and the
+   server hands the record back. It becomes this page's base copy, and
+   the local overlay for that contact keeps only what was typed since —
+   so "edited locally" means in flight, never "waiting for Apply".
+   Additions, deletions and merges still wait: those are where the
+   backup and the typed `delete` earn their keep. */
+function takeStored(list){
+  if(!Array.isArray(list)||!list.length) return;
+  let touched=false;
+  for(const item of list){
+    if(!item||!item.contact) continue;
+    const fresh=pageContact(item.contact);
+    const base=DATA.contacts.find(c=>c.id===item.id);
+    if(!base) continue;
+    /* Keep what the build attached (last_sent) and take the rest. */
+    for(const k of Object.keys(fresh)) base[k]=fresh[k];
+    const mine=EDITS[item.id]||{};
+    for(const k of Object.keys(mine))
+      if(sameField(base[k], mine[k])) delete mine[k];
+    if(!Object.keys(mine).length) delete EDITS[item.id];
+    touched=true;
+  }
+  if(!touched) return;
+  try{ localStorage.setItem(EDIT_KEY,JSON.stringify(EDITS)); }catch(e){}
+  reindex();
+  if(view==='crm') renderCrm();
+  if(current && panelMode!=='edit') drawContact();
+  if(current && panelMode==='edit') updateDrawerState();
+  renderReminders();
+  if(view==='pipeline') renderPipeline();
+  if(view==='settings') renderSettings();
+}
+
+/* Mirrors load_contacts() in this file's Python half: the same fields,
+   the same two renames, so a record straight from the store reads the
+   way one baked in at build time does. */
+function pageContact(c){
+  const src=(c.source||{});
+  return {
+    id:c.id, display_name:c.display_name, job_title:c.job_title,
+    email:c.email, alternate_emails:c.alternate_emails||[],
+    email_tags:c.email_tags||{}, company:c.company, kind:c.kind,
+    discipline:c.discipline, stage:c.stage, follow_up:c.follow_up||'',
+    notes:c.notes||'', phone:c.phone||[], links:c.links||[],
+    confirmed:!!c.confirmed, match_confidence:c.match_confidence,
+    match_evidence:c.match_evidence||[],
+    candidates:c.unconfirmed_candidates||[],
+    first_seen:c.first_seen_iso, last_seen:c.last_seen_iso,
+    message_count:c.message_count||0,
+    same_company_others:c.same_company_others||[],
+    source_rows:src.rows||[], meetings:c.meetings, whatsapp:c.whatsapp,
+    profile:c.profile,
+  };
 }
 
 /* One banner, sticky, until it is true again. Not a toast per keystroke,
@@ -6821,7 +6899,13 @@ function hydrate(){
       for(const id of Object.keys(server.merge))
         if(!haveMerges.has(id)) MERGES.push(server.merge[id]);
 
-      SYNCED=frozen(server);
+      /* Everything the server holds is in sync — except edits. Since the
+         save split an edit belongs in `contacts`, not `pending`, so any
+         still parked there (written before the split, or by a browser
+         running the old page) must go through on the next flush: leave
+         them out of the baseline and the diff sends them. The server
+         drops each from pending as it applies it. */
+      SYNCED=frozen(Object.assign({}, server, {edit:{}}));
       pruneAdded();
       saveJson(GEN_KEY,serverGen);
       saveJson(EDIT_KEY,EDITS);
@@ -8423,7 +8507,7 @@ function edit(key,value){
   let stored=value;
   if(key==='phone'||key==='links')
     stored=String(value).split(',').map(s=>s.trim()).filter(Boolean);
-  const same=sameField(base[key], stored);
+  const same=sameField(base[key], stored) && !inFlight(current);
   if(same) delete draft[key]; else draft[key]=stored;
   const el=document.getElementById('f_'+key);
   if(el&&el.closest('.f')) el.closest('.f').classList.toggle('changed',!same);
@@ -8512,8 +8596,9 @@ function updateDrawerState(){
     ? 'not created yet'
     : editing
       ? (n ? `${n} unsaved ${n===1?'change':'changes'}` : 'no changes yet')
-      : (isEdited(byId[current]) ? 'edited locally, not yet applied'
-                                 : 'as imported');
+      : (EDITS[current] && Object.keys(EDITS[current]).length ? 'saving…'
+         : isEdited(byId[current]) ? 'edited locally, not yet applied'
+                                   : 'stored');
 }
 
 /* ---- adding a contact by hand -----------------------------------------
@@ -9541,11 +9626,13 @@ function settingsSections(){
       : '<p class="hint" style="display:block">Nothing has been marked yet.'
         + '</p>'}`},
     {id:'edits', title:'Local edits', badge:localWork ? `${localWork} waiting` : 'none', body:`
-      <p>Stored in this browser under <code class="path">${EDIT_KEY}</code>.
-         They do <b>not</b> modify <code class="path">${esc(f.contacts||'')}</code>.
-         Export them and run <code class="path">apply_edits.py</code> to fold them
-         back into the store.</p>
-      <dl class="kv"><dt>Contacts edited</dt><dd>${edits}</dd>
+      <p>An edit to a contact that already exists is <b>stored the moment
+         it is saved</b> — a note, a discipline, a date — and needs
+         nothing more. What waits here for <b>Apply</b> is the rest:
+         contacts added, deleted or merged, where a diff and a typed
+         confirmation are worth the step. An edit listed below is one the
+         store has not confirmed yet.</p>
+      <dl class="kv"><dt>Edits in flight</dt><dd>${edits}</dd>
         <dt>Added, not yet applied</dt><dd>${ADDED.length}</dd>
         <dt>Pending merges</dt><dd>${MERGES.length}</dd>
         <dt>Marked deleted</dt><dd>${DELETED.size}</dd></dl>

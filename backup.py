@@ -82,6 +82,17 @@ CRM_FILES = ("contacts.json", "whatsapp.json", "whatsapp_links.json",
 # The archive. Explicit patterns, and only inside data/.
 ARCHIVE_GLOBS = ("*.json", "cache/*.json")
 
+# Files attached to opportunities — proposals, decks — under
+# data/attachments/<opp id>/. Their own kind (decided 2026-09-11) rather
+# than part of the CRM backup: the CRM is 0.1 MB and changes on every
+# note, a folder of PDFs is tens of MB and changes when a deck lands.
+# One combined file would re-upload the decks because a note was typed.
+# Written only when the folder's content has changed since the last
+# time, and fewer copies are kept, since each one is whole.
+ATTACH_DIR = os.path.join(DATA, "attachments")
+ATTACH_STAMP = os.path.join(DATA, ".backup-files.stamp")
+KEEP_FILES = 4
+
 # Never, on any route. Checked against every path that goes into a tar, so
 # a mistake in a glob above cannot smuggle one in.
 NEVER = ("*.env", ".env", "credentials.json", "token*.json", "*.bak",
@@ -226,10 +237,55 @@ def archive_tar():
     return buf.getvalue()
 
 
+def files_fingerprint():
+    """What is in the attachments folder, as one string: path, size and
+    mtime of every file. Same string, nothing to back up."""
+    rows = []
+    for folder, _dirs, names in os.walk(ATTACH_DIR):
+        for name in sorted(names):
+            path = os.path.join(folder, name)
+            if excluded(path) or name.startswith("."):
+                continue
+            stat = os.stat(path)
+            rows.append(f"{os.path.relpath(path, ATTACH_DIR)}\t{stat.st_size}"
+                        f"\t{int(stat.st_mtime)}")
+    return "\n".join(sorted(rows))
+
+
+def files_changed():
+    """True if the attachments differ from the last files backup written."""
+    if not os.path.isdir(ATTACH_DIR):
+        return False
+    now = files_fingerprint()
+    if not now:
+        return False
+    try:
+        with open(ATTACH_STAMP, encoding="utf-8") as handle:
+            return handle.read() != now
+    except OSError:
+        return True
+
+
+def files_tar():
+    """Every attachment, under its opportunity's folder, as it lies."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for folder, _dirs, names in os.walk(ATTACH_DIR):
+            for name in sorted(names):
+                path = os.path.join(folder, name)
+                if excluded(path) or name.startswith("."):
+                    continue
+                add(tar, path, os.path.relpath(path, ATTACH_DIR))
+    return buf.getvalue()
+
+
 # --- writing ---------------------------------------------------------------
 
+BUILDERS = {"crm": crm_tar, "archive": archive_tar, "files": files_tar}
+
+
 def write_backup(kind, dest, secret):
-    build = crm_tar if kind == "crm" else archive_tar
+    build = BUILDERS[kind]
     raw = build()
     packed = gzip.compress(raw, 6)
     sealed = encrypt(packed, secret)
@@ -247,6 +303,11 @@ def write_backup(kind, dest, secret):
 
     print(f"  {os.path.basename(path)}   "
           f"{len(raw) / 1048576:.1f}M -> {len(sealed) / 1048576:.1f}M encrypted")
+    if kind == "files":
+        # Written after the backup is safely renamed into place, so a
+        # crash between the two leaves "changed", not "done".
+        with open(ATTACH_STAMP, "w", encoding="utf-8") as handle:
+            handle.write(files_fingerprint())
     return path
 
 
@@ -347,7 +408,10 @@ def main():
     ap.add_argument("--crm", action="store_true", help="back up the CRM store")
     ap.add_argument("--archive", action="store_true",
                     help="back up the fetched mail")
-    ap.add_argument("--all", action="store_true", help="both")
+    ap.add_argument("--files", action="store_true",
+                    help="back up the files attached to opportunities")
+    ap.add_argument("--all", action="store_true",
+                    help="all three (files only when they have changed)")
     ap.add_argument("--list", action="store_true", help="what is there")
     ap.add_argument("--verify", metavar="FILE",
                     help="decrypt and open one, writing nothing")
@@ -379,20 +443,33 @@ def main():
 
     kinds = []
     if args.all:
-        kinds = ["crm", "archive"]
+        kinds = ["crm", "archive", "files"]
     else:
         if args.crm:
             kinds.append("crm")
         if args.archive:
             kinds.append("archive")
+        if args.files:
+            kinds.append("files")
+    # The files kind is asked for on every run and written only when the
+    # folder has changed: a deck is tens of MB and a note is not a reason
+    # to upload it again.
+    asked = bool(kinds)
+    if "files" in kinds and not files_changed():
+        kinds.remove("files")
+        if os.path.isdir(ATTACH_DIR) and files_fingerprint():
+            print("  attachments unchanged since the last files backup — skipped")
+    if not asked:
+        ap.error("one of --crm, --archive, --files, --all, --list, --verify, "
+                 "--restore")
     if not kinds:
-        ap.error("one of --crm, --archive, --all, --list, --verify, --restore")
+        return
 
     secret = passphrase(confirm=True)
     print(f"writing to {dest}")
     for kind in kinds:
         write_backup(kind, dest, secret)
-        prune(kind, dest, args.keep)
+        prune(kind, dest, KEEP_FILES if kind == "files" else args.keep)
 
 
 if __name__ == "__main__":

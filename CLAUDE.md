@@ -307,15 +307,42 @@ store holding confirmed or annotated contacts unless `--force`).
   change, and leaving it in `EDITS` reports the contact as edited and
   applies an identical value. `sameField()` is that rule, shared with
   `edit()` so the two agree about what "changed" means.
-- **The page writes through on every change.** `POST /crm/save` puts it in
-  the `pending` table before answering; `GET /crm/pending` gives it back on
-  load, so the browser that shows the work need not be the one that typed it.
-  localStorage is a cache, not the store: when the server is unreachable the
-  page says so in a sticky banner and keeps going — it must never fall back
-  to localStorage silently, which is the failure this replaced.
-- `pending` holds proposals. `apply_edits.py` folds them into contacts, with
-  its diff and typed confirmation, and clears `pending` only after the store
-  has taken them.
+- **The page writes through on every change.** `POST /crm/save` takes it
+  before answering; `GET /crm/pending` gives back what still waits on
+  load, so the browser that shows the work need not be the one that typed
+  it. localStorage is a cache, not the store: when the server is
+  unreachable the page says so in a sticky banner and keeps going — it
+  must never fall back to localStorage silently, which is the failure
+  this replaced.
+- **The CRM save split** (decided 2026-09-11, after "if I save
+  something, why isn't it confirmed?"): an **edit to a contact that
+  exists is applied the moment the flush lands** — `store.apply_edit`,
+  logged field by field to `history`, `contacts.json` re-exported — and
+  the server hands the record back. The page takes it as its base copy
+  and empties the overlay for that contact, so *edited locally* only ever
+  means *in flight*. **Additions, deletions and merges still go to
+  `pending`** and wait for Apply: those are where the backup and the
+  typed `delete` earn their keep. `EDITABLE` and `FIELD_MAP` live in the
+  store and `apply_edits.py` imports them — one allowlist, checked by
+  `test_addresses.py`.
+  - **A contact with a write in flight keeps every overlay key.** The
+    page's base is stale between a request and its answer, so a change
+    typed in that window that happens to equal the *old* base would be
+    judged "same as stored" and dropped — a date set and cleared within
+    a second kept the date. `INFLIGHT` / `inFlight()` is the guard, in
+    both `edit()` and `patchContact()`; `takeStored()` normalises once
+    the confirmed record is in. `test_save_split.py` covers the store
+    and the route; the race was found in the browser.
+  - **Edits parked in `pending` from before the split flush through on
+    load.** `hydrate()` leaves `edit` out of the `SYNCED` baseline, so the
+    diff sends them, the server applies each and drops it from pending.
+    That is also how the 36 that were waiting on 2026-09-11 landed.
+  - `contacts.json` is a build input, so the page rebuilds on the load
+    after an edit session — the same as after an Apply.
+- `pending` holds proposals — additions, deletions, merges. `apply_edits.py`
+  folds them into contacts, with its diff and typed confirmation, and
+  clears `pending` only after the store has taken them. It still accepts
+  `edits` from an export file, through the same allowlist.
 - **Apply** in Settings runs that same script through `POST /crm/apply-edits`;
   the route cannot write a contact itself. The gate did not move with the
   button: `--json` returns the diff as data for the page to render, and a
@@ -664,8 +691,9 @@ page by `build_app.load_opportunities()` the way reminders are.
   saved as "Fipa" is not found by typing "Fil", which is how that
   happened. `contactPickLabels()` builds the list fresh each time, so a
   contact added a moment ago is in it.
-- **The digest button reads + Pipeline**, not Track, and *On the board*
-  once it is there. Same shape as + CRM beside it.
+- **The digest button reads + Opp**, and *Opp ✓* once it is there
+  (2026-09-11, after *Track* and *+ Pipeline* both read wrong). Guy's
+  word, and the same shape as + CRM beside it.
 - **Files on an opp** (asked for 2026-09-11, "add a proposal to the
   card"). `attachments` is its own table and the bytes live under
   `data/attachments/<opp id>/` under a name the store chooses — the id
@@ -684,10 +712,13 @@ page by `build_app.load_opportunities()` the way reminders are.
   - **Removing a file is the one removal in the pipeline.** A wrong PDF
     must be removable; the row and the bytes go, the history keeps what
     it was. It asks first.
-  - **Not backed up.** `backup.py`'s file list is an allowlist and
-    `data/attachments/` is not on it. A decision for later, not an
-    oversight to fix in passing — the CRM backup is 0.1 MB and a folder
-    of decks would change what it is.
+  - **Their own backup kind, `files`** (decided 2026-09-11), not part
+    of the CRM one: the CRM is 0.1 MB and changes on every note, a folder
+    of decks is tens of MB and changes when a deck lands. `--all` and
+    `--files` write it only when the folder's fingerprint (path, size,
+    mtime of every file) differs from the stamp left by the last one, so
+    a note typed is never a deck re-uploaded; `KEEP_FILES = 4` copies,
+    since each is whole. `refresh.py` asks for it on every run.
   - 25 MB, `MAX_ATTACH_BYTES`, mirrored as `MAX_ATTACH_MB` on the page
     so a big file is refused before it is read.
   - **Dropped anywhere on the panel, like a chat export** (asked for
@@ -758,10 +789,11 @@ array and nothing else.
 
 ## Backups
 
-`backup.py` writes two encrypted files into the Dropbox folder — the CRM
-(~0.1 MB) and the mail archive (~14 MB). Separate because they change at
-completely different rates, and one combined file would re-upload the whole
-archive because you edited a note.
+`backup.py` writes three encrypted files into the Dropbox folder — the CRM
+(~0.1 MB), the mail archive (~14 MB) and, when it has changed, the files
+attached to opportunities. Separate because they change at completely
+different rates, and one combined file would re-upload the whole archive
+because you edited a note.
 
 - **Never sync the live database.** Dropbox copying a SQLite file mid-write,
   with a WAL beside it, produces one that will not open. `store.snapshot()`
@@ -1071,6 +1103,13 @@ branch, and what is on it.
   UNSEEN` on the mailbox it has already selected. Both are read-only.
   **Anything else cached from a message that can change server-side has
   the same bug**; the fix belongs beside these two, not in the caller.
+- **The toast stack scrolls.** With two health banners and four
+  reminders it ran off the bottom of the window and a *Not attached*
+  toast went unseen (2026-09-11). `.toasts` has a max height and
+  `overflow-y: auto` with the scrollbar hidden; it keeps
+  `pointer-events: none` so clicks between toasts reach the page, a
+  wheel over a toast still scrolls the stack, and `notify()` scrolls a
+  new toast into view.
 - **Do not name a class `open`, `fix`, or anything else generic, when CSS
   depends on it.** A browser extension injecting styles into the page —
   Claude's, at least — carries rules for both, and stylesheets added with
