@@ -1026,7 +1026,10 @@ def set_meta(db, key, value):
 # page gives it a hashed colour, the way it does any name not listed.
 
 import re as _re
-_DISC_NAME = _re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+# A name as the reader writes it — "PR.co", "Music & live" — kept with its
+# case and matched without it. It only has to be printable, one line, and
+# short; it goes into an attribute and an option, both escaped.
+_DISC_NAME = _re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._&+/-]{0,31}$")
 _DISC_COLOR = _re.compile(r"^#[0-9a-f]{6}$")
 
 
@@ -1052,16 +1055,16 @@ def save_disciplines(db, items, actor="page"):
     for item in (items or []):
         if not isinstance(item, dict):
             raise ValueError("each discipline is a name and a colour")
-        name = str(item.get("name") or "").strip().lower()
+        name = str(item.get("name") or "").strip()
         color = str(item.get("color") or "").strip().lower()
         if not _DISC_NAME.match(name):
-            raise ValueError(f"not a usable name: {name!r} — lowercase "
-                             "letters, digits, _ or -, up to 32")
+            raise ValueError(f"not a usable name: {name!r} — letters, "
+                             "digits, spaces and . _ & + / -, up to 32")
         if not _DISC_COLOR.match(color):
             raise ValueError(f"not a colour: {color!r} — #rrggbb")
-        if name in seen:
+        if name.lower() in seen:
             raise ValueError(f"{name} is listed twice")
-        seen.add(name)
+        seen.add(name.lower())
         clean.append({"name": name, "color": color})
     with db:
         log(db, actor, "disciplines", None, {"names": [c["name"] for c in clean]})
@@ -1075,22 +1078,23 @@ def rename_discipline(db, old, new, actor="page"):
     their discipline is a CRM field that goes through `pending` and
     Apply — the page writes those as ordinary local edits.
     """
-    old = str(old or "").strip().lower()
-    new = str(new or "").strip().lower()
+    old = str(old or "").strip()
+    new = str(new or "").strip()
     if not old:
         raise ValueError("nothing to rename")
     if not _DISC_NAME.match(new):
-        raise ValueError(f"not a usable name: {new!r} — lowercase "
-                         "letters, digits, _ or -, up to 32")
+        raise ValueError(f"not a usable name: {new!r} — letters, digits, "
+                         "spaces and . _ & + / -, up to 32")
     items = load_disciplines(db) or []
-    if new != old and any(d.get("name") == new for d in items):
+    same = lambda a, b: str(a or "").lower() == str(b or "").lower()
+    if not same(new, old) and any(same(d.get("name"), new) for d in items):
         raise ValueError(f"{new} is already on the list")
-    renamed = [dict(d, name=new) if d.get("name") == old else d
+    renamed = [dict(d, name=new) if same(d.get("name"), old) else d
                for d in items]
     with db:
         log(db, actor, "disciplines:rename", old, {"new": new})
         cur = db.execute("UPDATE opportunities SET discipline = ? "
-                         "WHERE discipline = ?", (new, old))
+                         "WHERE lower(discipline) = lower(?)", (new, old))
         if items:
             set_meta(db, "disciplines", renamed)
     return {"disciplines": renamed if items else None,

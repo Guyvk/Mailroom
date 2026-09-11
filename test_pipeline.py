@@ -201,15 +201,15 @@ check(any(r["action"] == "attachment:remove" for r in
 
 print("the discipline list")
 check(store.load_disciplines(db) is None, "unset means the page's defaults")
-got = store.save_disciplines(db, [{"name": "Regen", "color": "#16A34A"},
+got = store.save_disciplines(db, [{"name": "PR.co", "color": "#16A34A"},
                                   {"name": "music", "color": "#22d3ee"}])
-check(got[0] == {"name": "regen", "color": "#16a34a"},
-      "names and colours are lowercased on the way in")
+check(got[0] == {"name": "PR.co", "color": "#16a34a"},
+      "a name keeps its case and its dot; the colour is lowercased")
 check(store.load_disciplines(db) == got, "and read back as saved")
-for bad, label in (([{"name": "Bad Name", "color": "#000000"}], "a name with a space"),
+for bad, label in (([{"name": "<b>", "color": "#000000"}], "a name with markup"),
                    ([{"name": "x", "color": "red"}], "a colour that is not #rrggbb"),
                    ([{"name": "x", "color": "#000000"},
-                     {"name": "x", "color": "#111111"}], "a name twice"),
+                     {"name": "X", "color": "#111111"}], "a name twice, in any case"),
                    (["x"], "an item that is not name and colour")):
     try:
         store.save_disciplines(db, bad)
@@ -220,11 +220,13 @@ for bad, label in (([{"name": "Bad Name", "color": "#000000"}], "a name with a s
 print("renaming a discipline")
 d1 = store.save_opportunity(db, {"contact_id": "c-5", "title": "D1",
                                  "discipline": "regen"})
-got = store.rename_discipline(db, "regen", "regeneration")
-check(got["disciplines"][0]["name"] == "regeneration" and got["opportunities"] >= 1,
-      "the list entry and every opp carrying it follow")
+store.save_disciplines(db, [{"name": "regen", "color": "#16a34a"},
+                            {"name": "music", "color": "#22d3ee"}])
+got = store.rename_discipline(db, "Regen", "Regeneration")
+check(got["disciplines"][0]["name"] == "Regeneration" and got["opportunities"] >= 1,
+      "the list entry and every opp carrying it follow, matched without case")
 check(next(o for o in store.load_opportunities(db) if o["id"] == d1["id"])
-      ["discipline"] == "regeneration", "and the opp reads the new name")
+      ["discipline"] == "Regeneration", "and the opp reads the new name")
 try:
     store.rename_discipline(db, "regeneration", "music")
     check(False, "renaming onto a name already on the list is refused")
@@ -355,7 +357,7 @@ try:
     check(status == 200 and data.get("disciplines") == [
         {"name": "web3", "color": "#a855f7"}], "and reads back")
     status, data = call("POST", "/settings/disciplines",
-                        {"disciplines": [{"name": "no good", "color": "#000000"}]})
+                        {"disciplines": [{"name": "<b>", "color": "#000000"}]})
     check(status == 400, "a bad name is a 400")
 
     status, data = call("GET", "/pipeline")

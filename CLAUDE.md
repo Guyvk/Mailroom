@@ -650,7 +650,13 @@ page by `build_app.load_opportunities()` the way reminders are.
   nothing renames a contact behind that gate. The toast says how many
   of each. **The discipline on an opp is a select**, not a typed field,
   with the empty choice reading *Contact's — regen* so what empty means
-  is on the control.
+  is on the control. **Names keep their case and may carry dots** —
+  "PR.co" was the first one asked for, and a lowercase-slug rule refused
+  it. `discKey()` on the page and `lower()` in the store are where the
+  matching happens; `discLabel()` turns a key back into the list's
+  spelling. **The list is fetched on load**, because the page is only
+  rebuilt when a source file changes and a rename in the store is not
+  one — the first rename showed up in the route and not on the page.
 - **The contact on an opp can be changed** from the opp panel's *With*
   block — a picker over the same labels as the dialog — because the
   first real opp went onto the wrong person (asked for 2026-09-11). The

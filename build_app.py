@@ -4654,18 +4654,43 @@ const DISCIPLINES_URL='http://127.0.0.1:8765/settings/disciplines';
 const DISCIPLINE_RENAME_URL='http://127.0.0.1:8765/settings/disciplines/rename';
 let DISC_LIST=Array.isArray(DATA.disciplines) ? DATA.disciplines
   : DISCIPLINES.map(n=>({name:n, color:DISC_COLORS[n]||''}));
+/* Names keep their case ("PR.co") and match without it: discKey is the
+   one place that rule lives, and every comparison goes through it. */
+function discKey(name){ return String(name||'').trim().toLowerCase(); }
 function discEntry(name){
-  const k=String(name||'').trim().toLowerCase();
-  return DISC_LIST.find(d=>d.name===k)||null;
+  const k=discKey(name);
+  return DISC_LIST.find(d=>discKey(d.name)===k)||null;
 }
 function discColor(name){
-  const k=String(name||'').trim().toLowerCase();
+  const k=discKey(name);
   if(!k) return '';
   const e=discEntry(k);
   if(e&&e.color) return e.color;
   if(DISC_COLORS[k]) return DISC_COLORS[k];
   let h=0; for(const ch of k) h=(h*31+ch.charCodeAt(0))>>>0;
   return DISC_PALETTE[h%DISC_PALETTE.length];
+}
+/* The name as the list spells it, for a value that may have been typed
+   in another case on a contact or an older opp. */
+function discLabel(name){
+  const e=discEntry(name);
+  return e ? e.name : String(name||'').trim();
+}
+/* Baked in for the first paint, fetched on load because the page is not
+   rebuilt for a change that happens only in the store — a rename in
+   Settings on another machine, say — and the store is the copy that
+   counts. Same rule as the reminders and the opps. */
+function loadDisciplines(){
+  return fetch(DISCIPLINES_URL,{cache:'no-store'})
+    .then(r=>r.ok?r.json():Promise.reject(new Error('HTTP '+r.status)))
+    .then(d=>{
+      if(Array.isArray(d.disciplines)){
+        DISC_LIST=d.disciplines;
+        if(view==='pipeline') renderPipeline();
+        if(view==='settings') renderSettings();
+      }
+    })
+    .catch(()=>{});
 }
 function saveDisciplines(list){
   return fetch(DISCIPLINES_URL,{method:'POST', cache:'no-store',
@@ -4685,6 +4710,7 @@ function discCounts(){
   OPPS.forEach(o=>{ const d=oppDisc(o, merged(byId[o.contact_id]||{})); if(d) n[d]=(n[d]||0)+1; });
   return n;
 }
+function discCount(name){ return discCounts()[discKey(name)]||0; }
 function disciplinesHtml(){
   const counts=discCounts();
   const rows=DISC_LIST.map((d,i)=>`<div class="discrow">
@@ -4695,7 +4721,7 @@ function disciplinesHtml(){
         title="Rename it. Every card and contact carrying the old name follows."
         onchange="renameDiscipline('${esc(d.name)}',this.value)"
         onkeydown="if(event.key==='Enter'){event.preventDefault();this.blur();}"></span>
-      <span class="dcount">${counts[d.name]||0} ${counts[d.name]===1?'opp':'opps'}</span>
+      <span class="dcount">${counts[discKey(d.name)]||0} ${counts[discKey(d.name)]===1?'opp':'opps'}</span>
       <button class="ax" title="Take it off the list. Cards that carry it keep the
         word and get a colour of their own."
         onclick="saveDisciplines(DISC_LIST.filter((x,j)=>j!==${i}))">&times;</button>
@@ -4713,8 +4739,8 @@ function disciplinesHtml(){
    local edit each — their discipline is a CRM field that goes through
    Apply — so nothing here writes a contact behind that gate. */
 function renameDiscipline(oldName,newName){
-  const from=String(oldName||'').trim().toLowerCase();
-  const to=String(newName||'').trim().toLowerCase();
+  const from=String(oldName||'').trim();
+  const to=String(newName||'').trim();
   if(!to||to===from){ if(view==='settings') renderSettings(); return; }
   fetch(DISCIPLINE_RENAME_URL,{method:'POST', cache:'no-store',
       headers:{'Content-Type':'application/json'},
@@ -4725,7 +4751,7 @@ function renameDiscipline(oldName,newName){
       OPPS=d.opportunities||OPPS;
       let people=0;
       baseContacts().forEach(c=>{
-        if(String(merged(c).discipline||'').toLowerCase()===from){
+        if(discKey(merged(c).discipline)===discKey(from)){
           patchContact(c.id,{discipline:to}); people++;
         }
       });
@@ -4745,37 +4771,44 @@ function renameDiscipline(oldName,newName){
 function addDiscipline(){
   const nameEl=document.getElementById('discNewName');
   const colEl=document.getElementById('discNewColor');
-  const name=String(nameEl.value||'').trim().toLowerCase();
+  const name=String(nameEl.value||'').trim();
   if(!name){ nameEl.focus(); return; }
   saveDisciplines(DISC_LIST.concat([{name:name, color:colEl.value}]));
 }
 /* The discipline on a card is the contact's unless the opp says
    otherwise — the same rule as the organisation. */
+/* Lowercased: this is the key, for comparing and colouring. discLabel
+   turns it back into the list's spelling for showing. */
 function oppDisc(o,c){
-  return String(o.discipline || (c&&c.discipline) || '').trim().toLowerCase();
+  return discKey(o.discipline || (c&&c.discipline) || '');
 }
+/* Every discipline name in play, in the list's spelling, one per key. */
 function discsInUse(){
-  const seen=new Set(DISC_LIST.map(d=>d.name));
-  OPPS.forEach(o=>{ const d=oppDisc(o, merged(byId[o.contact_id]||{})); if(d) seen.add(d); });
-  baseContacts().forEach(c=>{ const d=String(merged(c).discipline||'').toLowerCase(); if(d) seen.add(d); });
-  return [...seen].sort();
+  const seen=new Map();
+  DISC_LIST.forEach(d=>seen.set(discKey(d.name), d.name));
+  OPPS.forEach(o=>{ const d=oppDisc(o, merged(byId[o.contact_id]||{}));
+    if(d && !seen.has(d)) seen.set(d, discLabel(d)); });
+  baseContacts().forEach(c=>{ const d=discKey(merged(c).discipline);
+    if(d && !seen.has(d)) seen.set(d, discLabel(d)); });
+  return [...seen.values()].sort((a,b)=>a.localeCompare(b));
 }
 /* The discipline control on an opp: a proper select over the list, with
    the empty choice reading as the contact's own discipline — that is
    what empty means, so the control should say so. */
 function discSelectOptions(sel, c){
-  const inherit=c&&c.discipline ? `Contact's — ${c.discipline}` : 'None';
+  const inherit=c&&c.discipline ? `Contact's — ${discLabel(c.discipline)}` : 'None';
   const names=discsInUse();
-  if(sel && !names.includes(sel)) names.push(sel);
-  return `<option value=""${sel?'':' selected'}>${esc(inherit)}</option>`
-    + names.map(d=>`<option value="${esc(d)}"${d===sel?' selected':''}>${esc(d)}</option>`).join('');
+  const k=discKey(sel);
+  if(k && !names.some(n=>discKey(n)===k)) names.push(sel);
+  return `<option value=""${k?'':' selected'}>${esc(inherit)}</option>`
+    + names.map(d=>`<option value="${esc(d)}"${discKey(d)===k?' selected':''}>${esc(d)}</option>`).join('');
 }
 function fillPipeDisciplines(){
   const sel=document.getElementById('pdisc');
   if(!sel) return;
   const keep=sel.value;
   sel.innerHTML='<option value="">Any discipline</option>'
-    + discsInUse().map(d=>`<option value="${esc(d)}">${esc(d)}</option>`).join('');
+    + discsInUse().map(d=>`<option value="${esc(discKey(d))}">${esc(d)}</option>`).join('');
   sel.value=keep;
   if(sel.value!==keep) sel.value='';
 }
@@ -4897,12 +4930,11 @@ function renderPipeline(){
   fillPipeDisciplines();
   const q=pipeQuery(), dq=pipeDisc();
   const remC=contactReminderList().filter(c=>remContactMatches(c,q)
-    && (!dq || String(c.discipline||'').toLowerCase()===dq));
+    && (!dq || discKey(c.discipline)===dq));
   /* A put-off mail has no discipline of its own; with one chosen, only
      the ones whose sender is a contact of that discipline stay. */
   const remM=remindWaitingList().filter(r=>remMailMatches(r,q)
-    && (!dq || String((contactForAddress(r.sender)||{}).discipline||'')
-                 .toLowerCase()===dq));
+    && (!dq || discKey((contactForAddress(r.sender)||{}).discipline)===dq));
   const cols=[];
   const remCards=remC.map(remContactCard).concat(remM.map(remMailCard));
   cols.push(pipeColumn('reminders','Reminders', remCards.length,
@@ -5301,7 +5333,7 @@ function oppDialog(seed){
        <div class="cf">
          <label for="opp_disc">Discipline</label>
          <select id="opp_disc" class="mlink">${
-           discSelectOptions(String(OPP_SEED.discipline||'').toLowerCase(), seedC)}</select>
+           discSelectOptions(OPP_SEED.discipline||'', seedC)}</select>
        </div>
      </div>
      ${calendarField('opp_next','Next step',OPP_SEED.next_step,
@@ -5334,7 +5366,7 @@ function addOppFromDialog(){
   const seed=Object.assign({}, OPP_SEED, {
     title:v('opp_title').trim(), next_step:v('opp_next').trim(),
     organisation:v('opp_org').trim(),
-    discipline:v('opp_disc').trim().toLowerCase(),
+    discipline:v('opp_disc').trim(),
     due:v('opp_due'), notes:v('opp_notes')});
   const who=v('opp_who').trim();
   const cid=OPP_PICK[who] || (who && byId[who] ? who : '');
@@ -5410,7 +5442,7 @@ function oppEditor(o,c){
       <div><label class="ol">Discipline</label>
         <select title="Which part of life this is. The first choice follows the contact."
           onchange="editOpp('${id}','discipline',this.value)">${
-          discSelectOptions(String(o.discipline||'').toLowerCase(), c)}</select></div>
+          discSelectOptions(o.discipline||'', c)}</select></div>
     </div>
     <label class="ol">Next step</label>
     <input value="${esc(o.next_step||'')}" placeholder="The one thing to do next"
@@ -10482,7 +10514,7 @@ render();
    would show values that change under the reader a moment later. */
 Promise.resolve(hydrate()).catch(()=>{}).then(resumePanel)
   .then(retryUnmarked).then(loadCalendarState).then(loadReminders)
-  .then(loadPipeline).then(checkStrandedSends);
+  .then(loadPipeline).then(loadDisciplines).then(checkStrandedSends);
 hydrateCorrections();
 </script>
 __DEV_RELOAD__
