@@ -2470,14 +2470,18 @@ body.boardwide.docked .board{padding-right:min(480px,92vw)}
 .opp input,.opp textarea,.opp select{width:100%;box-sizing:border-box;
   background:var(--surface);color:var(--ink);font:inherit;font-size:13.5px;
   border:1px solid var(--border);border-radius:var(--r);padding:10px 12px;
-  margin-top:7px;font-size:14px}
+  margin-top:0;font-size:14px}
 .opp input:focus,.opp textarea:focus,.opp select:focus{outline:none;
   border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-ring)}
 .opp textarea{min-height:96px;resize:vertical;line-height:1.5}
 .opp .ol{display:block;font:500 10.5px/1 var(--font-mono);letter-spacing:.08em;
-  text-transform:uppercase;color:var(--muted);margin-top:20px}
-.opp .ol:first-child{margin-top:0}
-.opp .orow{display:flex;gap:16px}
+  text-transform:uppercase;color:var(--muted);margin-top:24px;margin-bottom:8px}
+/* Only the very first label in the box sits on the top edge; a label
+   that starts a column in a two-up row is not first in the box and must
+   keep its gap from the field above. */
+.opp > .ol:first-child{margin-top:0}
+.opp .orow{display:flex;gap:18px;margin-top:0}
+.opp .orow .ol{margin-top:24px}
 .opp .orow>div{flex:1;min-width:0}
 .opp .oact{display:flex;gap:8px;margin-top:18px;align-items:center;flex-wrap:wrap}
 .opp .oact .at,.oppadd .at{color:var(--muted);font-size:12px}
