@@ -287,6 +287,26 @@ store, all through `mailroom/store.py`: `apply_edits.py`, `merge_whatsapp.py`,
 `merge_meetings.py` and `populate_contacts.py` (which refuses to run against a
 store holding confirmed or annotated contacts unless `--force`).
 
+- **A candidate the contact already holds is not offered.** Accepting one
+  set the primary address to what it already was, so `edit()` saw no
+  change and **Use this address** looked broken — six contacts were
+  showing one, three of them showing nothing else. `openCandidates()`
+  filters against the addresses on the contact *including the unsaved
+  draft*, so accepting one also removes it with the same press. Filter
+  there, not in `load_contacts()`: the count in Settings, the **Has
+  candidates** filter and the panel then all agree with what is on screen.
+- **Rejecting a candidate is an ordinary edit** (asked for 2026-09-01).
+  **Not them** on a candidate card shortens the contact's candidate list
+  through `patchContact`, so it goes into the store with the next apply
+  like every other edit — the page's field is `candidates`, the store's
+  is `unconfirmed_candidates`, and `apply_edits.FIELD_MAP` is what joins
+  them. Both allowlists have to name it or the apply refuses the export
+  with the work already done; `test_addresses.py` checks they agree.
+- **`patchContact` compares structurally, not by reference.** A list put
+  back exactly as it was — undoing a rejected candidate — is not a
+  change, and leaving it in `EDITS` reports the contact as edited and
+  applies an identical value. `sameField()` is that rule, shared with
+  `edit()` so the two agree about what "changed" means.
 - **The page writes through on every change.** `POST /crm/save` puts it in
   the `pending` table before answering; `GET /crm/pending` gives it back on
   load, so the browser that shows the work need not be the one that typed it.
@@ -422,6 +442,125 @@ calendar names.
   not show the Automation permission prompt and every call blocks until it
   times out. It is `Interactive` now for that reason.
 
+## Remind me
+
+`Remind me` on a message takes it out of the digest until the morning of
+a day you pick, and then puts it back (asked for 2026-09-01). Stored in
+`reminders` in `data/mailroom.db`, one row per message, written through
+`store.save_reminder` / `drop_reminder` and reached from the page by
+`POST /mail/remind` and `GET /mail/reminders`.
+
+- **It comes back where it was, and that is the whole design.** Nothing
+  reorders anything: the digest is sorted by each message's own date
+  inside its bucket, so "coming back" is simply the page no longer
+  hiding it. A message that reappeared at the top, out of the order you
+  know it by, would be worse than not hiding it at all.
+- **Not a mailbox write.** No flag, no label, no move — a reminder is a
+  date and a message id. The two writes in this project are still
+  `mark_read.py` and `send_mail.py`.
+- **Its own table.** Not `pending`, which `apply_edits.py` clears; not a
+  bucket correction, because "later" says nothing about which pile mail
+  belongs in. `clear_pending()` must never learn about it — there is a
+  test for exactly that, as there is for `calendar_skips`.
+- **`REMINDER_HOUR = 7`, and `due` carries no timezone.** The morning
+  meant is the morning where the reader is: a date on its own is read as
+  UTC by every browser, and seven is before the day's first fetch at
+  eight, so a message is back before the morning's mail lands beside it.
+  `REMIND_HOUR` in `build_app.py` mirrors it and the two must agree.
+- **A search still finds what is put off**, carrying an `until 10 Sep`
+  tag. Hiding something the reader cannot then find is how mail gets
+  lost. Everywhere else it is not drawn, and every count on the digest is
+  taken after that filter, so nothing on the page counts deferred mail.
+- **Baked into the page and refreshed on load.** `build_app.load_reminders()`
+  puts them in `DATA` so the first paint is already right; the fetch on
+  load wins, because the store is the copy shared between machines. A
+  missing or unreadable store is not a build error.
+- A reminder that has landed stays in the table until it is cleared,
+  which is what the **back** tag on the row is read from and what the
+  **Already back in the digest** list in Settings clears.
+- **Two gestures on a row in Settings, and the same two on the
+  notification** (Settings 2026-09-01, the toast 2026-09-11): the name
+  opens the contact card docked on the right, **Open mail** opens the
+  last mail you sent them, and it is disabled — not hidden — when there
+  is none. The toast's name opened the mail at first, on the theory that
+  it had no room for both; it did, and a name that opens Mail in one
+  place and the card in another is a name that means two things.
+- **A subject is one line and then an ellipsis**, with the whole of it on
+  hover. Wrapping made every row in the list a different height.
+- **Settings → Reminders holds both kinds** (asked for 2026-09-01):
+  the dates put on people first, the mail put off second. They are stored
+  in completely different places — a follow-up is a local edit against a
+  contact, a put-off message is a row in `reminders` — but they answer one
+  question, *what have I told myself to come back to?*, and splitting that
+  across two screens is how one of them gets forgotten. Two lists, one
+  section, and each row says which it is by what it offers: **Open** and
+  **Done** on a person, **Bring it back now** on a message.
+- **The notification can open the last mail you sent them** (asked for
+  2026-09-01): a date on a person is nearly always "pick this back up",
+  and what you pick up is the conversation. `attach_last_sent()` puts the
+  message id on each contact at build time out of the *sent* half of the
+  archive — six months of it, not the fortnight the digest shows — and
+  **Open mail** hands it to `openInMail`, the same one-line hop the
+  digest rows use. Cc counts as having written to someone. With nothing
+  ever sent to that address the button is disabled and its title says
+  why: a button that cannot do its one job should say so, not vanish.
+
+  **The id it stores is `message_id_raw`, never `message_id`.** The
+  lowercased one opens nothing and Mail says `MCMailErrorDomain error
+  1030`, which reads as "the message is gone" when it is sitting in the
+  mailbox. `raw_message_id()` in `normalize.py` says exactly this and it
+  was still got wrong here first — every one of the 61 links failed,
+  because pr.co writes its ids in uppercase hex. Anything else that hands
+  an id to a mail client goes through the raw one too.
+- **Filtering the CRM to reminders shows the dates.** `remindersShowing()`
+  adds a sortable Reminder column for those two filters only, and the
+  table widens rather than squeezing the rest; everywhere else it would
+  be an empty column on two hundred rows.
+- **A date on a contact is set in the panel's standard view, not in the
+  form** (asked for 2026-09-01). It writes straight through with
+  `patchContact` — the call **Done** on a reminder already used — because
+  that mode has no Save button and a date sitting in an invisible draft is
+  a reminder you think you set and never get. It is the one field that
+  works this way; everything else in the panel is still Edit and Save.
+  `reminderNew()` no longer has to open the form to reach it.
+
+## Settings is a list and thirteen folded sections
+
+`renderSettings()` renders `settingsSections()` — `{id, title, badge,
+body}` — into a sticky list on the left and folded cards on the right
+(asked for 2026-09-01). Adding a section means adding one entry to that
+array and nothing else.
+
+- **A heading folds its own section; a line in the list opens that one
+  and folds the rest.** Two gestures on purpose: the first is for
+  reading two things at once, the second is "take me there", and it
+  keeps the overview an overview rather than the long column it
+  replaced. Which are open lives in `PREFS.settingsOpen`, and nothing is
+  open the first time.
+- Folding toggles classes rather than re-rendering: a rebuild here
+  re-fetches the Sent list and the credentials, which is a lot of work to
+  hide four lines.
+- **Practical at the top, technical at the bottom** (asked for
+  2026-09-01): Reminders, Handled and Display first; Credentials, Source
+  data and the capability notes last. The array order is the order on
+  screen, in both columns.
+- **The list on the left is names only, in bold.** It carried each
+  section's badge at first, which said every number twice and turned a
+  way in into a table. The numbers live on the cards.
+- **`sec` / `sechead` / `secbody`, not `chead` / `cbody`.** Those two are
+  already the CRM list header and the credentials sub-blocks, and the
+  first version of this quietly inherited `text-transform: uppercase`
+  from one of them. The gotcha below about generic class names is the
+  same lesson one layer along: check the name is free before styling it.
+  Renaming *away* from a shared name has the same trap in reverse: a
+  blanket `class="chead"` → `class="sechead"` also renamed the CRM's own
+  column header, which lost its grid and its sticky and came back as a
+  row of boxed buttons. Rename the occurrences you meant, and look at
+  the other tab.
+- The badge on a line is the one number that says whether the section
+  wants looking at. Sent and Credentials fill theirs in after their
+  fetch, through `setSettingBadge`.
+
 ## Backups
 
 `backup.py` writes two encrypted files into the Dropbox folder — the CRM
@@ -533,6 +672,27 @@ What redaction covers, and what it does not:
   security control, and `body_raw` retains everything.
 - Test with fixtures (`tests/fixtures_redaction.py`), never with real mail
   pasted into a test file.
+
+### The contact panel's header lines up with the page header
+
+`.dhead` takes `min-height: var(--hdr)` with `box-sizing: border-box`, so
+the rule under the panel's title and the rule under the page header are
+one line across the top of the screen rather than two ten pixels apart
+(asked for 2026-09-01). `--hdr` is the header's *measured* height — it
+wraps to two lines on a narrow window — which is why this is a variable
+and not a number. `min-height`, so a long name can still push it taller.
+
+**`header` carries a `min-height` of its own for the same reason.** It was
+a pixel shorter on Settings, where there is no search box, so `--hdr` went
+stale on every tab change and the two rules were a pixel apart again — and
+a pixel apart is still a broken line. Fixing it in the stylesheet beats
+re-measuring on each tab switch: one height across the app is a thing you
+can read, and a measurement that has to be re-run in a new place is a
+thing the next change will forget. (A `ResizeObserver` was tried and taken
+out: the `resize` and font-load listeners already cover the case where the
+header genuinely changes height, and an observer written as
+`new ResizeObserver(...).observe(...)` — with nothing holding the
+observer — is collectable.)
 
 ## The design, and night mode
 
@@ -651,8 +811,60 @@ branch, and what is on it.
   means what it meant. **The first fetch after this change is a long one**
   — six months of inbox per account — and the ones after it are normal,
   because bodies are cached.
-- Accounts fetch independently; one failure must never lose the others.
-  `data/messages.json` carries `complete: false` when any account failed.
+- Accounts fetch independently; one failure must never lose the others —
+  **including the failed one's own mail** (2026-09-04). `personal` failed
+  with a broken pipe, contributed no records, and was simply absent from
+  the merged file: the digest silently lost 3,500 messages, its largest
+  mailbox. `merge_accounts()` now emits exactly one entry per roster
+  account and falls back to that account's last good fetch when this run
+  produced nothing — whether it was skipped by `--only` or fetched and
+  failed. `ok` keeps its meaning (*did this run fetch it*), so a carried
+  failure is `ok: False` **with records attached**, and the merge takes
+  records wherever they exist rather than only from `ok` rows.
+  `data/messages.json` still carries `complete: false`, which with the
+  health banner is what says the data is not fresh.
+  - It lives in `merge_accounts()` rather than inline in `main()` **so it
+    can be tested**. Inline is how the loss sat there unnoticed, and a
+    first attempt at the fix quietly listed a failed account twice.
+  - An unauthorised account is not carried: it has no good fetch by
+    definition, and pretending otherwise turns unfinished setup back into
+    a failure.
+- **Every write of a data file goes through a temp file and `os.replace`.**
+  `data/personal.json` was corrupted on 2026-09-03 by a write that died
+  part-way — 37 MB of a 106 MB file, truncated mid-string, unparseable, so
+  even the fallback above had nothing to read. `fetch_mail.write_json_atomic()`
+  is the only way those two files are written now. Every other writer here
+  already did this (`store.py`, `backup.py`, `mark_read.py`, `roster.py`,
+  `envfile.py`); the two biggest files in the project were the ones that
+  did not. It catches `BaseException`, not `Exception`, because a
+  `KeyboardInterrupt` mid-write is precisely the case it exists for.
+  - **The test asserts the property, not the path.** It reads the
+    destination *during* the write and requires the old content to still
+    be whole — a first version only checked that an exception propagated,
+    which passed just as happily against the non-atomic code.
+- **A mailbox added and not signed into is unfinished, not broken**
+  (2026-09-03). Adding an account to `accounts.yaml` and stopping there —
+  the browser window closed, the IMAP password not to hand — used to fail
+  the whole scheduled run: `exit 1`, `complete: false`, and a red *1 of 6
+  accounts did not fetch* on the digest, for a mailbox that had never
+  worked rather than one that had stopped working. Both routes now raise
+  `config.NotAuthorised` for it, and `fetch_mail` reports it as
+  **waiting to be set up**: exit 0, `complete` unaffected, an amber health
+  item naming the account and the one command that finishes it.
+  - **`complete` is a claim about mail that was available to fetch.** A
+    mailbox nobody has signed into has none, so nothing is missing from
+    the archive on its account. It is still named on the page, every run,
+    so unfinished never becomes invisible — the point is to stop it
+    shouting, not to stop it speaking.
+  - **The line between the two is `has_fetched_before()`**, read from
+    `data/<key>.json`. An account with a good fetch behind it that can no
+    longer authorise has *lost* something and stays a loud failure; only
+    one with nothing behind it is unfinished. Do not weaken that to "the
+    token is missing" — a revoked grant deletes nothing, and a password
+    cleared out of `.env` would otherwise quietly downgrade a working
+    account to a to-do.
+  - `NotAuthorised` subclasses `ConfigError` so `--check` and the Settings
+    credentials test keep working unchanged.
 - **`data/cache/` caches bodies, never flags.** A body does not change, so
   a message already cached is not re-downloaded — but `unread`/`\Seen` was
   being cached with it, so a message read since it was first seen stayed

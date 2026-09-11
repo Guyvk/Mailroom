@@ -84,6 +84,30 @@ def load_corrections():
         db.close()
 
 
+def load_reminders():
+    """Mail put off until a morning, from the store.
+
+    Baked into the page for the same reason the corrections are: the page
+    is rebuilt for the request that asks for it, so the digest can be
+    right on the first paint instead of drawing a message and taking it
+    away again a second later when the endpoint answers. The fetch on load
+    still runs and still wins — this is only what the page opens with.
+
+    A missing or unreadable store is not an error. Nothing is lost: the
+    reminders are in the database and the next build picks them up.
+    """
+    try:
+        db = store_mod.open_db(create=False)
+    except (OSError, sqlite3.Error):
+        return []
+    try:
+        return store_mod.load_reminders(db)
+    except sqlite3.Error:
+        return []
+    finally:
+        db.close()
+
+
 def crm_for(address):
     """CRM record for a sender, or None.
 
@@ -213,10 +237,64 @@ def initials(name, address):
 # beside the addresses rather than folded into them because the matcher,
 # the digest and crm_lookup all read `email` and `alternate_emails`, and a
 # third shape would have to be taught to every one of them.
+# `candidates` is the page's name for the store's unconfirmed_candidates;
+# apply_edits.FIELD_MAP puts it back. Editable because rejecting one is a
+# decision — the matcher proposed an address and you said no — and the
+# only honest place to record that is the list it came from.
 EDITABLE_FIELDS = ("display_name", "job_title", "email", "alternate_emails",
                    "email_tags", "company",
                    "discipline", "kind", "stage", "notes", "phone", "links",
-                   "confirmed", "profile", "follow_up")
+                   "confirmed", "profile", "follow_up", "candidates")
+
+
+def last_sent_by_address(messages):
+    """The most recent message *you* sent to each address.
+
+    For the reminder notification: a date on a person is nearly always
+    "pick this back up", and the thing to pick up is the last thing you
+    said to them. Reading it here rather than in the page means the whole
+    six months of archive is searched, not the fortnight the digest shows.
+
+    Cc counts. Writing to three people and putting one of them in Cc is
+    still writing to them, and the reminder does not care which header
+    carried the address.
+    """
+    best = {}
+    for message in messages:
+        if message.get("direction") != "sent":
+            continue
+        date = message.get("date") or ""
+        for person in (message.get("to") or []) + (message.get("cc") or []):
+            address = (person.get("email") or "").strip().lower()
+            if not address:
+                continue
+            if address not in best or date > best[address]["date"]:
+                # message_id_raw, never message_id. The id is lowercased
+                # for deduplication and Mail compares byte for byte, so a
+                # lowercased one opens nothing and says error 1030 —
+                # which reads as "the message is gone" when it is sitting
+                # in the mailbox. raw_message_id() in normalize.py says
+                # the same thing at the other end of this.
+                best[address] = {"id": message.get("message_id_raw")
+                                       or message.get("message_id"),
+                                 "date": date,
+                                 "subject": (message.get("subject") or "")[:120]}
+    return best
+
+
+def attach_last_sent(contacts, by_address):
+    """Put it on the contact, under every address it has."""
+    for contact in contacts:
+        addresses = [contact.get("email") or ""]
+        addresses += contact.get("alternate_emails") or []
+        best = None
+        for address in addresses:
+            found = by_address.get((address or "").strip().lower())
+            if found and (best is None or found["date"] > best["date"]):
+                best = found
+        if best:
+            contact["last_sent"] = best
+    return contacts
 
 
 def load_contacts():
@@ -402,7 +480,9 @@ def build():
         "accounts_detail": [
             {"key": a.get("key"), "address": a.get("address"),
              "route": a.get("route"), "ok": bool(a.get("ok")),
-             "error": a.get("error"), "warnings": a.get("warnings") or [],
+             "error": a.get("error"),
+             "pending_setup": bool(a.get("pending_setup")),
+             "warnings": a.get("warnings") or [],
              "count": a.get("count") or 0,
              "from_previous_run": a.get("from_previous_run")}
             for a in (archive.get("accounts") or [])
@@ -416,6 +496,9 @@ def build():
     }
 
     contacts, contact_meta = load_contacts()
+    # Sent mail, not the digest's inbox slice: the last thing you wrote to
+    # someone is as likely to be from March as from this week.
+    attach_last_sent(contacts, last_sent_by_address(archive["messages"]))
     stats["contacts"] = contact_meta
     stats["editable_fields"] = list(EDITABLE_FIELDS)
     stats["files"] = {
@@ -424,7 +507,8 @@ def build():
         "output": os.path.relpath(OUT_FILE, ROOT),
     }
 
-    page = render_page(rows, stats, contacts, corrections)
+    page = render_page(rows, stats, contacts, corrections,
+                       load_reminders())
     write_page(page)
 
     report(rows, stats)
@@ -461,10 +545,11 @@ def write_page(page):
         raise
 
 
-def render_page(rows, stats, contacts, corrections):
+def render_page(rows, stats, contacts, corrections, reminders):
     payload = json.dumps({"rows": rows, "buckets": BUCKETS, "stats": stats,
                           "contacts": contacts,
-                          "corrections": corrections},
+                          "corrections": corrections,
+                          "reminders": reminders},
                          ensure_ascii=False)
     # </script> inside message text would close the tag early.
     payload = payload.replace("</", "<\\/")
@@ -880,10 +965,15 @@ body{margin:0;background:var(--bg);color:var(--ink);
   text-transform:uppercase}
 
 /* ---- header: glassmorphism, per the elevation guidance ---- */
+/* min-height, because the header is a pixel shorter on Settings — the
+   search box is not there — and everything measured against --hdr then
+   moves by a pixel when you change tab. One height across the app, and
+   it still grows when the bar wraps on a narrow window. */
 header{position:sticky;top:0;z-index:10;
   background:var(--header-bg);backdrop-filter:blur(12px);
   -webkit-backdrop-filter:blur(12px);
   border-bottom:1px solid var(--border);
+  min-height:60px;box-sizing:border-box;
   padding:14px 28px;display:flex;align-items:center;gap:16px;flex-wrap:wrap}
 h1{font:700 22px/1 var(--font-display);letter-spacing:-0.04em;margin:0}
 h1 span{color:var(--accent)}
@@ -1098,7 +1188,9 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
   padding:11px 0;border-bottom:1px solid var(--border);font-size:14px}
 .wrow:last-child{border-bottom:0}
 .wrow.off{opacity:.55}
-.wrow .wtag{font:400 10.5px/1 var(--font-mono);letter-spacing:.08em;
+/* Never let it wrap: a padded inline span breaking across two lines
+   draws as two boxes, and reads as two tags. */
+.wrow .wtag,.remrow .wtag{white-space:nowrap;font:400 10.5px/1 var(--font-mono);letter-spacing:.08em;
   text-transform:uppercase;color:var(--muted);border:1px solid var(--border);
   border-radius:var(--r-pill);padding:3px 7px;margin-left:6px}
 .wrow .btn{flex:none;font-size:12px;padding:6px 12px}
@@ -1360,10 +1452,22 @@ input[type=checkbox]:focus-visible{outline:none;
 .crow .st{display:flex;gap:6px;justify-content:flex-end;min-width:0;
   overflow:hidden}
 
+/* The reminder column, when the filter is one of the two that is about
+   reminders. The table gets wider rather than squeezing the rest. */
+.withrem .crow,.withrem .chead{grid-template-columns:16px 14px minmax(0,1.4fr)
+  minmax(0,0.9fr) minmax(0,1.2fr) 150px 150px}
+.crow .rm{font:400 12px/1.4 var(--font-mono);color:var(--muted-bright);
+  min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.crow .rm i{font-style:normal;color:var(--muted)}
+.crow .rm.due{color:var(--warn)}
+.crow .rm.due i{color:var(--warn)}
+
 @media (max-width:820px){
   .crow,.chead{grid-template-columns:16px 14px minmax(0,1.4fr)
                                      minmax(0,1.4fr) 96px}
   .crow .co,.chead .co{display:none}
+  .withrem .crow,.withrem .chead{grid-template-columns:16px 14px
+    minmax(0,1.3fr) minmax(0,1.3fr) 120px 96px}
 }
 .edited{background:var(--indigo-fill);color:var(--indigo-ink);border-radius:var(--r-pill);
   padding:4px 9px;flex:none}
@@ -1405,8 +1509,14 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 @media (max-width:900px){
   body.docked main{margin-right:0}
 }
-.dhead{padding:20px 24px;border-bottom:1px solid var(--border);
-  display:flex;align-items:flex-start;gap:12px}
+/* The same height as the page header, so the two rules across the top of
+   the screen are one line rather than two a few pixels apart. --hdr is
+   the header's measured height, which changes when it wraps on a narrow
+   window; box-sizing keeps the border inside that number, and min-height
+   lets a long name push the panel's own header taller if it has to. */
+.dhead{padding:10px 24px;border-bottom:1px solid var(--border);
+  min-height:var(--hdr,60px);box-sizing:border-box;
+  display:flex;align-items:center;gap:12px}
 .dhead h3{margin:0;font:600 20px/1.25 var(--font-display);
   letter-spacing:-0.02em;flex:1;color:var(--primary)}
 .dbody{overflow-y:auto;padding:20px 24px 30px;flex:1}
@@ -1500,6 +1610,7 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 .ro dd{margin:0;color:var(--muted-bright)}
 .ro a{color:var(--accent);text-decoration:none}
 .ro a:hover{text-decoration:underline}
+.cdrop{margin-left:6px}
 .cand{border:1px solid var(--border);border-radius:var(--r);padding:11px 13px;
   margin-bottom:8px;font-size:13px;background:var(--surface-lowest)}
 .cand .ce{font-family:var(--font-mono);font-size:12px;color:var(--ink)}
@@ -1625,7 +1736,69 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
   color:var(--ink);border-radius:var(--r-sm);padding:5px 11px;font:inherit;
   font-size:12px;cursor:pointer}
 .toast .tbtn:hover{border-color:var(--accent);color:var(--accent)}
+.toast .tbtn:disabled{color:var(--muted);border-color:var(--border);
+  cursor:default}
+.toast .tbtn:disabled:hover{color:var(--muted);border-color:var(--border)}
 .toast .tcount{font-family:var(--font-mono);font-size:11px;color:var(--muted)}
+
+.calrow{display:flex;gap:10px;flex-wrap:wrap}
+/* ---- remind me, and the month it opens onto ----------------------------
+   Every colour here is a token. A hardcoded one survives into the ground
+   it cannot be read on, which is how the toasts came out as black on
+   black the first time this page went light. */
+.act.later.on{border-color:rgba(var(--warn-rgb),.5);color:var(--warn);
+  background:rgba(var(--warn-rgb),.08)}
+.tag.later{background:rgba(var(--warn-rgb),.14);color:var(--warn)}
+.tag.back{background:var(--accent-fill);color:var(--accent)}
+
+/* The five answers that cover most of "not now". Each says the day it
+   means, so pressing one and reading the grid are the same act. */
+/* One row, always: four chips sharing the width equally. `flex:1 1 0`
+   rather than a wrap, so a week that swallows one of them (on a Friday,
+   tomorrow IS Saturday) leaves three even chips rather than a short row
+   and a stretched orphan. */
+.rmquick{display:flex;gap:6px;margin-bottom:14px}
+.rmq{flex:1 1 0;min-width:0;background:var(--surface);cursor:pointer;
+  border:1px solid var(--border-strong);border-radius:var(--r);
+  padding:7px 10px;font:inherit;font-size:12.5px;color:var(--ink);
+  text-align:left;transition:border-color .12s,background .12s}
+.rmq:hover{border-color:var(--btn-line-hover);background:var(--surface-high)}
+.rmq.on{border-color:var(--accent);background:var(--accent-fill);
+  color:var(--accent)}
+.rmq span{display:block;font-family:var(--font-mono);font-size:11px;
+  color:var(--muted);margin-top:2px}
+.rmq.on span{color:var(--accent)}
+
+.rmcal{border:1px solid var(--border);border-radius:var(--r);
+  padding:10px 12px 12px;background:var(--surface)}
+.rmtop{display:flex;align-items:center;justify-content:space-between;
+  margin-bottom:8px}
+.rmtop b{font:600 14px/1.3 var(--font-display);color:var(--ink)}
+.rmnav{background:transparent;border:1px solid var(--border-strong);
+  border-radius:var(--r);color:var(--ink);cursor:pointer;
+  width:26px;height:26px;font-size:15px;line-height:1;padding:0}
+.rmnav:hover{border-color:var(--accent);color:var(--accent)}
+.rmdow,.rmgrid{display:grid;grid-template-columns:repeat(7,1fr);gap:3px}
+.rmdow{margin-bottom:4px}
+.rmdow span{text-align:center;font-family:var(--font-mono);font-size:10px;
+  letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.rmday,.rmpad{height:30px}
+.rmday{background:transparent;border:1px solid transparent;
+  border-radius:var(--r);color:var(--ink);cursor:pointer;
+  font:inherit;font-size:13px;font-variant-numeric:tabular-nums;padding:0}
+.rmday:hover:not(:disabled){border-color:var(--btn-line-hover);
+  background:var(--surface-high)}
+.rmday:disabled{color:var(--muted-dim);cursor:default}
+/* Today is marked but not selectable after seven in the morning — the
+   ring says where you are in the month either way. */
+.rmday.today{box-shadow:inset 0 0 0 1px var(--border-strong)}
+/* `:hover` alone outweighs `.rmday.on`, so the day you had just picked
+   went pale again the moment the pointer was still over it — which reads
+   as the click not having landed. */
+.rmday.on,.rmday.on:hover{background:var(--accent);border-color:var(--accent);
+  color:var(--on-primary);font-weight:600}
+.rmsum{margin:12px 0 0;font-size:13px;color:var(--muted)}
+.rmsum b{color:var(--ink);font-weight:600}
 
 .calrow{display:flex;gap:10px;flex-wrap:wrap}
 .calrow .cf{flex:1 1 120px;min-width:110px}
@@ -2027,6 +2200,104 @@ ul.pbul li{margin-bottom:5px}
 .opt .t{font-size:14px;color:var(--ink)}
 .opt .d{font-size:13px;color:var(--muted);display:block}
 
+/* Settings: the list on the left, the folded sections on the right.
+
+   The list is sticky against --hdr, the header's measured height, so it
+   stays beside whatever section you opened. Below 860px there is no room
+   for two columns and it becomes a strip above them, which is the same
+   thing in one column rather than a second layout to keep working. */
+.setwrap{display:grid;grid-template-columns:212px minmax(0,1fr);gap:18px;
+  align-items:start}
+.setnav{position:sticky;top:calc(var(--hdr,64px) + 14px);
+  border:1px solid var(--border);border-radius:var(--r);
+  background:var(--surface);padding:8px;display:flex;flex-direction:column;
+  gap:1px}
+.setnavh{display:flex;align-items:center;justify-content:space-between;
+  gap:6px;padding:3px 6px 8px;font-family:var(--font-mono);font-size:10px;
+  letter-spacing:.08em;text-transform:uppercase;color:var(--muted);
+  border-bottom:1px solid var(--border);margin-bottom:6px}
+.setnavb{display:flex;gap:4px}
+.setnavb .fixb{padding:2px 7px;font-size:10px}
+/* Names only. The numbers are on the cards, an arm's length to the right,
+   and saying them twice made the list a table rather than a way in. */
+.setlink{display:block;width:100%;box-sizing:border-box;
+  background:transparent;border:1px solid transparent;border-radius:var(--r);
+  padding:6px 8px;font:inherit;font-size:13px;font-weight:600;
+  color:var(--ink);cursor:pointer;text-align:left}
+.setlink:hover{background:var(--surface-high)}
+.setlink.on{background:var(--accent-fill);color:var(--accent);
+  border-color:var(--accent)}
+.secbadge b.bad{color:var(--error);font-weight:600}
+
+/* `sec` and `expanded`, never `open` or `fold`: a class name an extension also
+   styles costs an hour of reading CSS that is not in the page. */
+.card.sec{padding:0;overflow:hidden}
+.sechead{display:flex;align-items:center;gap:10px;width:100%;
+  box-sizing:border-box;background:transparent;border:0;cursor:pointer;
+  padding:15px 20px;text-align:left;font:inherit;color:inherit}
+.sechead:hover h3{color:var(--accent)}
+.sechead:focus-visible{outline:none;box-shadow:inset 0 0 0 3px var(--accent-ring)}
+.sechead h3{flex:1 1 auto;min-width:0;margin:0}
+.secbadge{flex:none;font-family:var(--font-mono);font-size:11px;
+  color:var(--muted);font-variant-numeric:tabular-nums}
+.secchev{flex:none;width:16px;text-align:center;color:var(--muted);
+  font-size:15px;line-height:1}
+.secchev::after{content:'+'}
+.card.sec.expanded .secchev::after{content:'\2212'}
+.secbody{display:none;padding:0 20px 20px}
+.card.sec.expanded .secbody{display:block}
+.secbody>p:first-child,.secbody>.opt:first-child{margin-top:0}
+
+/* The two halves of the Reminders section — people, then mail. */
+.remgroup{margin:18px 0 6px;font-family:var(--font-mono);font-size:10.5px;
+  letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.secbody>.remgroup:first-child{margin-top:0}
+.wrow .wtag.due,.remrow .wtag.due{background:rgba(var(--warn-rgb),.16);
+  color:var(--warn)}
+
+/* A reminder row: what it is, when it is due, what you can do about it —
+   in that order, on one line for a person and two for a message, and the
+   right-hand end holding still between the two lists so they read down
+   the page as one page. The copy sits centred against the buttons. */
+.remrow{display:flex;align-items:center;gap:10px;padding:9px 0;
+  border-bottom:1px solid var(--border)}
+.remrow:last-child{border-bottom:0}
+.remrow .rl{flex:1 1 auto;min-width:0;font-size:14px;color:var(--ink);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.remrow .rsub{color:var(--muted);font-size:13px}
+/* A subject is one line and then an ellipsis, with the whole of it on
+   hover: two lines of wrapped subject pushed the sender line about and
+   made every row a different height. */
+.remrow.two .rl{white-space:normal}
+.remrow.two .rl b{display:block;min-width:0;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.remrow.two .rsub{display:block;font-size:12px;margin-top:3px;
+  font-family:var(--font-mono)}
+.remrow .rl a{color:inherit;font-weight:600;text-decoration:none}
+.remrow .rl a:hover{color:var(--accent);text-decoration:underline}
+.remrow .btn:disabled{opacity:.45;cursor:not-allowed}
+.remrow .btn{flex:none;font-size:12px;padding:6px 12px}
+
+/* The reminder control in the contact panel's standard view. It writes
+   through on change, so there is no Save beside it to explain. */
+.vrem{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.vrem input{background:var(--surface);color:var(--ink);font:inherit;
+  font-size:13px;border:1px solid var(--border-strong);
+  border-radius:var(--r);padding:5px 8px}
+.vrem input:focus{outline:none;border-color:var(--accent);
+  box-shadow:0 0 0 3px var(--accent-ring)}
+.vrem .at{flex:1 1 100%}
+
+/* The reminders that have already landed, under the ones that have not. */
+.rmdone{margin:16px 0 0;padding-top:12px;border-top:1px solid var(--border);
+  font-family:var(--font-mono);font-size:10.5px;letter-spacing:.08em;
+  text-transform:uppercase;color:var(--muted)}
+
+@media (max-width:860px){
+  .setwrap{grid-template-columns:minmax(0,1fr)}
+  .setnav{position:static}
+}
+
 /* The night-mode switch. Three radios drawn as rows so the one that is on
    is readable at a glance — the point of the control is knowing which
    ground you are on, and being able to change it. */
@@ -2331,6 +2602,15 @@ function msgHtml(r,i){
             title="What was removed, and the caveat that comes with it"
             >redacted</button>`:''}
           ${moved?`<span class="tag moved" title="You filed this here, not a rule">moved</span>`:''}
+          ${remindWaiting(r)?`<span class="tag later"
+            title="Put off on ${esc(String((MAIL_LATER[r.id]||{}).at||'')
+              .slice(0,10))}. Only a search shows it before then."
+            >until ${esc(remindShort(MAIL_LATER[r.id].date))}</span>`
+           :(remindLanded(r)?`<span class="tag back"
+            title="You put this off on ${esc(String(MAIL_LATER[r.id].at||'')
+              .slice(0,10))} until ${esc(remindDateText(
+              MAIL_LATER[r.id].date))}. This is it coming back."
+            >back</span>`:'')}
           <span class="when">${esc(r.date)} ${esc(r.time)}</span>
         </div>
         <div class="subj">${withMarks(r.subject)}</div>
@@ -2351,6 +2631,15 @@ function msgHtml(r,i){
             : 'Read the date, time and place out of this and put it in your '
               +'calendar'}">${CAL_ADDED[r.id]?'In calendar':'Calendar'
           }</button>`:''}
+        <button class="act later${remindWaiting(r)?' on':''}"
+          onclick="openRemind(${i})"
+          title="${remindWaiting(r)
+            ? 'Back on '+esc(remindDateText(MAIL_LATER[r.id].date))
+              +' — press to change it or bring it back now'
+            : 'Take this out of the digest until a morning you pick. It '
+              +'comes back in the same place.'}">${remindWaiting(r)
+            ? 'Until '+esc(remindShort(MAIL_LATER[r.id].date)) : 'Remind me'
+          }</button>
         <button class="act rebucket" onclick="openFix(${i})"
           title="Move this to another bucket, and teach the classifier"
           >Wrong bucket?</button>
@@ -2963,6 +3252,411 @@ function downloadFile(name, text, type){
   setTimeout(()=>URL.revokeObjectURL(url), 30000);
 }
 
+/* ---- remind me ---------------------------------------------------------
+
+   "Not now. Bring it back on the 10th." One message goes out of the
+   digest until the morning of the day you pick, and then comes back
+   **where it was** — which costs nothing to arrange, because the digest
+   is sorted by each message's own date inside its bucket. A reminder does
+   not move anything; it only stops hiding it. Coming back to a message
+   that has jumped to the top, out of the order you know it by, is the
+   version of this that would be worse than nothing.
+
+   Stored in data/mailroom.db and not in this browser, for the reason the
+   corrections and the calendar skips are: the laptop that put something
+   off in the evening is often not the machine that reads it back.
+
+   Nothing about it touches a mailbox. The message stays exactly as it
+   is — unread if it was unread — and the page simply does not draw it.
+   ------------------------------------------------------------------------ */
+const REMIND_URL='http://127.0.0.1:8765/mail/remind';
+const REMINDERS_URL='http://127.0.0.1:8765/mail/reminders';
+
+/* Mirrors store.REMINDER_HOUR. Seven is before the day's first fetch at
+   eight, so a message is already back by the time the morning's mail
+   lands beside it. If it changes there it changes here, and the two must
+   agree: this is the hour the page hides until. */
+const REMIND_HOUR=7;
+
+/* Keyed by message id. Baked into the page by the build so the digest is
+   right on the first paint, and refreshed from the store on load — the
+   store is the copy that counts, since the machine that put something off
+   in the evening is often not the one that reads it back. */
+let MAIL_LATER={};
+
+function indexReminders(list){
+  const out={};
+  for(const r of (list||[])) out[r.message_id]=r;
+  return out;
+}
+
+MAIL_LATER=indexReminders(DATA.reminders);
+
+function loadReminders(){
+  return fetch(REMINDERS_URL,{cache:'no-store'})
+    .then(r=>r.ok?r.json():Promise.reject(new Error('HTTP '+r.status)))
+    .then(d=>{
+      MAIL_LATER=indexReminders(d.reminders);
+      render();
+      if(view==='settings') renderSettings();
+    })
+    .catch(()=>{});    /* the page opens and works without the endpoint */
+}
+
+/* The morning a date names, as a local time. Built the long way rather
+   than by parsing a string, because `new Date('2026-09-10')` is UTC and
+   `new Date('2026-09-10T07:00:00')` is local — a difference that shows up
+   as a reminder landing at the wrong hour for half the year. */
+function remindMorning(date){
+  const [y,m,d]=String(date||'').split('-').map(Number);
+  if(!y||!m||!d) return null;
+  return new Date(y, m-1, d, REMIND_HOUR, 0, 0, 0);
+}
+
+function ymdOf(d){
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${
+    String(d.getDate()).padStart(2,'0')}`;
+}
+
+/* Waiting: the morning it names has not arrived yet. This is the only
+   thing that hides a message. Once the morning has passed the reminder
+   stops filtering and becomes a note about why this is back. */
+function remindWaiting(row){
+  const r=MAIL_LATER[row.id];
+  if(!r) return null;
+  const due=remindMorning(r.date);
+  return (due && due>new Date()) ? r : null;
+}
+
+function remindLanded(row){
+  const r=MAIL_LATER[row.id];
+  return (r && !remindWaiting(row)) ? r : null;
+}
+
+function laterCount(){
+  return DATA.rows.filter(r=>remindWaiting(r)).length;
+}
+
+const REMIND_MONTHS=['January','February','March','April','May','June',
+  'July','August','September','October','November','December'];
+const REMIND_SHORT=['Jan','Feb','Mar','Apr','May','Jun',
+  'Jul','Aug','Sep','Oct','Nov','Dec'];
+const REMIND_DAYS=['Sunday','Monday','Tuesday','Wednesday','Thursday',
+  'Friday','Saturday'];
+
+function remindDateText(date){
+  const d=remindMorning(date);
+  if(!d) return String(date||'');
+  const day=REMIND_DAYS[d.getDay()];
+  return `${day} ${d.getDate()} ${REMIND_MONTHS[d.getMonth()]}`;
+}
+
+function remindShort(date){
+  const d=remindMorning(date);
+  if(!d) return String(date||'');
+  return `${d.getDate()} ${REMIND_SHORT[d.getMonth()]}`;
+}
+
+/* A morning already past would bring the message straight back, which
+   looks like the button not working. So those days are not offered, and
+   today stops being offered at seven in the morning. */
+function remindGone(date){
+  const d=remindMorning(date);
+  return !d || d<=new Date();
+}
+
+/* The popup's own state: which month is showing, and what is picked. */
+let PICK={year:0, month:0, chosen:''};
+
+function openRemind(i){
+  const row=DATA.rows[i];
+  if(!row) return;
+  const existing=MAIL_LATER[row.id];
+  const start=(existing && !remindGone(existing.date))
+    ? remindMorning(existing.date) : remindPlus(1);
+  PICK={year:start.getFullYear(), month:start.getMonth(),
+        chosen:(existing && !remindGone(existing.date)) ? existing.date : ''};
+
+  const actions=[{label:'Remind me', cls:'primary',
+                  fn:()=>saveRemind(row)}];
+  if(existing) actions.push({label:'Bring it back now',
+                             fn:()=>clearRemind(row.id, row.subject)});
+  actions.push({label:'Cancel', safe:true});
+
+  askModal('Remind me about this',
+    `<p class="hint" style="display:block;margin:0 0 12px">This message
+       leaves the digest until the morning of the day you pick, and comes
+       back in the same place — same bucket, same order. Nothing is sent,
+       nothing is marked read, and the message itself is not touched.</p>
+     ${existing ? `<p class="hint" style="display:block;margin:0 0 12px">
+       ${remindGone(existing.date)
+         ? `It came back on <b>${esc(remindDateText(existing.date))}</b>.
+            Picking a date puts it off again.`
+         : `Currently due back <b>${esc(remindDateText(existing.date))}</b>.`}
+       </p>`:''}
+     <div class="rmquick">${remindQuickHtml()}</div>
+     <div class="rmcal" id="rmcal">${remindCalHtml()}</div>
+     <p class="rmsum" id="rmsum">${remindSummary()}</p>`,
+    actions, null, {wide:false});
+}
+
+/* Days from today, at whatever hour — only the date is used. */
+function remindPlus(days){
+  const d=new Date();
+  d.setHours(REMIND_HOUR,0,0,0);
+  d.setDate(d.getDate()+days);
+  return d;
+}
+
+function remindNextWeekday(target){
+  const d=remindPlus(1);
+  while(d.getDay()!==target) d.setDate(d.getDate()+1);
+  return d;
+}
+
+/* The four or five answers that cover most of "not now". Written out as
+   dates rather than as rules, so what the chip does is what the grid then
+   shows highlighted — one thing being picked, in two places. */
+function remindQuickHtml(){
+  /* Four, so they sit on one row at the width of the dialog. Anything
+     further out is one press of the month arrow, which is what the grid
+     underneath is for. */
+  const opts=[['Tomorrow', remindPlus(1)],
+              ['Saturday', remindNextWeekday(6)],
+              ['Monday', remindNextWeekday(1)],
+              ['In a week', remindPlus(7)]];
+  const seen={};
+  return opts.filter(([,d])=>{
+    const iso=ymdOf(d);
+    if(seen[iso]) return false;    /* on a Friday, tomorrow IS Saturday */
+    seen[iso]=1; return true;
+  }).map(([label,d])=>{
+    const iso=ymdOf(d);
+    return `<button class="rmq${PICK.chosen===iso?' on':''}"
+      onclick="remindPick('${iso}')">${esc(label)}
+      <span>${esc(remindShort(iso))}</span></button>`;
+  }).join('');
+}
+
+function remindCalHtml(){
+  const first=new Date(PICK.year, PICK.month, 1);
+  const lead=(first.getDay()+6)%7;                 /* weeks start Monday */
+  const days=new Date(PICK.year, PICK.month+1, 0).getDate();
+  const now=today();
+  let cells='';
+  for(let n=0;n<lead;n++) cells+='<span class="rmpad"></span>';
+  for(let d=1;d<=days;d++){
+    const iso=ymdOf(new Date(PICK.year, PICK.month, d));
+    const gone=remindGone(iso);
+    cells+=`<button class="rmday${PICK.chosen===iso?' on':''}${
+      iso===now?' today':''}"${gone?' disabled title="That morning has '
+      +'already gone by"':''} onclick="remindPick('${iso}')">${d}</button>`;
+  }
+  return `<div class="rmtop">
+      <button class="rmnav" onclick="remindMonth(-1)"
+        title="The month before">&lsaquo;</button>
+      <b>${REMIND_MONTHS[PICK.month]} ${PICK.year}</b>
+      <button class="rmnav" onclick="remindMonth(1)"
+        title="The month after">&rsaquo;</button>
+    </div>
+    <div class="rmdow">${['Mon','Tue','Wed','Thu','Fri','Sat','Sun']
+      .map(d=>`<span>${d}</span>`).join('')}</div>
+    <div class="rmgrid">${cells}</div>`;
+}
+
+function remindSummary(){
+  if(!PICK.chosen) return 'Pick a day. It comes back that morning, at '
+    + String(REMIND_HOUR).padStart(2,'0') + ':00.';
+  return `Back on <b>${esc(remindDateText(PICK.chosen))}</b>, at ${
+    String(REMIND_HOUR).padStart(2,'0')}:00 — before the day's first fetch.`;
+}
+
+function remindMonth(step){
+  const d=new Date(PICK.year, PICK.month+step, 1);
+  PICK.year=d.getFullYear(); PICK.month=d.getMonth();
+  remindRedraw();
+}
+
+function remindPick(iso){
+  if(remindGone(iso)) return;
+  PICK.chosen=iso;
+  const d=remindMorning(iso);
+  PICK.year=d.getFullYear(); PICK.month=d.getMonth();
+  remindRedraw();
+}
+
+/* Redrawn in place rather than by reopening the dialog, so the month you
+   are looking at and the focus you have do not jump. */
+function remindRedraw(){
+  const cal=document.getElementById('rmcal');
+  if(cal) cal.innerHTML=remindCalHtml();
+  const quick=document.querySelector('.rmquick');
+  if(quick) quick.innerHTML=remindQuickHtml();
+  const sum=document.getElementById('rmsum');
+  if(sum) sum.innerHTML=remindSummary();
+}
+
+function saveRemind(row){
+  if(!PICK.chosen){
+    notify('No day picked', 'Nothing was put off — pick a day in the '
+      + 'calendar and press Remind me.', {kind:'bad'});
+    return;
+  }
+  const date=PICK.chosen;
+  postRemind({id:row.id, date:date, subject:row.subject, sender:row.email})
+    .then(()=>{
+      render();
+      notify('Put off until '+remindShort(date),
+        (row.subject||'(no subject)')+'\nBack on '+remindDateText(date)
+        +' at '+String(REMIND_HOUR).padStart(2,'0')+':00, in the same place.',
+        {kind:'ok', action:{label:'Undo', fn:t=>{
+          dropToast(t); clearRemind(row.id, row.subject, true);
+        }}});
+    })
+    .catch(exc=>notify('Not put off', String(exc.message||exc)
+      + '\n\nThe message is still in the digest.', {kind:'bad'}));
+}
+
+function clearRemind(id, subject, quiet){
+  return postRemind({id:id, clear:true})
+    .then(()=>{
+      render();
+      if(view==='settings') renderSettings();
+      if(!quiet) notify('Reminder cleared',
+        (subject||'That message')+'\nBack in the digest now.', {kind:'ok'});
+    })
+    .catch(exc=>notify('Reminder unchanged', String(exc.message||exc),
+      {kind:'bad'}));
+}
+
+function postRemind(body){
+  return fetch(REMIND_URL,{method:'POST', cache:'no-store',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(body)})
+    .then(r=>r.json().catch(()=>({})).then(d=>{
+      if(!r.ok||!d.ok) throw new Error(d.error||('HTTP '+r.status));
+      MAIL_LATER=indexReminders(d.reminders);
+      return d;
+    }));
+}
+
+/* ---- the list of them, in Settings -------------------------------------
+   A reminder you cannot find is mail you have lost. Everything put off is
+   listed here with the day it comes back, whether or not the message is
+   still inside the digest window — the subject and the sender are stored
+   with the reminder, so the list stays readable even for a message the
+   archive has aged past.
+
+   Rows are addressed by their position in REMIND_ROWS rather than by
+   message id: an id is somebody else's string, full of angle brackets and
+   quotes, and building an onclick out of one is how a quote in a header
+   becomes a broken button. */
+let REMIND_ROWS=[];
+
+function remindAll(){
+  return Object.keys(MAIL_LATER).map(id=>MAIL_LATER[id])
+    .sort((a,b)=>String(a.due||'').localeCompare(String(b.due||'')));
+}
+
+function remindWaitingList(){
+  const now=new Date();
+  return remindAll().filter(r=>{
+    const due=remindMorning(r.date);
+    return due && due>now;
+  });
+}
+
+function remindLandedList(){
+  const now=new Date();
+  return remindAll().filter(r=>{
+    const due=remindMorning(r.date);
+    return !due || due<=now;
+  }).reverse();                    /* the most recent to land, first */
+}
+
+/* Two lines, because a subject is not a name: the subject and its date on
+   the first, who it was from and when you put it off on the second. The
+   date tag and the button hold the right-hand column on both, so the two
+   lists still line up down the page. */
+function remindRow(r,n,back){
+  const when=back
+    ? `came back ${esc(r.date)}`
+    : `${esc(r.date)} · ${esc(whenText(r.date))}`;
+  const subject=String(r.subject||'(no subject)');
+  return `<div class="remrow two">
+    <span class="rl"><b title="${esc(subject)}">${esc(subject)}</b>
+      <span class="rsub">${r.sender?esc(r.sender)+' · ':''}put off ${
+        esc(String(r.at||'').slice(0,10))}</span></span>
+    <span class="wtag">${when}</span>
+    <button class="btn" onclick="clearRemindAt(${n})">${
+      back?'Clear':'Bring it back'}</button>
+  </div>`;
+}
+
+/* The dates put on people. Same shape as the list below it, because they
+   are the same promise made about two different things. */
+function contactReminderList(){
+  const gone=absorbed();
+  return baseContacts().map(merged)
+    .filter(c=>!DELETED.has(c.id) && !gone.has(c.id) && c.follow_up)
+    .sort((a,b)=>String(a.follow_up).localeCompare(String(b.follow_up)));
+}
+
+function contactRemindersHtml(){
+  const rows=contactReminderList();
+  if(!rows.length) return `<p class="hint" style="display:block">No contact
+    has a date on it. Open one and set <b>Reminder</b> in the panel.</p>`;
+  return rows.map(c=>{
+    const due=isDue(c.follow_up);
+    const sent=c.last_sent;
+    return `<div class="remrow">
+      <span class="rl"><a href="#" onclick="goContact('${esc(c.id)}');
+          return false;" title="Open this contact beside what you are
+          looking at">${esc(contactLabel(c))}</a>${
+        c.company?` <span class="rsub">${esc(c.company)}</span>`:''}</span>
+      <span class="wtag${due?' due':''}">${esc(c.follow_up)} · ${
+        esc(whenText(c.follow_up))}</span>
+      <button class="btn" onclick="openLastMail('${esc(c.id)}')"${
+        sent&&sent.id?'':' disabled'}
+        title="${sent&&sent.id
+          ? 'Open the last mail you sent them — '+esc(sentWhen(sent.date))
+            +(sent.subject?', '+esc(sent.subject):'')
+          : 'Nothing in the archive was ever sent to this address'
+        }">Open mail</button>
+      <button class="btn" onclick="reminderDone('${esc(c.id)}')"
+        title="Clear the date. Only the reminder goes.">Done</button>
+    </div>`;
+  }).join('');
+}
+
+/* From a line in Settings to the contact itself — and no further. The
+   panel docks beside whatever tab you are on when it is not the CRM one,
+   which is the whole point: you came here to check a reminder, not to be
+   moved to another tab and have to find your way back. */
+function goContact(id){
+  guard(()=>openContact(id));
+}
+
+function remindersHtml(){
+  const waiting=remindWaitingList();
+  const landed=remindLandedList();
+  REMIND_ROWS=waiting.concat(landed);
+  if(!REMIND_ROWS.length) return `<p class="hint" style="display:block">
+    Nothing is put off. Press <b>Remind me</b> on a message and pick a
+    day.</p>`;
+  return `${waiting.length
+      ? waiting.map((r,n)=>remindRow(r,n,false)).join('')
+      : `<p class="hint" style="display:block">Nothing is waiting — every
+          reminder set has already come back.</p>`}
+    ${landed.length ? `<p class="rmdone">Already back in the digest</p>`
+      + landed.map((r,n)=>remindRow(r,waiting.length+n,true)).join('') : ''}`;
+}
+
+function clearRemindAt(n){
+  const r=REMIND_ROWS[n];
+  if(r) clearRemind(r.message_id, r.subject);
+}
+
 function replyBlock(r,i){
   return `<div class="reply" onclick="event.stopPropagation()">
     <div class="rlbl">Your reply</div>
@@ -3287,7 +3981,12 @@ function render(){
   const q=((mbox&&mbox.value)||'').trim().toLowerCase();
   /* Everything below counts the search, not the archive: a bucket heading
      saying 12 above three rows is the page arguing with itself. */
-  const pool=DATA.rows.filter(r=>mailMatches(r,q));
+  /* A search still finds what is put off — "where did that go" is the
+     one question hiding something has to be able to answer. Everywhere
+     else it is simply not drawn, and every count below is taken from this
+     line, so nothing on the page counts mail you have deferred. */
+  const pool=DATA.rows.filter(r=>mailMatches(r,q) && (q || !remindWaiting(r)));
+  const later=laterCount();
   const live=pool.filter(r=>!HANDLED.has(r.id));
   const shown=live.filter(r=>!off.has(bucketOf(r)));
   const need=live.filter(r=>bucketOf(r)==='needsyou').length;
@@ -3302,7 +4001,10 @@ function render(){
        : `<b>Nothing matches</b> &ldquo;${esc(q)}&rdquo;.`)
     : (live.length
        ? `<b>${need} ${need===1?'thread needs':'threads need'} you.</b> ${unread} unread in what you are showing.`
-       : `<b>Nothing left.</b> All ${DATA.rows.length} messages are handled.`);
+       : (later
+          ? `<b>Nothing waiting.</b> ${DATA.rows.length-later} handled, `
+            + `${later} put off until later.`
+          : `<b>Nothing left.</b> All ${DATA.rows.length} messages are handled.`));
   /* The most useful number on the page: how much of this was written by a
      person. Sender-declared via List-Unsubscribe, not guessed. */
   const human=DATA.rows.filter(r=>!r.bulk).length;
@@ -3312,6 +4014,9 @@ function render(){
     : `${s.total} inbox messages across ${(s.accounts||[]).length||'all'} accounts. `+
       `<b>${human} written by a person</b>, ${s.total-human} declare themselves `+
       `as list mail.`;
+  if(later && !q) document.getElementById('sub').innerHTML +=
+    ` <b>${later} put off</b> until a morning you picked`
+    + `, listed under Settings &rarr; Reminders.`;
 
 
   /* Click goes to the bucket. Hiding it is the dot, which is a separate
@@ -3460,12 +4165,22 @@ function healthItems(){
     out.push({cls:'warn', label:`This page is ${days>=1
       ? `${days} day${days===1?'':'s'}` : `${Math.round(age)} hours`} old`});
   }
-  const bad=(s.accounts_detail||[]).filter(a=>!a.ok);
+  const detail=s.accounts_detail||[];
+  const bad=detail.filter(a=>!a.ok&&!a.pending_setup);
   if(bad.length) out.push({cls:'bad',
-    label:`${bad.length} of ${(s.accounts_detail||[]).length} accounts did `
-        + `not fetch`,
+    label:`${bad.length} of ${detail.length} accounts did not fetch`,
     lines:bad.map(a=>`${a.key} ${a.address||''} — `
       + String(a.error||'failed').replace(/^\w*Error:\s*/,''))});
+  /* A mailbox added to the roster and never signed into. Not `bad`: no
+     mail is missing, because none was ever available from it — it is a
+     to-do with a command attached, and it opens folded like every other
+     warning rather than shouting on each load. */
+  const unset=detail.filter(a=>!a.ok&&a.pending_setup);
+  if(unset.length) out.push({cls:'warn',
+    label:`${unset.length} mailbox${unset.length===1?'':'es'} `
+        + `waiting to be set up`,
+    lines:unset.map(a=>`${a.key} ${a.address||''} — sign in once with `
+      + `./venv/bin/python fetch_mail.py --only ${a.key}`)});
   const warned=(s.accounts_detail||[])
     .filter(a=>a.ok&&(a.warnings||[]).length);
   if(warned.length){
@@ -3550,12 +4265,32 @@ function renderReminders(){
     const el=document.createElement('div');
     el.className='toast rem';
     el.id='rem-'+c.id;
+    /* The name opens the contact, docked on the right, so the toast can
+       stay where it is; the last mail you sent them is its own button.
+       They were one link at first — the name opened Mail — and the card
+       was reachable only through New date, which is not what "who is
+       this?" wants (asked for 2026-09-11). Same two gestures as the row
+       in Settings → Reminders, so a name means one thing everywhere.
+
+       Open mail is disabled, not hidden, with nothing ever sent to that
+       address: a button that comes and goes makes the toast a different
+       shape for every person, and the title says why it is grey. */
+    const sent=c.last_sent;
+    const canMail=!!(sent&&sent.id);
     el.innerHTML=`<div class="tt">Reminder
         <span class="rwhen">${esc(whenText(c.follow_up))}</span></div>
-      <div class="tx"><a href="#" onclick="goToContact('${esc(c.id)}');
-          return false;">${esc(contactLabel(c))}</a>${
+      <div class="tx"><a href="#" onclick="goContact('${esc(c.id)}');return false;"
+             title="Open this contact beside what you are looking at">${
+             esc(contactLabel(c))}</a>${
         c.company?` &middot; ${esc(c.company)}`:''}</div>
       <div class="tact">
+        <button class="tbtn" onclick="openLastMail('${esc(c.id)}')"${
+          canMail?'':' disabled'}
+          title="${canMail
+            ? 'Open the last mail you sent them — '+esc(sentWhen(sent.date))
+              +(sent.subject?', '+esc(sent.subject):'')
+            : 'Nothing in the archive was ever sent to this address'
+          }">Open mail</button>
         <button class="tbtn" onclick="reminderDone('${esc(c.id)}')"
           title="Clear the date. Only the reminder goes; the contact is
                  untouched.">Done</button>
@@ -3581,10 +4316,66 @@ function patchContact(id,patch){
   if(added){ Object.assign(added,patch); return saveJson(ADD_KEY,ADDED); }
   const base=byId[id]||{};
   const next=Object.assign({}, EDITS[id]||{}, patch);
+  /* Structurally, not by reference: a list put back exactly as it was —
+     undoing a rejected candidate — is not a change, and leaving it in
+     EDITS would report the contact as edited and apply an identical
+     value. Same rule edit() uses, so the two agree about what "changed"
+     means. */
   for(const k of Object.keys(patch))
-    if((base[k]||'')===(patch[k]||'')) delete next[k];
+    if(sameField(base[k], patch[k])) delete next[k];
   if(Object.keys(next).length) EDITS[id]=next; else delete EDITS[id];
   return saveJson(EDIT_KEY,EDITS);
+}
+
+/* Setting a date from the panel's standard view. It writes through with
+   patchContact — the same call Done uses — because this mode has no Save
+   button and a date that sat unsaved in a draft nobody could see would be
+   a reminder you think you set and never get.
+
+   The empty string is a clear, which is what the date box gives back when
+   it is emptied and what the Clear button sends. */
+function setContactReminder(value){
+  const id=current;
+  if(!id) return;
+  const was=(merged(byId[id]||{}).follow_up)||'';
+  const now=String(value||'');
+  if(now===was) return;
+  const ok=patchContact(id,{follow_up:now});
+  delete draft.follow_up;
+  reindex(); drawContact(); renderCrm(); renderReminders();
+  if(view==='settings') renderSettings();
+  if(!ok){
+    notify('Could not save','This browser refused to write to localStorage, '
+      + 'so the change is in memory only.',{kind:'bad'});
+    return;
+  }
+  notify(now?'Reminder set':'Reminder cleared',
+    contactLabel(merged(byId[id]||{}))
+    + (now?'\n'+now+' — '+whenText(now):'\nNo date on them now.'),
+    {kind:'ok', action:{label:'Undo', fn:t=>{
+      dropToast(t);
+      patchContact(id,{follow_up:was});
+      reindex(); drawContact(); renderCrm(); renderReminders();
+      if(view==='settings') renderSettings();
+    }}});
+}
+
+/* The last mail you sent them, opened in Mail.app.
+
+   The id is put on the contact at build time by attach_last_sent(), out
+   of the sent half of the archive — six months of it, not the fortnight
+   the digest shows. openInMail is the same one-line hop the digest rows
+   use; nothing is read, written or marked, it is a URL handed to Mail. */
+function openLastMail(id){
+  const c=merged(byId[id]||{});
+  const sent=c.last_sent;
+  if(!sent||!sent.id){
+    notify('Nothing to open',
+      contactLabel(c)+'\nNo mail to this address in the archive.',
+      {kind:'bad'});
+    return;
+  }
+  openInMail(sent.id);
 }
 
 /* Done clears the date and nothing else. It is one press with no dialog,
@@ -3596,6 +4387,7 @@ function reminderDone(id){
   const ok=patchContact(id,{follow_up:''});
   if(id===current){ delete draft.follow_up; drawContact(); }
   reindex(); renderCrm(); renderReminders();
+  if(view==='settings') renderSettings();
   if(!ok){
     notify('Could not save','This browser refused to write to localStorage, '
       + 'so the change is in memory only.',{kind:'bad'});
@@ -3611,9 +4403,10 @@ function reminderDone(id){
 }
 
 /* New date lands on the job rather than beside it: the CRM tab, this
-   contact, the panel already in edit, the field scrolled to and the
-   calendar open. Opening the contact in view mode with the field three
-   sections down was four clicks to do the one thing the button is for.
+   contact, the field scrolled to and the calendar open. It used to have
+   to open the form to get there, which was four clicks to do the one
+   thing the button is for; the date is in the panel's standard view now,
+   so it is two.
 
    guard() first, because switching contacts with an unsaved draft is
    exactly what it exists to catch — and it runs the rest synchronously,
@@ -3622,7 +4415,9 @@ function reminderNew(id){
   guard(()=>{
     if(view!=='crm') show('crm');
     if(id!==current) openContact(id);
-    if(panelMode!=='edit') enterEdit();
+    /* No enterEdit any more: the date lives in the panel's standard view,
+       which is what this button used to have to dig through the form to
+       reach. */
     const el=document.getElementById('f_follow_up');
     if(!el) return;
     el.scrollIntoView({block:'center'});
@@ -4365,7 +5160,7 @@ let DELETED = new Set(loadJson(DEL_KEY,[]));
 let PREFS = Object.assign({density:'comfortable',showEvidence:true,
                            showHandled:false,healthOff:[],
                            autoOpenings:true,htmlLinks:true,
-                           appearance:'light'},
+                           appearance:'light',settingsOpen:[]},
                           loadJson(PREF_KEY,{}));
 
 /* ---- night mode ----
@@ -4888,7 +5683,7 @@ function liveCounts(){
     total: live.length,
     with_email: live.filter(c=>c.email).length,
     confirmed: live.filter(c=>c.confirmed).length,
-    with_candidates: live.filter(c=>(c.candidates||[]).length).length,
+    with_candidates: live.filter(c=>openCandidates(c).length).length,
     added: live.filter(c=>c._added).length,
     stored: DATA.contacts.length,
   };
@@ -5086,7 +5881,7 @@ function passesFilter(c,f){
   if(ABSORBED.has(c.id)) return false;
   if(f==='added')       return !!c._added;
   if(f==='merged')      return MERGES.some(m=>m.into===c.id);
-  if(f==='candidates')  return (c.candidates||[]).length>0;
+  if(f==='candidates')  return openCandidates(c).length>0;
   if(f==='met')         return !!c.meetings;
   if(f==='chat')        return !!c.whatsapp;
   if(f==='profile')     return !!c.profile;
@@ -5150,6 +5945,10 @@ function renderCrm(){
   shown.sort(sorter());
   visible = shown.map(c=>c.id);
 
+  /* One class on the list, because the header and the rows share one
+     grid definition and both have to gain the column together. */
+  const rem=remindersShowing();
+  document.getElementById('clist').classList.toggle('withrem', rem);
   document.getElementById('clist').innerHTML = (shown.length ? colHead() : '')
     + (shown.length
     ? shown.map(c=>`<div class="crow${current===c.id?' sel':''}${
@@ -5164,6 +5963,9 @@ function renderCrm(){
         <span class="nm">${esc(contactLabel(c))}</span>
         <span class="co">${esc(c.company||'')}</span>
         <span class="ad${c.email?'':' none'}">${esc(c.email||'no address')}</span>
+        ${rem?`<span class="rm${isDue(c.follow_up)?' due':''}">${
+          c.follow_up?esc(c.follow_up)+' <i>'+esc(whenText(c.follow_up))+'</i>'
+                     :'—'}</span>`:''}
         <span class="st">
           ${DELETED.has(c.id)?'<span class="gone-tag">deleted</span>':''}
           ${c._added?'<span class="new-tag">new</span>':''}
@@ -5235,6 +6037,8 @@ const SORT_KEYS={
   co:     c=>(c.company||'￿').toLowerCase(),
   ad:     c=>(c.email||'￿').toLowerCase(),
   st:     c=>-((c.meetings||{}).count||0),
+  /* Soonest first, and the ones with no date last rather than first. */
+  rem:    c=>c.follow_up||'￿',
   tick:   c=>(c.confirmed?0:1),
 };
 
@@ -5258,7 +6062,17 @@ function sortBy(key){
   renderCrm();
 }
 
+/* Filtering to reminders and then not showing the dates was asking which
+   of the two questions you meant. The column appears for those two
+   filters only: everywhere else it is an empty column on 200 rows. */
+function remindersShowing(){
+  const f=document.getElementById('filter');
+  const value=f?f.value:'';
+  return value==='due' || value==='followup';
+}
+
 function colHead(){
+  const rem=remindersShowing();
   const th=(key,label,cls)=>{
     const on=SORT.key===key;
     return `<button class="so${on?' on':''} ${cls||''}" onclick="sortBy('${key}')"
@@ -5280,6 +6094,7 @@ function colHead(){
     ${th('name','Name')}
     ${th('co','Company','co')}
     ${th('ad','Address')}
+    ${rem?th('rem','Reminder','rm'):''}
     ${th('st','Status','st')}
   </div>`;
 }
@@ -5321,6 +6136,13 @@ function syncHeaderOffset(){
     '--hdr', h.getBoundingClientRect().height + 'px');
 }
 window.addEventListener('resize', syncHeaderOffset);
+/* The header used to be a pixel shorter on Settings, where there is no
+   search box, so --hdr was a pixel stale after a tab switch and the
+   panel's header rule sat a pixel below the page header's. That is fixed
+   in the stylesheet — `header` has a min-height — rather than by
+   measuring more often: one height across the app is a thing you can
+   read, and a measurement that has to be re-run on every tab change is a
+   thing that will be forgotten on the next one. */
 /* Re-measure once webfonts have settled: a font swap changes the header's
    height after first paint, and a stale offset shows as a sliver of row
    above the column header. */
@@ -5924,12 +6746,6 @@ function editFields(c,isNew,listField){
   h+='<div class="fsec">Filing</div>';
   h+=field('stage','Stage',c.stage,
     'Free text from the sheet. Nothing branches on it.');
-  h+=`<div class="f${draft.follow_up!==undefined?' changed':''}">
-    <label for="f_follow_up">Remind me on</label>
-    <input type="date" id="f_follow_up" value="${esc(c.follow_up||'')}"
-      onclick="openPicker(this)"
-      onchange="edit('follow_up',this.value)">
-    <div class="hint">${reminderHint(c.follow_up)}</div></div>`;
   /* A button rather than a checkbox. Confirming is an act you perform on a
      contact, and every other act in this panel is a button; the state also
      belongs on the control's face, which a 16px box beside a sentence never
@@ -6020,6 +6836,32 @@ function addressRows(c){
   return rows;
 }
 
+/* Addresses this contact already has, the unsaved ones included: while a
+   contact is open the draft is what the panel is showing, and a candidate
+   accepted a second ago must not still be offered. */
+function heldAddresses(c){
+  const live=c.id===current;
+  const from=k=>(live && draft[k]!==undefined) ? draft[k] : c[k];
+  const all=splitAddresses(from('email')).slice();
+  (from('alternate_emails')||[]).forEach(a=>
+    splitAddresses(a).forEach(x=>all.push(x)));
+  return new Set(all.map(lower).filter(Boolean));
+}
+
+/* The candidates still worth offering.
+
+   One the contact already holds is not a proposal, it is the address
+   itself — and offering it is how **Use this address** came to look
+   broken: accepting set `email` to what `email` already was, edit() saw
+   no change, and nothing happened because there was nothing to do. Six
+   contacts in the store were showing one, three of them showing nothing
+   else. Filtering here rather than at build time means a candidate
+   accepted a moment ago disappears with the same press. */
+function openCandidates(c){
+  const held=heldAddresses(c);
+  return (c.candidates||[]).filter(k=>k.email && !held.has(lower(k.email)));
+}
+
 function addressField(c,isNew){
   const rows=addressRows(c);
   for(let i=0;i<EXTRA_ADDR;i++) rows.push({address:'',tag:''});
@@ -6030,7 +6872,7 @@ function addressField(c,isNew){
     ? 'The primary is the address a reply goes to. Tag them anything you '
       + 'like — what you type here is suggested on every other contact.'
     : (isNew ? 'Optional, but then give it a name.'
-       : ((c.candidates||[]).length
+       : (openCandidates(c).length
           ? 'Empty. Accept a candidate below, or type one.'
           : 'Empty. Type one if you know it.'));
   return `<div class="f${changed?' changed':''}" id="f_addresses">
@@ -6168,8 +7010,20 @@ function viewFields(c){
   if(c.confirmed) tags.push('<span class="vtag on">confirmed</span>');
   if(tags.length) row('Filed', tags.join(''));
 
-  if(c.follow_up) row('Reminder',
-    `${esc(c.follow_up)} <span class="at">${reminderHint(c.follow_up)}</span>`);
+  /* The reminder is a control here rather than a line of text, and it is
+     here rather than in the form. Setting a date on a person is an act,
+     like Confirmed and like Remind me on a message — pressing Edit,
+     scrolling to Filing and pressing Save was four steps for a date. It
+     writes straight through: there is no Save button in this mode and
+     there should not need to be one. */
+  row('Reminder', `<div class="vrem">
+    <input type="date" id="f_follow_up" value="${esc(c.follow_up||'')}"
+      onclick="openPicker(this)"
+      onchange="setContactReminder(this.value)">
+    ${c.follow_up?`<button class="fixb"
+      onclick="setContactReminder('')">Clear</button>`:''}
+    <span class="at">${esc(reminderHint(c.follow_up))}</span>
+  </div>`, 'multi');
   if(c.notes) row('Notes', esc(c.notes).replace(/\n/g,'<br>'),'multi');
 
   h += rows.length ? `<dl style="margin:0">${rows.join('')}</dl>`
@@ -6178,7 +7032,7 @@ function viewFields(c){
 
   /* Candidate addresses are an edit, so the button lives in edit mode; say
      they are there rather than hiding the fact. */
-  const cands=(c.candidates||[]).length;
+  const cands=openCandidates(c).length;
   if(cands && !c.email)
     h+=`<div class="vempty">${cands} candidate
       ${cands===1?'address':'addresses'} waiting — press Edit to accept one.
@@ -6211,12 +7065,13 @@ function drawContact(){
   if(!isNew && c.whatsapp) html+=chatBlock(c);
 
 
-  if((c.candidates||[]).length && (panelMode==='edit'||isNew)){
-    html+=`<div class="ro"><b>${c.candidates.length} candidate
-      ${c.candidates.length===1?'address':'addresses'}</b>
+  const cands=openCandidates(c);
+  if(cands.length && (panelMode==='edit'||isNew)){
+    html+=`<div class="ro"><b>${cands.length} candidate
+      ${cands.length===1?'address':'addresses'}</b>
       <p style="margin:4px 0 10px;font-size:13px">Accepting one sets the primary
       address. Nothing is sent, and the archive is unchanged.</p>`;
-    c.candidates.forEach(k=>{
+    cands.forEach(k=>{
       const span=(k.first_seen||k.last_seen)
         ? `${(k.first_seen||'?').slice(0,10)} → ${(k.last_seen||'?').slice(0,10)}` : '';
       html+=`<div class="cand">
@@ -6227,6 +7082,9 @@ function drawContact(){
         ${(k.evidence||[]).length?`<div style="color:var(--muted);margin-top:3px">${
           esc(k.evidence.join(' / '))}</div>`:''}
         <button onclick="acceptCandidate('${esc(k.email)}')">Use this address</button>
+        <button class="cdrop" title="Not this person. Takes the card away
+          and, when you apply, takes it out of the store."
+          onclick="rejectCandidate('${esc(k.email)}')">Not them</button>
       </div>`;
     });
     html+='</div>';
@@ -6331,17 +7189,23 @@ function canon(v){
   return null;
 }
 
+/* Does this value differ from the stored one? Structured values compare
+   canonically; everything else compares as it reads, with the several
+   flavours of empty treated as one. */
+function sameField(original, stored){
+  const structured=canon(original)!==null || canon(stored)!==null;
+  return structured
+    ? canon(original)===canon(stored)
+      || (isEmptyish(original) && isEmptyish(stored))
+    : (original||'')===(stored||'') || original===stored;
+}
+
 function edit(key,value){
   const base=byId[current];
   let stored=value;
   if(key==='phone'||key==='links')
     stored=String(value).split(',').map(s=>s.trim()).filter(Boolean);
-  const original=base[key];
-  const structured=canon(original)!==null || canon(stored)!==null;
-  const same=structured
-    ? canon(original)===canon(stored)
-      || (isEmptyish(original) && isEmptyish(stored))
-    : (original||'')===(stored||'') || original===stored;
+  const same=sameField(base[key], stored);
   if(same) delete draft[key]; else draft[key]=stored;
   const el=document.getElementById('f_'+key);
   if(el&&el.closest('.f')) el.closest('.f').classList.toggle('changed',!same);
@@ -6378,6 +7242,33 @@ function acceptCandidate(address){
   commitAddresses([{address:address, tag:(c.email_tags||{})[lower(address)]||''}]
     .concat(rows));
   drawContact();
+}
+
+/* Rejecting one. The matcher proposed an address and you are saying no,
+   which is a fact about the contact and belongs on the contact — so it is
+   an ordinary edit to the candidate list, folded into the store by
+   apply_edits.py like every other one. Nothing else in the panel would
+   have survived a rebuild.
+
+   It writes through rather than waiting for Save: tidying a card is not
+   something you want to have to remember to confirm, and it is undoable
+   from the toast while you are still looking at it. */
+function rejectCandidate(address){
+  const id=current;
+  const c=merged(byId[id]||{});
+  const was=(c.candidates||[]).slice();
+  const kept=was.filter(k=>lower(k.email)!==lower(address));
+  if(kept.length===was.length) return;
+  patchContact(id,{candidates:kept});
+  delete draft.candidates;
+  reindex(); drawContact(); renderCrm();
+  notify('Candidate removed', address+'\nGone from '+contactLabel(c)
+    + '. It leaves the store when you apply.',
+    {kind:'ok', action:{label:'Undo', fn:t=>{
+      dropToast(t);
+      patchContact(id,{candidates:was});
+      reindex(); drawContact(); renderCrm();
+    }}});
 }
 
 function updateDrawerState(){
@@ -7221,36 +8112,64 @@ function setPref(key,value){
   if(key==='showHandled') render(); else renderSettings();
 }
 
-/* ---- settings ---- */
-function renderSettings(){
+/* ---- settings ----------------------------------------------------------
+
+   Thirteen cards down one column, and the only way to find a control was
+   to remember roughly how far down it lived. So: the list of everything
+   on the left, one line each with the number that says whether it wants
+   looking at, and the bodies folded on the right.
+
+   Two gestures, and they are deliberately different. A heading folds its
+   own section and leaves the rest alone, for when you want two things
+   open side by side. A line in the list on the left is "take me there" —
+   it opens that one and folds the others, so the overview comes back
+   rather than turning into the same long column by the fourth click.
+
+   Which sections are open is a preference like any other, kept in
+   PREFS.settingsOpen. Nothing is open the first time: the point of the
+   list is being able to see the whole of Settings at once.
+
+   `sec`/`expanded`, never `open` — a class name a browser extension also
+   styles is an hour of debugging a rule that is not there. The digest
+   card is `expanded` for the same reason. */
+
+function settingsSections(){
   const s=DATA.stats, m=s.contacts||{}, f=s.files||{};
   const lc=liveCounts();
   const age=fetchAgeHours();
   const edits=Object.keys(EDITS).length;
+  const localWork=edits+ADDED.length+MERGES.length+DELETED.size;
   const accounts=(s.accounts||[]);
-  document.getElementById('settings').innerHTML = `
-    <div class="card">
-      <h3>Source data</h3>
-      <p>Fixed when the page was generated. Re-run
-         <code class="path">build_app.py</code> to refresh.</p>
-      <dl class="kv">
-        <dt>Fetched</dt><dd>${esc(String(s.fetched_at||'').slice(0,16).replace('T',' '))}</dd>
-        <dt>Fetch complete</dt><dd>${s.complete?'yes — all accounts succeeded':'NO — an account failed'}</dd>
-        <dt>Accounts</dt><dd>${accounts.length||'—'}</dd>
-        <dt>Messages</dt><dd>${s.total} inbox, ${s.unread} unread</dd>
-        <dt>Distinct senders</dt><dd>${s.distinct_senders}</dd>
-        <dt>Messages file</dt><dd><code class="path">${esc(f.messages||'')}</code></dd>
-        <dt>Contacts file</dt><dd><code class="path">${esc(f.contacts||'')}</code></dd>
-        <dt>Redaction</dt><dd>${s.redacted_messages
-          ? `patterns matched in ${s.redacted_messages} of ${s.total}`
-          : `no patterns matched in ${s.total}`} <span class="hint"
-          style="display:inline">— best-effort matching, not a guarantee.
-          Unlabelled secrets can pass through.</span></dd>
-      </dl>
-    </div>
+  return [
+    {id:'reminders', title:'Reminders', badge:`${
+       contactReminderList().length + remindWaitingList().length} waiting`, body:`
+      <p>Everything you have asked to be brought back, in one place: dates
+         you put on people, and mail you put off. Both are here because
+         both answer the same question — <b>what have I told myself to
+         come back to?</b> — and having to look in two places for that is
+         how one of them gets forgotten.</p>
 
-    <div class="card">
-      <h3>Handled</h3>
+      <div class="remgroup">People</div>
+      <p>A date on a contact. It shows as a reminder on the left on the
+         day, and stays there until you press Done or set another.</p>
+      ${contactRemindersHtml()}
+
+      <div class="remgroup">Mail</div>
+      <p>A message taken out of the digest until the morning it names, and
+         then put back <b>where it was</b> — same bucket, same order,
+         nothing bumped to the top. Nothing is sent, nothing is marked read
+         and no mailbox is touched: the page simply does not draw it until
+         then.</p>
+      ${remindersHtml()}
+
+      <p class="hint" style="display:block;margin-top:14px">The dates on
+         people are local edits, folded into
+         <code class="path">contacts.json</code> by
+         <code class="path">apply_edits.py</code>. The mail ones are their
+         own table in <code class="path">data/mailroom.db</code>, never
+         cleared by that script and shared between machines — a message put
+         off on one is put off on the next.</p>`},
+    {id:'handled', title:'Handled', badge:`${HANDLED.size} of ${DATA.rows.length}`, body:`
       <p><b>Handled</b> is what you say about a message; <b>unread</b> is
          what the mailbox says. They usually agree after a Handled press,
          but a message can be read and still not dealt with, which is most
@@ -7274,145 +8193,8 @@ function renderSettings(){
         <span class="t">Keep handled messages in the digest
           <span class="d">Struck through and faded, rather than gone.</span>
         </span>
-      </div>
-    </div>
-
-    <div class="card" id="sentCard">
-      <h3>Sent</h3>
-      <p>Loading…</p>
-    </div>
-
-    <div class="card">
-      <h3>Warnings</h3>
-      <p>Everything the page knows is wrong, whether or not it is showing.
-         Putting one away with its &times; hides the pill above the digest;
-         it stays here until the thing it is about is actually fixed.</p>
-      ${healthItems().length ? healthItems().map(item=>{
-        const offList=PREFS.healthOff||[];
-        const off=offList.indexOf(item.label)>-1;
-        return `<div class="wrow${off?' off':''}">
-          <div><b>${esc(item.label)}</b>${off?' <span class="wtag">put '
-            + 'away</span>':''}
-            ${(item.lines||[]).map(l=>`<div class="hint"
-              style="display:block">${esc(l)}</div>`).join('')}</div>
-          ${off?`<button class="btn" onclick="restoreHealth('${
-            esc(item.label).replace(/'/g,"\\'")}')">Show again</button>`:''}
-        </div>`;}).join('')
-      : '<p class="hint" style="display:block">Nothing is wrong right now.</p>'}
-    </div>
-
-    <div class="card">
-      <h3>Contact store</h3>
-      <p>Imported ${esc(m.import||'—')}.</p>
-      <dl class="kv">
-        <dt>Contacts</dt><dd>${lc.total}${lc.total!==(m.total||0)
-          ? ` <span class="hint" style="display:inline">(${m.total||0} in
-            contacts.json, ${lc.added} added here, ${DELETED.size} deleted
-            here)</span>` : ''}</dd>
-        <dt>With an address</dt><dd>${lc.with_email}</dd>
-        <dt>Confirmed</dt><dd>${lc.confirmed}</dd>
-        <dt>With candidates</dt><dd>${lc.with_candidates}</dd>
-        <dt>Met in person</dt><dd>${m.with_meetings||0} contacts,
-          ${m.meetings_total||0} meetings</dd>
-        <dt>Chat exports</dt><dd>${m.with_chat||0}</dd>
-        <dt>Chat profiles</dt><dd>${m.with_profile||0}</dd>
-        <dt>Senders matched</dt><dd>${s.crm_senders} of ${s.distinct_senders}
-          (${s.crm_rows} of ${s.total} rows)</dd>
-      </dl>
-    </div>
-
-    <div class="card">
-      <h3>Keeping it current</h3>
-      <p>Mail refreshes on a schedule. Chat exports are a manual step, so
-         they are a button.</p>
-      <dl class="kv">
-        <dt>Mail fetched</dt><dd>${esc(String(s.fetched_at||'')
-          .slice(0,16).replace('T',' '))}${age!==null
-          ? ` · ${age<1?'under an hour':Math.round(age)+' h'} ago` : ''}</dd>
-        <dt>Newest message</dt><dd>${esc(String(s.newest_message||'—')
-          .slice(0,16).replace('T',' '))}</dd>
-        <dt>Accounts</dt><dd>${(s.accounts_detail||[]).map(a=>
-          `${a.ok?'':'<b style="color:var(--error)">'}${esc(a.key)}${
-            a.ok?'':' failed</b>'}`).join(', ')||'—'}</dd>
-        <dt>Chat exports</dt><dd>${m.with_chat||0} matched</dd>
-      </dl>
-      <div style="margin-top:12px;display:flex;gap:9px;flex-wrap:wrap">
-        <button class="btn primary" onclick="importChats()"
-          id="impBtn">Import chats from the folder</button>
-      </div>
-      <p style="margin-top:12px">Mail runs at 08:00, 12:00, 16:00 and 20:00
-        via <code class="path">launchd</code>, fetching with
-        <code class="path">--no-auth</code> so it never opens a browser.
-        The local endpoint runs alongside it, restarted automatically if it
-        stops, so the buttons here and <b>Summarise chat</b> just work.
-        Check both with <code class="path">install_agent.py --status</code>,
-        stop both with <code class="path">--uninstall</code>.</p>
-    </div>
-
-    <div class="card">
-      <h3>Local edits</h3>
-      <p>Stored in this browser under <code class="path">${EDIT_KEY}</code>.
-         They do <b>not</b> modify <code class="path">${esc(f.contacts||'')}</code>.
-         Export them and run <code class="path">apply_edits.py</code> to fold them
-         back into the store.</p>
-      <dl class="kv"><dt>Contacts edited</dt><dd>${edits}</dd>
-        <dt>Added, not yet applied</dt><dd>${ADDED.length}</dd>
-        <dt>Pending merges</dt><dd>${MERGES.length}</dd>
-        <dt>Marked deleted</dt><dd>${DELETED.size}</dd></dl>
-      <div style="margin-top:12px;display:flex;gap:9px;flex-wrap:wrap">
-        <button class="btn primary" onclick="applyEdits()"
-          id="applyBtn">Review and apply</button>
-        <button class="btn" onclick="exportEdits()">Export edits</button>
-        <button class="btn" onclick="clearEdits()">Discard all</button>
-      </div>
-      <p class="hint" style="display:block;margin-top:10px">Apply runs
-         <code class="path">apply_edits.py</code> — the same diff, the same
-         timestamped backup of
-         <code class="path">${esc(f.contacts||'contacts.json')}</code>, and
-         the same typed confirmation before anything is removed. The page
-         is rebuilt afterwards.</p>
-    </div>
-
-    <div class="card">
-      <h3>Bucket corrections</h3>
-      <p>Mail that was filed in the wrong pile, and where you said it
-         belongs. These are replayed <b>above every rule</b> in
-         <code class="path">mailroom/classify.py</code> on the next build,
-         so the classifier sorts the next fetch the way you sorted this
-         one.</p>
-      ${correctionsHtml()}
-      <p class="hint" style="display:block;margin-top:12px">Stored in
-         <code class="path">data/mailroom.db</code>, not in this browser,
-         and never cleared by <code class="path">apply_edits.py</code> —
-         a correction is a standing fact about sorting, not a proposal
-         against a contact.</p>
-    </div>
-
-    <div class="card">
-      <h3>Not invitations</h3>
-      <p>The Calendar button is offered on the whole <b>Events</b> pile,
-         which is a rule, so it lands on mail that only mentions a date.
-         Ticking <b>This is not an invitation</b> in the dialog stores that
-         here — a fact you said, not something inferred, and undone with
-         one press.</p>
-      ${CAL_SKIPS.length ? CAL_SKIPS.map(s=>`<div class="wrow">
-        <div><b>${esc(s.match)}</b> <span class="wtag">${esc(s.scope)}</span>
-          ${s.subject?`<div class="hint" style="display:block">said while
-            looking at &ldquo;${esc(s.subject)}&rdquo;</div>`:''}</div>
-        <button class="btn" onclick="undoNotCalendar('${
-          esc(s.match).replace(/'/g,"\\'")}')">Offer it again</button>
-      </div>`).join('')
-      : '<p class="hint" style="display:block">Nothing has been marked yet.'
-        + '</p>'}
-    </div>
-
-    <div class="card" id="credCard">
-      <h3>Credentials</h3>
-      <p>Loading…</p>
-    </div>
-
-    <div class="card">
-      <h3>Display</h3>
+      </div>`},
+    {id:'display', title:'Display', badge:esc(PREFS.appearance), body:`
       <div class="opt themes">
         <span class="t">Night mode
           <span class="d">Changes the colours and nothing else — no mail,
@@ -7468,11 +8250,142 @@ function renderSettings(){
           onchange="setPref('density',this.checked?'compact':'comfortable')">
         <span class="t">Compact rows
           <span class="d">Tighter spacing in the message list.</span></span>
+      </div>`},
+    {id:'sent', title:'Sent', badge:'&nbsp;', body:`
+      <p>Loading…</p>`},
+    {id:'warnings', title:'Warnings', badge:healthItems().length ? `<b class="bad">${healthItems().length}</b>` : 'none', body:`
+      <p>Everything the page knows is wrong, whether or not it is showing.
+         Putting one away with its &times; hides the pill above the digest;
+         it stays here until the thing it is about is actually fixed.</p>
+      ${healthItems().length ? healthItems().map(item=>{
+        const offList=PREFS.healthOff||[];
+        const off=offList.indexOf(item.label)>-1;
+        return `<div class="wrow${off?' off':''}">
+          <div><b>${esc(item.label)}</b>${off?' <span class="wtag">put '
+            + 'away</span>':''}
+            ${(item.lines||[]).map(l=>`<div class="hint"
+              style="display:block">${esc(l)}</div>`).join('')}</div>
+          ${off?`<button class="btn" onclick="restoreHealth('${
+            esc(item.label).replace(/'/g,"\\'")}')">Show again</button>`:''}
+        </div>`;}).join('')
+      : '<p class="hint" style="display:block">Nothing is wrong right now.</p>'}`},
+    {id:'corrections', title:'Bucket corrections', badge:correctionCount() ? String(correctionCount()) : 'none', body:`
+      <p>Mail that was filed in the wrong pile, and where you said it
+         belongs. These are replayed <b>above every rule</b> in
+         <code class="path">mailroom/classify.py</code> on the next build,
+         so the classifier sorts the next fetch the way you sorted this
+         one.</p>
+      ${correctionsHtml()}
+      <p class="hint" style="display:block;margin-top:12px">Stored in
+         <code class="path">data/mailroom.db</code>, not in this browser,
+         and never cleared by <code class="path">apply_edits.py</code> —
+         a correction is a standing fact about sorting, not a proposal
+         against a contact.</p>`},
+    {id:'notinv', title:'Not invitations', badge:CAL_SKIPS.length ? String(CAL_SKIPS.length) : 'none', body:`
+      <p>The Calendar button is offered on the whole <b>Events</b> pile,
+         which is a rule, so it lands on mail that only mentions a date.
+         Ticking <b>This is not an invitation</b> in the dialog stores that
+         here — a fact you said, not something inferred, and undone with
+         one press.</p>
+      ${CAL_SKIPS.length ? CAL_SKIPS.map(s=>`<div class="wrow">
+        <div><b>${esc(s.match)}</b> <span class="wtag">${esc(s.scope)}</span>
+          ${s.subject?`<div class="hint" style="display:block">said while
+            looking at &ldquo;${esc(s.subject)}&rdquo;</div>`:''}</div>
+        <button class="btn" onclick="undoNotCalendar('${
+          esc(s.match).replace(/'/g,"\\'")}')">Offer it again</button>
+      </div>`).join('')
+      : '<p class="hint" style="display:block">Nothing has been marked yet.'
+        + '</p>'}`},
+    {id:'edits', title:'Local edits', badge:localWork ? `${localWork} waiting` : 'none', body:`
+      <p>Stored in this browser under <code class="path">${EDIT_KEY}</code>.
+         They do <b>not</b> modify <code class="path">${esc(f.contacts||'')}</code>.
+         Export them and run <code class="path">apply_edits.py</code> to fold them
+         back into the store.</p>
+      <dl class="kv"><dt>Contacts edited</dt><dd>${edits}</dd>
+        <dt>Added, not yet applied</dt><dd>${ADDED.length}</dd>
+        <dt>Pending merges</dt><dd>${MERGES.length}</dd>
+        <dt>Marked deleted</dt><dd>${DELETED.size}</dd></dl>
+      <div style="margin-top:12px;display:flex;gap:9px;flex-wrap:wrap">
+        <button class="btn primary" onclick="applyEdits()"
+          id="applyBtn">Review and apply</button>
+        <button class="btn" onclick="exportEdits()">Export edits</button>
+        <button class="btn" onclick="clearEdits()">Discard all</button>
       </div>
-    </div>
-
-    <div class="card">
-      <h3>What this page can and cannot do</h3>
+      <p class="hint" style="display:block;margin-top:10px">Apply runs
+         <code class="path">apply_edits.py</code> — the same diff, the same
+         timestamped backup of
+         <code class="path">${esc(f.contacts||'contacts.json')}</code>, and
+         the same typed confirmation before anything is removed. The page
+         is rebuilt afterwards.</p>`},
+    {id:'store', title:'Contact store', badge:`${lc.total} contacts`, body:`
+      <p>Imported ${esc(m.import||'—')}.</p>
+      <dl class="kv">
+        <dt>Contacts</dt><dd>${lc.total}${lc.total!==(m.total||0)
+          ? ` <span class="hint" style="display:inline">(${m.total||0} in
+            contacts.json, ${lc.added} added here, ${DELETED.size} deleted
+            here)</span>` : ''}</dd>
+        <dt>With an address</dt><dd>${lc.with_email}</dd>
+        <dt>Confirmed</dt><dd>${lc.confirmed}</dd>
+        <dt>With candidates</dt><dd>${lc.with_candidates}</dd>
+        <dt>Met in person</dt><dd>${m.with_meetings||0} contacts,
+          ${m.meetings_total||0} meetings</dd>
+        <dt>Chat exports</dt><dd>${m.with_chat||0}</dd>
+        <dt>Chat profiles</dt><dd>${m.with_profile||0}</dd>
+        <dt>Senders matched</dt><dd>${s.crm_senders} of ${s.distinct_senders}
+          (${s.crm_rows} of ${s.total} rows)</dd>
+      </dl>`},
+    {id:'current', title:'Keeping it current', badge:age===null ? '' : (age<1 ? 'under an hour ago' : Math.round(age)+' h ago'), body:`
+      <p>Mail refreshes on a schedule. Chat exports are a manual step, so
+         they are a button.</p>
+      <dl class="kv">
+        <dt>Mail fetched</dt><dd>${esc(String(s.fetched_at||'')
+          .slice(0,16).replace('T',' '))}${age!==null
+          ? ` · ${age<1?'under an hour':Math.round(age)+' h'} ago` : ''}</dd>
+        <dt>Newest message</dt><dd>${esc(String(s.newest_message||'—')
+          .slice(0,16).replace('T',' '))}</dd>
+        <dt>Accounts</dt><dd>${(s.accounts_detail||[]).map(a=>
+          a.ok ? esc(a.key)
+          : a.pending_setup
+            ? `<b style="color:var(--warn)">${esc(a.key)} not set up yet</b>`
+            : `<b style="color:var(--error)">${esc(a.key)} failed</b>`
+          ).join(', ')||'—'}</dd>
+        <dt>Chat exports</dt><dd>${m.with_chat||0} matched</dd>
+      </dl>
+      <div style="margin-top:12px;display:flex;gap:9px;flex-wrap:wrap">
+        <button class="btn primary" onclick="importChats()"
+          id="impBtn">Import chats from the folder</button>
+      </div>
+      <p style="margin-top:12px">Mail runs at 08:00, 12:00, 16:00 and 20:00
+        via <code class="path">launchd</code>, fetching with
+        <code class="path">--no-auth</code> so it never opens a browser.
+        The local endpoint runs alongside it, restarted automatically if it
+        stops, so the buttons here and <b>Summarise chat</b> just work.
+        Check both with <code class="path">install_agent.py --status</code>,
+        stop both with <code class="path">--uninstall</code>.</p>`},
+    {id:'credentials', title:'Credentials', badge:'&nbsp;', body:`
+      <p>Loading…</p>`},
+    {id:'source', title:'Source data', badge:`${s.total} messages`, body:`
+      <p>Fixed when the page was generated. Re-run
+         <code class="path">build_app.py</code> to refresh.</p>
+      <dl class="kv">
+        <dt>Fetched</dt><dd>${esc(String(s.fetched_at||'').slice(0,16).replace('T',' '))}</dd>
+        <dt>Fetch complete</dt><dd>${s.complete
+          ? ((s.accounts_detail||[]).some(a=>a.pending_setup)
+             ? 'yes — every mailbox that is set up succeeded'
+             : 'yes — all accounts succeeded')
+          : 'NO — an account failed'}</dd>
+        <dt>Accounts</dt><dd>${accounts.length||'—'}</dd>
+        <dt>Messages</dt><dd>${s.total} inbox, ${s.unread} unread</dd>
+        <dt>Distinct senders</dt><dd>${s.distinct_senders}</dd>
+        <dt>Messages file</dt><dd><code class="path">${esc(f.messages||'')}</code></dd>
+        <dt>Contacts file</dt><dd><code class="path">${esc(f.contacts||'')}</code></dd>
+        <dt>Redaction</dt><dd>${s.redacted_messages
+          ? `patterns matched in ${s.redacted_messages} of ${s.total}`
+          : `no patterns matched in ${s.total}`} <span class="hint"
+          style="display:inline">— best-effort matching, not a guarantee.
+          Unlabelled secrets can pass through.</span></dd>
+      </dl>`},
+    {id:'what', title:'What this page can and cannot do', badge:'', body:`
       <p><b>Two things write to your mailbox, and there are no others.</b>
          Nothing here can draft into it, label, delete, trash, move or
          archive, and no code in the project does either.</p>
@@ -7501,12 +8414,106 @@ function renderSettings(){
          on this machine. Two routes leave it, both pressed deliberately on
          one thing at a time, both redacting first: the per-contact chat
          summary, and <b>Draft a reply</b> on a single message. Each says
-         what it is about to send, and what was removed, before and after.</p>
+         what it is about to send, and what was removed, before and after.</p>`},
+  ];
+}
+
+function renderSettings(){
+  const sections=settingsSections();
+  const shown=new Set(PREFS.settingsOpen||[]);
+  document.getElementById('settings').innerHTML = `
+    <div class="setwrap">
+      <nav class="setnav" aria-label="Settings sections">
+        <div class="setnavh">
+          <span>All settings</span>
+          <span class="setnavb">
+            <button class="fixb" onclick="expandSettings(true)"
+              title="Open every section">All</button>
+            <button class="fixb" onclick="expandSettings(false)"
+              title="Fold every section back up">None</button>
+          </span>
+        </div>
+        ${sections.map(sec=>`<button class="setlink${
+          shown.has(sec.id)?' on':''}" id="nav-${sec.id}"
+          onclick="goSetting('${sec.id}')">${esc(sec.title)}</button>`).join('')}
+      </nav>
+      <div class="setmain">
+        ${sections.map(sec=>`<div class="card sec${
+          shown.has(sec.id)?' expanded':''}" id="sc-${sec.id}">
+          <button class="sechead" onclick="flipSetting('${sec.id}')"
+            aria-expanded="${shown.has(sec.id)?'true':'false'}"
+            aria-controls="scb-${sec.id}">
+            <h3>${esc(sec.title)}</h3>
+            <span class="secbadge">${sec.badge||''}</span>
+            <span class="secchev" aria-hidden="true"></span>
+          </button>
+          <div class="secbody" id="scb-${sec.id}">${sec.body}</div>
+        </div>`).join('')}
+      </div>
     </div>`;
 
   renderCredentials();
   renderSent();
 }
+
+/* Folding is done on the classes rather than by re-rendering: a rebuild
+   here re-fetches the Sent list and the credentials, which is a lot of
+   work to hide four lines. */
+function flipSetting(id){
+  const card=document.getElementById('sc-'+id);
+  if(!card) return;
+  const on=!card.classList.contains('expanded');
+  setSettingOpen(id,on);
+  rememberSettings();
+}
+
+function setSettingOpen(id,on){
+  const card=document.getElementById('sc-'+id);
+  if(card) card.classList.toggle('expanded',on);
+  const head=card && card.querySelector('.sechead');
+  if(head) head.setAttribute('aria-expanded',on?'true':'false');
+  const link=document.getElementById('nav-'+id);
+  if(link) link.classList.toggle('on',on);
+}
+
+/* "Take me there": this one open, the rest folded, and scrolled so the
+   heading clears the sticky header. */
+function goSetting(id){
+  settingsSections().forEach(sec=>setSettingOpen(sec.id, sec.id===id));
+  rememberSettings();
+  const card=document.getElementById('sc-'+id);
+  if(!card) return;
+  const top=card.getBoundingClientRect().top + window.scrollY
+            - (document.querySelector('header').offsetHeight + 12);
+  /* The two-argument form, for the reason goBucket gives. */
+  window.scrollTo(0, Math.max(0, top));
+}
+
+function expandSettings(all){
+  settingsSections().forEach(sec=>setSettingOpen(sec.id, all));
+  rememberSettings();
+}
+
+function rememberSettings(){
+  PREFS.settingsOpen=[...document.querySelectorAll('.card.sec.expanded')]
+    .map(card=>card.id.slice(3));
+  saveJson(PREF_KEY,PREFS);
+}
+
+/* The badge on a section that is filled in after its fetch. */
+function setSettingBadge(id,html){
+  const card=document.getElementById('sc-'+id);
+  const badge=card && card.querySelector('.secbadge');
+  if(badge) badge.innerHTML=html;
+}
+
+function correctionCount(){
+  let n=0;
+  for(const scope of ['message','sender','domain'])
+    n+=Object.keys(CORR[scope]).length;
+  return n;
+}
+
 
 /* ---- sent, the last week of it ----------------------------------------
 
@@ -7522,17 +8529,19 @@ const SENT_HIDE_URL='http://127.0.0.1:8765/mail/sent/hide';
 let SENT=[];
 
 function renderSent(){
-  const card=document.getElementById('sentCard');
+  const card=document.getElementById('scb-sent');
   if(!card) return;
   fetch(SENT_URL,{cache:'no-store'})
     .then(r=>r.json().catch(()=>({})).then(j=>{
       if(!r.ok) throw new Error(j.error||('HTTP '+r.status));
       return j;
     }))
-    .then(j=>{ SENT=j.sent||[]; card.innerHTML=sentHtml(j); })
+    .then(j=>{ SENT=j.sent||[]; card.innerHTML=sentHtml(j);
+      setSettingBadge('sent', SENT.length?String(SENT.length):'none'); })
     .catch(err=>{
       SENT=[];
-      card.innerHTML=`<h3>Sent</h3>
+      setSettingBadge('sent','—');
+      card.innerHTML=`
         <p>Nothing answered on <code class="path">127.0.0.1:8765</code>, so
            this cannot be read from here. What left is recorded in
            <code class="path">data/outbox.json</code> either way.</p>
@@ -7543,7 +8552,7 @@ function renderSent(){
 function sentHtml(j){
   const days=j.days||7;
   const rows=j.sent||[];
-  return `<h3>Sent</h3>
+  return `
     <p>Outgoing replies, newest first, going back ${days} days — what
        went, and what did not. One you pulled back inside its thirty
        seconds is not here; you did that on purpose. A send that failed
@@ -7688,16 +8697,18 @@ const AUTHORISE_URL='http://127.0.0.1:8765/settings/authorise';
 let CREDS=null;
 
 function renderCredentials(){
-  const card=document.getElementById('credCard');
+  const card=document.getElementById('scb-credentials');
   if(!card) return;
   fetch(CREDENTIALS_URL,{cache:'no-store'})
     .then(r=>r.json().catch(()=>({})).then(j=>{
       if(!r.ok) throw new Error(j.error||('HTTP '+r.status));
       return j;
     }))
-    .then(j=>{ CREDS=j; card.innerHTML=credentialsHtml(j); })
+    .then(j=>{ CREDS=j; card.innerHTML=credentialsHtml(j);
+      setSettingBadge('credentials', credentialsBadge(j)); })
     .catch(err=>{
-      card.innerHTML=`<h3>Credentials</h3>
+      setSettingBadge('credentials','—');
+      card.innerHTML=`
         <p>Nothing answered on <code class="path">127.0.0.1:8765</code>, so
            the credentials cannot be read or changed from here. Start it with
            <code class="path">./venv/bin/python serve.py</code>, or edit
@@ -7742,6 +8753,18 @@ function credState(a){
   if(!missing.length) return {cls:'ready', word:'ready'};
   if(missing.length===required.length) return {cls:'none', word:'not set up'};
   return {cls:'part', word:`${missing.length} missing`};
+}
+
+/* The one number worth carrying up to the list on the left: how many
+   accounts are actually set up. "2 of 4" is the sentence that sends you
+   in here, and it is the sentence you would otherwise have to open the
+   section to read. */
+function credentialsBadge(j){
+  const accounts=(j.accounts||[]);
+  if(!accounts.length) return 'none';
+  const ready=accounts.filter(a=>credState(a).cls==='ready').length;
+  return ready===accounts.length ? `${ready} ready`
+    : `<b class="bad">${ready}</b> of ${accounts.length}`;
 }
 
 function credentialsHtml(j){
@@ -7802,7 +8825,7 @@ function credentialsHtml(j){
 
   const shared=(j.shared||[]).map(credField).join('');
 
-  return `<h3>Credentials</h3>
+  return `
     <p>Typed here, written to <code class="path">.env</code> — which is
        gitignored, mode 600, and still the only place a password is kept.
        Nothing is stored in this browser, and a stored password is never
@@ -8246,7 +9269,8 @@ render();
    when the endpoint is down, and opening it before the stored edits land
    would show values that change under the reader a moment later. */
 Promise.resolve(hydrate()).catch(()=>{}).then(resumePanel)
-  .then(retryUnmarked).then(loadCalendarState).then(checkStrandedSends);
+  .then(retryUnmarked).then(loadCalendarState).then(loadReminders)
+  .then(checkStrandedSends);
 hydrateCorrections();
 </script>
 __DEV_RELOAD__
