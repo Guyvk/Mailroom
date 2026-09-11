@@ -199,6 +199,24 @@ check(any(r["action"] == "attachment:remove" for r in
           db.execute("SELECT action FROM history")),
       "and the history keeps that it was there")
 
+print("the discipline list")
+check(store.load_disciplines(db) is None, "unset means the page's defaults")
+got = store.save_disciplines(db, [{"name": "Regen", "color": "#16A34A"},
+                                  {"name": "music", "color": "#22d3ee"}])
+check(got[0] == {"name": "regen", "color": "#16a34a"},
+      "names and colours are lowercased on the way in")
+check(store.load_disciplines(db) == got, "and read back as saved")
+for bad, label in (([{"name": "Bad Name", "color": "#000000"}], "a name with a space"),
+                   ([{"name": "x", "color": "red"}], "a colour that is not #rrggbb"),
+                   ([{"name": "x", "color": "#000000"},
+                     {"name": "x", "color": "#111111"}], "a name twice"),
+                   (["x"], "an item that is not name and colour")):
+    try:
+        store.save_disciplines(db, bad)
+        check(False, f"{label} is refused")
+    except ValueError:
+        check(True, f"{label} is refused")
+
 print("nothing deletes")
 check(not any(name.startswith("drop_opp") or name.startswith("delete_opp")
               for name in dir(store)),
@@ -314,6 +332,17 @@ try:
     check(status == 200, "the detach route removes it")
     status, data = call("GET", f"/pipeline/file?id={aid}")
     check(status == 404, "and the file route no longer serves it")
+
+    status, data = call("POST", "/settings/disciplines",
+                        {"disciplines": [{"name": "web3", "color": "#a855f7"}]})
+    check(status == 200 and data.get("disciplines") == [
+        {"name": "web3", "color": "#a855f7"}], "the disciplines route saves")
+    status, data = call("GET", "/settings/disciplines")
+    check(status == 200 and data.get("disciplines") == [
+        {"name": "web3", "color": "#a855f7"}], "and reads back")
+    status, data = call("POST", "/settings/disciplines",
+                        {"disciplines": [{"name": "no good", "color": "#000000"}]})
+    check(status == 400, "a bad name is a 400")
 
     status, data = call("GET", "/pipeline")
     check(status == 200 and len(data.get("opportunities", [])) == 5,

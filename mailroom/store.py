@@ -1016,6 +1016,59 @@ def set_meta(db, key, value):
                (key, json.dumps(value, ensure_ascii=False)))
 
 
+# --- disciplines -----------------------------------------------------------
+#
+# The parts of life the pipeline is coloured by: regen, music, and what
+# else the reader adds (asked for 2026-09-11). A list of name and colour
+# in `meta`, so it is shared between machines like everything else here,
+# rather than a browser preference. Removing one from the list does not
+# touch the opps or contacts that carry the name: they keep it and the
+# page gives it a hashed colour, the way it does any name not listed.
+
+import re as _re
+_DISC_NAME = _re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+_DISC_COLOR = _re.compile(r"^#[0-9a-f]{6}$")
+
+
+def load_disciplines(db):
+    """The list, or None when nobody has set one (the page then uses
+    its built-in defaults)."""
+    row = db.execute("SELECT value FROM meta WHERE key = 'disciplines'"
+                     ).fetchone()
+    if not row:
+        return None
+    try:
+        items = json.loads(row["value"])
+    except ValueError:
+        return None
+    return items if isinstance(items, list) else None
+
+
+def save_disciplines(db, items, actor="page"):
+    """Replace the list. Names are lowercase slugs, colours are #rrggbb,
+    and a name listed twice is refused rather than kept twice."""
+    clean = []
+    seen = set()
+    for item in (items or []):
+        if not isinstance(item, dict):
+            raise ValueError("each discipline is a name and a colour")
+        name = str(item.get("name") or "").strip().lower()
+        color = str(item.get("color") or "").strip().lower()
+        if not _DISC_NAME.match(name):
+            raise ValueError(f"not a usable name: {name!r} — lowercase "
+                             "letters, digits, _ or -, up to 32")
+        if not _DISC_COLOR.match(color):
+            raise ValueError(f"not a colour: {color!r} — #rrggbb")
+        if name in seen:
+            raise ValueError(f"{name} is listed twice")
+        seen.add(name)
+        clean.append({"name": name, "color": color})
+    with db:
+        log(db, actor, "disciplines", None, {"names": [c["name"] for c in clean]})
+        set_meta(db, "disciplines", clean)
+    return clean
+
+
 # --- backup ----------------------------------------------------------------
 
 def snapshot(db, path):

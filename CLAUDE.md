@@ -635,6 +635,26 @@ page by `build_app.load_opportunities()` the way reminders are.
   per name. The header's discipline select filters every column, the
   reminders by their contact's discipline; a put-off mail whose sender
   is not a contact of that discipline drops out.
+- **The discipline list is in the store, under Settings → Disciplines**
+  (asked for 2026-09-11): name and colour, in `meta` as `disciplines`,
+  through `GET`/`POST /settings/disciplines` and
+  `store.save_disciplines`, which lowercases and refuses anything that
+  is not a slug and a `#rrggbb`. Unset means the page's built-in five;
+  the first save writes them out explicitly. Taking one off the list
+  does not touch the opps or contacts carrying the word — they keep it,
+  with a hashed colour — and there is no rename, because a contact's
+  discipline is a CRM field that goes through `pending` and Apply, and a
+  rename that rewrote half the store from a settings row would be a
+  bigger thing than it looks.
+- **The contact on an opp can be changed** from the opp panel's *With*
+  block — a picker over the same labels as the dialog — because the
+  first real opp went onto the wrong person (asked for 2026-09-11). The
+  picker matches what is typed against the name **as saved**: a contact
+  saved as "Fipa" is not found by typing "Fil", which is how that
+  happened. `contactPickLabels()` builds the list fresh each time, so a
+  contact added a moment ago is in it.
+- **The digest button reads + Pipeline**, not Track, and *On the board*
+  once it is there. Same shape as + CRM beside it.
 - **Files on an opp** (asked for 2026-09-11, "add a proposal to the
   card"). `attachments` is its own table and the bytes live under
   `data/attachments/<opp id>/` under a name the store chooses — the id

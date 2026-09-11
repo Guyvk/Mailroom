@@ -508,7 +508,8 @@ def build():
     }
 
     page = render_page(rows, stats, contacts, corrections,
-                       load_reminders(), load_opportunities())
+                       load_reminders(), load_opportunities(),
+                       load_disciplines())
     write_page(page)
 
     report(rows, stats)
@@ -560,13 +561,29 @@ def load_opportunities():
         db.close()
 
 
+def load_disciplines():
+    """The discipline list from the store, or None for the page's
+    built-in defaults. Same shape of shrug as load_reminders."""
+    try:
+        db = store_mod.open_db(create=False)
+    except (OSError, sqlite3.Error):
+        return None
+    try:
+        return store_mod.load_disciplines(db)
+    except sqlite3.Error:
+        return None
+    finally:
+        db.close()
+
+
 def render_page(rows, stats, contacts, corrections, reminders,
-                opportunities=None):
+                opportunities=None, disciplines=None):
     payload = json.dumps({"rows": rows, "buckets": BUCKETS, "stats": stats,
                           "contacts": contacts,
                           "corrections": corrections,
                           "reminders": reminders,
-                          "opportunities": opportunities or []},
+                          "opportunities": opportunities or [],
+                          "disciplines": disciplines},
                          ensure_ascii=False)
     # </script> inside message text would close the tag early.
     payload = payload.replace("</", "<\\/")
@@ -2171,6 +2188,12 @@ ul.pbul li{margin-bottom:5px}
 .modal p{margin:0 0 18px;color:var(--muted);font-size:14px;line-height:1.55}
 .modal p b{color:var(--ink);font-weight:600}
 .modal.wide{width:min(720px,94vw)}
+/* The new-opp dialog: wider, and air between the fields. */
+.modal.roomy{width:min(600px,94vw);padding:26px 28px 22px}
+.modal.roomy .cf{margin-bottom:16px}
+.modal.roomy .calrow{gap:14px}
+.modal.roomy .cf input,.modal.roomy .cf textarea{padding:10px 12px;font-size:14px}
+.modal.roomy .calnotes{min-height:96px}
 .rev{max-height:52vh;overflow:auto;margin:0 -4px 16px;padding:0 4px}
 /* The dialog scrolls as a whole now, so the sections inside it must not
    also try to: two nested scrollbars on one list is how you lose track of
@@ -2343,6 +2366,18 @@ body.boardwide.docked .board{padding-right:min(480px,92vw)}
 .pcard .pfiles a:hover{text-decoration:underline}
 .hsel{background:var(--surface);color:var(--ink);font:inherit;font-size:13px;
   border:1px solid var(--border-strong);border-radius:var(--r);padding:7px 8px}
+/* Settings → Disciplines. */
+.discrow{display:flex;align-items:center;gap:10px;padding:8px 0;
+  border-bottom:1px solid var(--border)}
+.discrow:last-of-type{border-bottom:0}
+.discrow input[type=color]{width:28px;height:22px;padding:0;border:1px solid var(--border);
+  border-radius:var(--r-sm);background:none;cursor:pointer}
+.discrow .dn{flex:1 1 auto;font-size:14px}
+.discrow .dn input{font:inherit;font-size:14px;background:var(--surface);color:var(--ink);
+  border:1px solid var(--border-strong);border-radius:var(--r);padding:6px 9px;width:200px}
+.discrow .dcount{color:var(--muted);font-family:var(--font-mono);font-size:11px}
+.discrow .ax{background:none;border:0;color:var(--muted);cursor:pointer;font-size:16px}
+.discrow .ax:hover{color:var(--error)}
 /* Files on the opp, in the panel. */
 .att{display:flex;align-items:center;gap:8px;padding:6px 0;
   border-bottom:1px solid var(--border);font-size:13px}
@@ -2417,21 +2452,21 @@ body.boardwide.docked .board{padding-right:min(480px,92vw)}
    change, like the reminder date above it: this is the standard view,
    which has no Save button, and a stage moved here is real the moment
    it is moved. */
-.opp{border:1px solid var(--border);border-radius:var(--r);padding:10px 12px 12px;
+.opp{border:1px solid var(--border);border-radius:var(--r);padding:14px 16px 16px;
   margin-top:8px;background:var(--surface)}
 .opp.due{border-color:rgba(var(--warn-rgb),.55)}
 .opp.new{border-color:var(--accent)}
 .opp input,.opp textarea,.opp select{width:100%;box-sizing:border-box;
-  background:var(--surface);color:var(--ink);font:inherit;font-size:13px;
-  border:1px solid var(--border);border-radius:var(--r);padding:5px 8px;
-  margin-top:4px}
+  background:var(--surface);color:var(--ink);font:inherit;font-size:13.5px;
+  border:1px solid var(--border);border-radius:var(--r);padding:8px 10px;
+  margin-top:6px}
 .opp input:focus,.opp textarea:focus,.opp select:focus{outline:none;
   border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-ring)}
-.opp textarea{min-height:54px;resize:vertical}
+.opp textarea{min-height:72px;resize:vertical}
 .opp .ol{display:block;font:500 10.5px/1 var(--font-mono);letter-spacing:.08em;
-  text-transform:uppercase;color:var(--muted);margin-top:9px}
+  text-transform:uppercase;color:var(--muted);margin-top:14px}
 .opp .ol:first-child{margin-top:0}
-.opp .orow{display:flex;gap:8px}
+.opp .orow{display:flex;gap:12px}
 .opp .orow>div{flex:1;min-width:0}
 .opp .oact{display:flex;gap:6px;margin-top:10px;align-items:center;flex-wrap:wrap}
 .opp .oact .at,.oppadd .at{color:var(--muted);font-size:12px}
@@ -2801,7 +2836,7 @@ function msgHtml(r,i){
           title="${oppForMessage(r)
             ? 'On the Pipeline board as '+esc(oppForMessage(r).title)
             : 'Put this on the Pipeline board as a piece of work that '
-              +'might happen'}">${oppForMessage(r)?'On the board':'Track'}</button>
+              +'might happen'}">${oppForMessage(r)?'On the board':'+ Pipeline'}</button>
         <button class="act rebucket" onclick="openFix(${i})"
           title="Move this to another bucket, and teach the classifier"
           >Wrong bucket?</button>
@@ -4594,12 +4629,68 @@ const DISC_COLORS={music:'#22d3ee', regen:'#16a34a', web3:'#a855f7',
                    pr:'#f59e0b', pr_co:'#f97316'};
 const DISC_PALETTE=['#ef4444','#3b82f6','#ec4899','#14b8a6','#eab308',
                     '#8b5cf6','#f43f5e','#0ea5e9'];
+/* The list lives in the store (Settings → Disciplines) so it is the
+   same on every machine; until someone edits it, the defaults above. */
+const DISCIPLINES_URL='http://127.0.0.1:8765/settings/disciplines';
+let DISC_LIST=Array.isArray(DATA.disciplines) ? DATA.disciplines
+  : DISCIPLINES.map(n=>({name:n, color:DISC_COLORS[n]||''}));
+function discEntry(name){
+  const k=String(name||'').trim().toLowerCase();
+  return DISC_LIST.find(d=>d.name===k)||null;
+}
 function discColor(name){
   const k=String(name||'').trim().toLowerCase();
   if(!k) return '';
+  const e=discEntry(k);
+  if(e&&e.color) return e.color;
   if(DISC_COLORS[k]) return DISC_COLORS[k];
   let h=0; for(const ch of k) h=(h*31+ch.charCodeAt(0))>>>0;
   return DISC_PALETTE[h%DISC_PALETTE.length];
+}
+function saveDisciplines(list){
+  return fetch(DISCIPLINES_URL,{method:'POST', cache:'no-store',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({disciplines:list})})
+    .then(r=>r.json().catch(()=>({})).then(d=>{
+      if(!r.ok||!d.ok) throw new Error(d.error||('HTTP '+r.status));
+      DISC_LIST=d.disciplines||DISC_LIST;
+      if(view==='pipeline') renderPipeline();
+      if(view==='settings') renderSettings();
+      if(current) drawContact();
+    }))
+    .catch(exc=>notify('Not saved', String(exc.message||exc), {kind:'bad'}));
+}
+function discCounts(){
+  const n={};
+  OPPS.forEach(o=>{ const d=oppDisc(o, merged(byId[o.contact_id]||{})); if(d) n[d]=(n[d]||0)+1; });
+  return n;
+}
+function disciplinesHtml(){
+  const counts=discCounts();
+  const rows=DISC_LIST.map((d,i)=>`<div class="discrow">
+      <input type="color" value="${esc(d.color||discColor(d.name))}"
+        title="The colour of the line on the card"
+        onchange="DISC_LIST[${i}].color=this.value;saveDisciplines(DISC_LIST)">
+      <span class="dn">${esc(d.name)}</span>
+      <span class="dcount">${counts[d.name]||0} ${counts[d.name]===1?'opp':'opps'}</span>
+      <button class="ax" title="Take it off the list. Cards that carry it keep the
+        word and get a colour of their own."
+        onclick="saveDisciplines(DISC_LIST.filter((x,j)=>j!==${i}))">&times;</button>
+    </div>`).join('');
+  return `${rows||'<p class="hint" style="display:block">None yet.</p>'}
+    <div class="discrow" style="border-bottom:0;margin-top:6px">
+      <input type="color" id="discNewColor" value="#3b82f6" title="Its colour">
+      <span class="dn"><input id="discNewName" placeholder="new discipline"
+        onkeydown="if(event.key==='Enter'){event.preventDefault();addDiscipline();}"></span>
+      <button class="btn" onclick="addDiscipline()">Add</button>
+    </div>`;
+}
+function addDiscipline(){
+  const nameEl=document.getElementById('discNewName');
+  const colEl=document.getElementById('discNewColor');
+  const name=String(nameEl.value||'').trim().toLowerCase();
+  if(!name){ nameEl.focus(); return; }
+  saveDisciplines(DISC_LIST.concat([{name:name, color:colEl.value}]));
 }
 /* The discipline on a card is the contact's unless the opp says
    otherwise — the same rule as the organisation. */
@@ -4607,7 +4698,7 @@ function oppDisc(o,c){
   return String(o.discipline || (c&&c.discipline) || '').trim().toLowerCase();
 }
 function discsInUse(){
-  const seen=new Set(DISCIPLINES);
+  const seen=new Set(DISC_LIST.map(d=>d.name));
   OPPS.forEach(o=>{ const d=oppDisc(o, merged(byId[o.contact_id]||{})); if(d) seen.add(d); });
   baseContacts().forEach(c=>{ const d=String(merged(c).discipline||'').toLowerCase(); if(d) seen.add(d); });
   return [...seen].sort();
@@ -5003,6 +5094,13 @@ function drawOppPanel(){
     ${sent&&sent.id?`<div class="vrow"><dt>Last sent</dt><dd><a href="#"
       onclick="openLastMail('${esc(c.id)}');return false;">${esc(sentWhen(sent.date))}${
       sent.subject?' · '+esc(sent.subject):''}</a></dd></div>`:''}
+    <div class="vrow multi"><dt>Change</dt><dd>
+      <input class="mlink" list="oppContactsPanel" autocomplete="off"
+        placeholder="Type another contact's name to move this to them"
+        onchange="changeOppContact('${esc(o.id)}',this)">
+      <datalist id="oppContactsPanel">${contactPickLabels().map(l=>
+        `<option value="${esc(l)}"></option>`).join('')}</datalist>
+    </dd></div>
     </dl></div>`;
   document.getElementById('dBody').innerHTML=h;
   document.getElementById('dEdit').style.display='none';
@@ -5080,17 +5178,42 @@ function oppContactLabel(c){
   return bits.join(' — ');
 }
 
+/* Every pickable contact as "Name — Company" (or address), and the map
+   back to ids. Built fresh each time so a contact added a moment ago is
+   in it. The picker matches what is typed against these labels, so a
+   name saved with a typo is found only by the typo — check the contact
+   card if someone is missing. */
+function contactPickLabels(){
+  const gone=absorbed();
+  OPP_PICK={};
+  return baseContacts().map(merged)
+    .filter(c=>!DELETED.has(c.id) && !gone.has(c.id))
+    .map(c=>{ const l=oppContactLabel(c); OPP_PICK[l]=c.id; return l; })
+    .sort((a,b)=>a.localeCompare(b));
+}
+function changeOppContact(oid,input){
+  const who=String(input.value||'').trim();
+  if(!who) return;
+  const cid=OPP_PICK[who]||'';
+  if(!cid){
+    notify('Who is that?', who+'\nis not a contact in the CRM. Pick one from '
+      +'the list, or add them first.', {kind:'bad'});
+    input.value='';
+    return;
+  }
+  savePipeline({id:oid, contact_id:cid}).then(o=>{
+    current=cid; draft={}; Object.assign(draft, EDITS[cid]||{});
+    drawContact();
+    notify('Moved', o.title+'\nNow with '+who+'.', {kind:'ok'});
+  }).catch(()=>{ input.value=''; });
+}
+
 function oppDialog(seed){
   OPP_SEED=Object.assign({contact_id:'', title:'', next_step:'', due:'',
                           notes:'', message_id:'', stage:'open',
                           organisation:'', discipline:'',
                           clearFollowUp:false}, seed||{});
-  const gone=absorbed();
-  OPP_PICK={};
-  const opts=baseContacts().map(merged)
-    .filter(c=>!DELETED.has(c.id) && !gone.has(c.id))
-    .map(c=>{ const l=oppContactLabel(c); OPP_PICK[l]=c.id; return l; })
-    .sort((a,b)=>a.localeCompare(b));
+  const opts=contactPickLabels();
   const seedC=OPP_SEED.contact_id ? merged(byId[OPP_SEED.contact_id]||{}) : null;
   const who=seedC&&byId[OPP_SEED.contact_id] ? oppContactLabel(seedC) : '';
   const stage=stageLabel(OPP_SEED.stage);
@@ -5135,7 +5258,7 @@ function oppDialog(seed){
        esc(stage)}</b>${OPP_SEED.message_id
          ? ', with <b>Open mail</b> pointing at the message it came from':''}.</p>`,
     [{label:'Cancel', safe:true},
-     {label:'Add', cls:'primary', fn:addOppFromDialog}]);
+     {label:'Add', cls:'primary', fn:addOppFromDialog}], null, {roomy:true});
   const el=document.getElementById(who?'opp_title':'opp_who');
   if(el) el.focus();
 }
@@ -8437,6 +8560,8 @@ function askModal(title, body, actions, choices, opts){
   modalActions=actions;
   document.getElementById('modal').classList.toggle('wide',
     !!(opts && opts.wide));
+  document.getElementById('modal').classList.toggle('roomy',
+    !!(opts && opts.roomy));
   document.getElementById('mTitle').textContent=title;
   document.getElementById('mBody').innerHTML=body
     + (choices ? `<div class="choices">` + choices.map((c,i)=>
@@ -9193,6 +9318,18 @@ function settingsSections(){
           <span class="d">Struck through and faded, rather than gone.</span>
         </span>
       </div>`},
+    {id:'disciplines', title:'Disciplines', badge:`${DISC_LIST.length}`, body:`
+      <p>The parts of life the pipeline is coloured by — regen, music,
+         and what else you add. Each is a 2px line along the top of a
+         card, and the filter on the Pipeline tab offers this list. A
+         contact's discipline is the card's unless the opp says
+         otherwise.</p>
+      ${disciplinesHtml()}
+      <p class="hint" style="display:block;margin-top:14px">Stored in
+         <code class="path">data/mailroom.db</code>, so it is the same on
+         every machine. Taking one off the list does not touch the cards
+         or contacts that carry the word: they keep it, with a colour of
+         their own.</p>`},
     {id:'display', title:'Display', badge:esc(PREFS.appearance), body:`
       <div class="opt themes">
         <span class="t">Night mode

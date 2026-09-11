@@ -476,6 +476,7 @@ PIPELINE_ORDER_ROUTE = "/pipeline/order"
 PIPELINE_ATTACH_ROUTE = "/pipeline/attach"
 PIPELINE_DETACH_ROUTE = "/pipeline/detach"
 PIPELINE_FILE_ROUTE = "/pipeline/file"
+DISCIPLINES_ROUTE = "/settings/disciplines"
 SENT_ROUTE = "/mail/sent"
 SENT_HIDE_ROUTE = "/mail/sent/hide"
 # How far back the Sent list in Settings looks. A window on the journal,
@@ -1492,7 +1493,8 @@ class Handler(BaseHTTPRequestHandler):
                                CALENDAR_ROUTE, CALENDAR_ADD_ROUTE,
                                CALENDAR_SKIP_ROUTE, REMIND_ROUTE,
                                PIPELINE_SAVE_ROUTE, PIPELINE_ORDER_ROUTE,
-                               PIPELINE_ATTACH_ROUTE, PIPELINE_DETACH_ROUTE):
+                               PIPELINE_ATTACH_ROUTE, PIPELINE_DETACH_ROUTE,
+                               DISCIPLINES_ROUTE):
             self._send(404, {"error": "not found"}, origin)
             return
         try:
@@ -1536,6 +1538,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == PIPELINE_DETACH_ROUTE:
             self._pipeline_detach(body, origin)
+            return
+        if parsed.path == DISCIPLINES_ROUTE:
+            self._disciplines_save(body, origin)
             return
         if parsed.path == CALENDAR_SKIP_ROUTE:
             self._calendar_skip(body, origin)
@@ -2208,6 +2213,37 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _disciplines(self, origin):
+        try:
+            db = store.open_db()
+        except (OSError, sqlite3.Error) as exc:
+            self._send(503, {"error": f"cannot open the store: {exc}"}, origin)
+            return
+        try:
+            self._send(200, {"ok": True,
+                             "disciplines": store.load_disciplines(db)}, origin)
+        finally:
+            db.close()
+
+    def _disciplines_save(self, body, origin):
+        """Replace the discipline list: {"disciplines": [{name, color}]}."""
+        items = body.get("disciplines")
+        if not isinstance(items, list):
+            self._send(400, {"error": "disciplines must be a list"}, origin)
+            return
+        try:
+            db = store.open_db()
+        except (OSError, sqlite3.Error) as exc:
+            self._send(503, {"error": f"cannot open the store: {exc}"}, origin)
+            return
+        try:
+            clean = store.save_disciplines(db, items)
+            self._send(200, {"ok": True, "disciplines": clean}, origin)
+        except ValueError as exc:
+            self._send(400, {"error": str(exc)}, origin)
+        finally:
+            db.close()
+
     def _pipeline(self, origin):
         """Every opportunity, for the board."""
         try:
@@ -2805,6 +2841,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == PIPELINE_FILE_ROUTE:
             self._pipeline_file(parse_qs(parsed.query), origin)
+            return
+        if parsed.path == DISCIPLINES_ROUTE:
+            self._disciplines(origin)
             return
         if parsed.path == UNMARKED_ROUTE:
             self._unmarked(origin)
