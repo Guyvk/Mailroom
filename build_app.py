@@ -2189,11 +2189,15 @@ ul.pbul li{margin-bottom:5px}
 .modal p b{color:var(--ink);font-weight:600}
 .modal.wide{width:min(720px,94vw)}
 /* The new-opp dialog: wider, and air between the fields. */
-.modal.roomy{width:min(600px,94vw);padding:26px 28px 22px}
-.modal.roomy .cf{margin-bottom:16px}
-.modal.roomy .calrow{gap:14px}
-.modal.roomy .cf input,.modal.roomy .cf textarea{padding:10px 12px;font-size:14px}
-.modal.roomy .calnotes{min-height:96px}
+.modal.roomy{width:min(640px,94vw);padding:32px 36px 28px}
+.modal.roomy h3{margin-bottom:18px}
+.modal.roomy .cf{margin-bottom:22px}
+.modal.roomy .cf label{margin-bottom:8px}
+.modal.roomy .calrow{gap:20px}
+.modal.roomy .cf input,.modal.roomy .cf textarea{padding:11px 13px;font-size:14px}
+.modal.roomy .cf .cd{margin-top:7px}
+.modal.roomy .calnotes{min-height:110px;line-height:1.5}
+.modal.roomy .mfoot{margin-top:6px}
 .rev{max-height:52vh;overflow:auto;margin:0 -4px 16px;padding:0 4px}
 /* The dialog scrolls as a whole now, so the sections inside it must not
    also try to: two nested scrollbars on one list is how you lose track of
@@ -2379,8 +2383,8 @@ body.boardwide.docked .board{padding-right:min(480px,92vw)}
 .discrow .ax{background:none;border:0;color:var(--muted);cursor:pointer;font-size:16px}
 .discrow .ax:hover{color:var(--error)}
 /* Files on the opp, in the panel. */
-.att{display:flex;align-items:center;gap:8px;padding:6px 0;
-  border-bottom:1px solid var(--border);font-size:13px}
+.att{display:flex;align-items:center;gap:10px;padding:10px 0;
+  border-bottom:1px solid var(--border);font-size:13.5px}
 .att:last-of-type{border-bottom:0}
 .att a{color:var(--accent);text-decoration:none;flex:1 1 auto;min-width:0;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -2389,22 +2393,26 @@ body.boardwide.docked .board{padding-right:min(480px,92vw)}
 .att .ax{background:none;border:0;color:var(--muted);cursor:pointer;
   font-size:16px;line-height:1;padding:0 2px;flex:none}
 .att .ax:hover{color:var(--error)}
-.attadd{margin-top:8px;display:flex;align-items:center;gap:8px}
-.attadd .fixb{white-space:nowrap;flex:none}
-.attadd .at{font-size:12px;color:var(--muted)}
-.attadd input[type=file]{display:none}
+/* The file drop zone on an opp, the chat one's twin. */
+.filedrop{border:1px dashed var(--border-strong);border-radius:10px;
+  padding:16px;margin-top:10px;text-align:center;color:var(--muted);
+  font-size:13px;line-height:1.5;transition:border-color .12s,background .12s}
+.filedrop b{display:block;color:var(--ink);font-size:14px;margin-bottom:4px}
+.filedrop .btn{display:block;margin:12px auto 0}
+.filedrop input[type=file]{display:none}
+.drawer.dropping .filedrop{border-color:var(--accent);background:var(--accent-fill)}
 .pcol.over{border-color:var(--accent);background:var(--surface-high)}
 .pcard[draggable=true]{cursor:grab}
 .pcard.dragging{opacity:.45}
 .pcol{background:var(--surface-lowest);border:1px solid var(--border);
-  border-radius:var(--r);min-height:140px;padding:8px;display:flex;
-  flex-direction:column;gap:8px;min-width:0}
+  border-radius:var(--r);min-height:140px;padding:10px;display:flex;
+  flex-direction:column;gap:10px;min-width:0}
 .pcol h3{margin:0 0 2px;padding:3px 4px 0;display:flex;justify-content:space-between;
   font:600 10.5px/1.4 var(--font-mono);letter-spacing:.08em;
   text-transform:uppercase;color:var(--muted)}
 .pcol h3 b{font-weight:500}
 .pcard{background:var(--surface);border:1px solid var(--border);
-  border-radius:var(--r);padding:10px 11px;cursor:pointer;min-width:0}
+  border-radius:var(--r);padding:14px 15px 13px;cursor:pointer;min-width:0}
 .pcard:hover{border-color:var(--border-strong)}
 .pcard.rem{border-style:dashed;cursor:default}
 .pcard .pwho{display:flex;gap:8px;align-items:baseline;
@@ -2418,11 +2426,13 @@ body.boardwide.docked .board{padding-right:min(480px,92vw)}
 .pcard .ptop{display:flex;gap:8px;align-items:baseline;
   justify-content:space-between;min-width:0}
 .pcard .ptop .ptitle{margin-top:0;font-weight:600;flex:1 1 auto}
-.pcard .pwho.pwith{margin-top:3px;font-size:12.5px}
-.pcard .porg{font-size:12.5px;color:var(--muted);margin-top:2px;
+.pcard .pwho.pwith{margin-top:5px;font-size:12.5px}
+.pcard .porg{font-size:12.5px;color:var(--muted);margin-top:3px;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* The opp panel: the card's own fields first, the contact a link away. */
-.oppwith{margin-top:18px}
+.oppwith{margin-top:32px}
+.oppwith .vrow{padding:10px 0}
+.oppwith .fsec.row{margin-bottom:6px}
 .oppwith .vrow dd a{color:var(--accent);text-decoration:none}
 .oppwith .vrow dd a:hover{text-decoration:underline}
 .fsec.row{display:flex;align-items:center;justify-content:space-between;gap:8px}
@@ -2432,10 +2442,11 @@ body.boardwide.docked .board{padding-right:min(480px,92vw)}
 .pcard .pwho.pwith a{font-weight:500;color:var(--muted)}
 .pcard .ptitle{font-size:14px;color:var(--ink);font-weight:500;margin-top:5px;
   word-break:break-word}
-.pcard .pnext{font-size:13px;color:var(--muted);margin-top:4px;word-break:break-word}
+.pcard .pnext{font-size:13px;color:var(--muted);margin-top:8px;word-break:break-word;
+  line-height:1.45}
 .pcard .pnext b{color:var(--ink);font-weight:500;font-family:var(--font-mono);
   font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;margin-right:4px}
-.pcard .pact{display:flex;gap:6px;margin-top:9px;flex-wrap:wrap;align-items:center;
+.pcard .pact{display:flex;gap:6px;margin-top:12px;flex-wrap:wrap;align-items:center;
   cursor:default}
 .pcard .pact .btn{font-size:12px;padding:5px 10px}
 .pcard .pact .sp{flex:1}
@@ -2452,23 +2463,23 @@ body.boardwide.docked .board{padding-right:min(480px,92vw)}
    change, like the reminder date above it: this is the standard view,
    which has no Save button, and a stage moved here is real the moment
    it is moved. */
-.opp{border:1px solid var(--border);border-radius:var(--r);padding:14px 16px 16px;
-  margin-top:8px;background:var(--surface)}
+.opp{border:1px solid var(--border);border-radius:var(--r);padding:20px 22px 22px;
+  margin-top:12px;background:var(--surface)}
 .opp.due{border-color:rgba(var(--warn-rgb),.55)}
 .opp.new{border-color:var(--accent)}
 .opp input,.opp textarea,.opp select{width:100%;box-sizing:border-box;
   background:var(--surface);color:var(--ink);font:inherit;font-size:13.5px;
-  border:1px solid var(--border);border-radius:var(--r);padding:8px 10px;
-  margin-top:6px}
+  border:1px solid var(--border);border-radius:var(--r);padding:10px 12px;
+  margin-top:7px;font-size:14px}
 .opp input:focus,.opp textarea:focus,.opp select:focus{outline:none;
   border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-ring)}
-.opp textarea{min-height:72px;resize:vertical}
+.opp textarea{min-height:96px;resize:vertical;line-height:1.5}
 .opp .ol{display:block;font:500 10.5px/1 var(--font-mono);letter-spacing:.08em;
-  text-transform:uppercase;color:var(--muted);margin-top:14px}
+  text-transform:uppercase;color:var(--muted);margin-top:20px}
 .opp .ol:first-child{margin-top:0}
-.opp .orow{display:flex;gap:12px}
+.opp .orow{display:flex;gap:16px}
 .opp .orow>div{flex:1;min-width:0}
-.opp .oact{display:flex;gap:6px;margin-top:10px;align-items:center;flex-wrap:wrap}
+.opp .oact{display:flex;gap:8px;margin-top:18px;align-items:center;flex-wrap:wrap}
 .opp .oact .at,.oppadd .at{color:var(--muted);font-size:12px}
 .opp .oact .sp{flex:1}
 .opp .oact .btn,.oppadd .btn{font-size:12px;padding:6px 12px;white-space:nowrap}
@@ -5376,12 +5387,14 @@ function oppEditor(o,c){
       <button class="ax" onclick="detachFile('${esc(a.id)}','${esc(a.name)}')"
         title="Take this file off the opportunity">&times;</button>
     </div>`).join('')}
-    <div class="attadd">
-      <input type="file" id="attpick-${id}" onchange="attachFile('${id}',this)">
-      <button class="fixb" onclick="document.getElementById('attpick-${id}').click()"
-        >Attach a file</button>
-      <span class="at">A proposal, a quote, a deck. PDF and the usual
-        office kinds, up to ${MAX_ATTACH_MB} MB.</span>
+    <div class="filedrop">
+      <b>Drop a file here</b>
+      A proposal, a quote, a deck — anywhere on this panel. PDF and the
+      usual office kinds, up to ${MAX_ATTACH_MB} MB.
+      <input type="file" id="attpick-${id}" multiple
+        onchange="[...this.files].forEach(f=>attachFile('${id}',{files:[f],value:''}));this.value=''">
+      <button class="btn" onclick="document.getElementById('attpick-${id}').click()"
+        >Choose a file…</button>
     </div>
     <div class="oact">
       <span class="at">${closed
@@ -8705,11 +8718,11 @@ function drawerDragging(on){
 (function wireDrawerDrop(){
   const drawer=document.getElementById('drawer');
   drawer.addEventListener('dragenter', e=>{
-    if(!hasFiles(e)||!dropTarget()) return;
+    if(!hasFiles(e)||!(dropTarget()||oppDropTarget())) return;
     e.preventDefault(); dragDepth++; drawerDragging(true);
   });
   drawer.addEventListener('dragover', e=>{
-    if(!hasFiles(e)||!dropTarget()) return;
+    if(!hasFiles(e)||!(dropTarget()||oppDropTarget())) return;
     e.preventDefault();
     e.dataTransfer.dropEffect='copy';
   });
@@ -8721,11 +8734,23 @@ function drawerDragging(on){
     if(!hasFiles(e)) return;
     e.preventDefault(); e.stopPropagation();
     drawerDragging(false);
+    /* With an opp open the drop is a file for it — a proposal, a deck —
+       and every file dropped goes on; the chat export is the contact
+       card's business. */
+    const opp=oppDropTarget();
+    if(opp){
+      [...(e.dataTransfer.files||[])].forEach(f=>attachFile(opp,{files:[f],value:''}));
+      return;
+    }
     const target=dropTarget();
     if(!target) return;
     takeChat((e.dataTransfer.files||[])[0], target);
   });
 })();
+
+function oppDropTarget(){
+  return (panelMode==='opp' && OPP_FOCUS && oppById(OPP_FOCUS)) ? OPP_FOCUS : null;
+}
 
 /* Which contact a drop would land on, or null if a drop makes no sense
    right now. Edit mode is deliberately excluded: the panel is a form with

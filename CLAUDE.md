@@ -679,6 +679,11 @@ page by `build_app.load_opportunities()` the way reminders are.
     of decks would change what it is.
   - 25 MB, `MAX_ATTACH_BYTES`, mirrored as `MAX_ATTACH_MB` on the page
     so a big file is refused before it is read.
+  - **Dropped anywhere on the panel, like a chat export** (asked for
+    2026-09-11). The drawer's one drop handler routes on the mode: with
+    an opp open (`oppDropTarget()`) every dropped file goes onto it;
+    otherwise it is the chat export, as before. Several files drop at
+    once; a chat export is still one.
 - **Opened from the board, the panel is about the work**: *From the
   import* and the chat drop are left out, because that view is reached
   from a card, not from the CRM. Everywhere else the panel is unchanged.
