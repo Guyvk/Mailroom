@@ -1822,6 +1822,7 @@ body.docked .bulk{right:calc(min(480px,92vw) + 18px)}
 .calnotes{min-height:150px;resize:vertical;font-size:12.5px;
   line-height:1.5;white-space:pre-wrap}
 .act.cal{border-color:rgba(99,102,241,.5)}
+.act.track.on{border-color:rgba(var(--good-rgb),.5);color:var(--accent)}
 .act.cal.on{border-color:rgba(var(--good-rgb),.5);color:var(--accent);
   background:rgba(var(--good-rgb),.08)}
 .calskip{margin-top:12px;padding-top:10px;border-top:1px solid var(--border)}
@@ -2312,10 +2313,24 @@ ul.pbul li{margin-bottom:5px}
    page, and a reminder card is dashed because it is not a record yet. */
 /* Five columns want more than the reading width the other tabs use;
    the class goes on <body> in show() for this tab alone. */
-body.boardwide main{max-width:none;margin-left:324px;margin-right:0}
-@media (max-width:1100px){ body.boardwide main{margin-left:auto} }
-.board{display:grid;grid-template-columns:repeat(5,minmax(200px,1fr));
-  gap:12px;align-items:start;overflow-x:auto;padding-bottom:8px}
+/* The columns have a fixed width and the page scrolls sideways to show
+   them (asked for 2026-09-11): the docked panel can then sit over the
+   right-hand columns and you scroll to peek under it, rather than the
+   board squeezing itself to fit beside it. */
+body.boardwide main{max-width:none;margin-left:324px;margin-right:0;
+  width:max-content;min-width:calc(100vw - 324px - 56px)}
+/* Docked, the panel overlaps the board rather than squeezing it, and the
+   page gains the panel's width on the right so scrolling sideways brings
+   the covered columns out from under it. */
+body.boardwide.docked main{margin-right:0;padding-right:min(480px,92vw)}
+@media (max-width:1100px){
+  body.boardwide main{margin-left:auto;min-width:0}
+}
+.board{display:grid;grid-template-columns:repeat(5,272px);
+  gap:12px;align-items:start;padding-bottom:8px}
+.pcol.over{border-color:var(--accent);background:var(--surface-high)}
+.pcard[draggable=true]{cursor:grab}
+.pcard.dragging{opacity:.45}
 .pcol{background:var(--surface-lowest);border:1px solid var(--border);
   border-radius:var(--r);min-height:140px;padding:8px;display:flex;
   flex-direction:column;gap:8px;min-width:0}
@@ -2332,6 +2347,16 @@ body.boardwide main{max-width:none;margin-left:324px;margin-right:0}
 .pcard .pwho a{color:var(--ink);font-weight:600;text-decoration:none;
   min-width:0;word-break:break-word}
 .pcard .pwho a:hover{color:var(--accent)}
+/* An opportunity card leads with what it is; who it is with comes
+   second and smaller. A reminder card has no title, so it leads with
+   the name. */
+.pcard .ptop{display:flex;gap:8px;align-items:baseline;
+  justify-content:space-between;min-width:0}
+.pcard .ptop .ptitle{margin-top:0;font-weight:600;flex:1 1 auto}
+.pcard .pwho.sub{margin-top:3px;font-size:12.5px}
+.pcard .pwho.sub .pname{flex:1 1 auto;min-width:0;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.pcard .pwho.sub a{font-weight:500;color:var(--muted)}
 .pcard .ptitle{font-size:14px;color:var(--ink);font-weight:500;margin-top:5px;
   word-break:break-word}
 .pcard .pnext{font-size:13px;color:var(--muted);margin-top:4px;word-break:break-word}
@@ -2734,6 +2759,11 @@ function msgHtml(r,i){
               +'comes back in the same place.'}">${remindWaiting(r)
             ? 'Until '+esc(remindShort(MAIL_LATER[r.id].date)) : 'Remind me'
           }</button>
+        <button class="act track${oppForMessage(r)?' on':''}" onclick="trackOpp(${i})"
+          title="${oppForMessage(r)
+            ? 'On the Pipeline board as '+esc(oppForMessage(r).title)
+            : 'Put this on the Pipeline board as a piece of work that '
+              +'might happen'}">${oppForMessage(r)?'On the board':'Track'}</button>
         <button class="act rebucket" onclick="openFix(${i})"
           title="Move this to another bucket, and teach the classifier"
           >Wrong bucket?</button>
@@ -4380,7 +4410,7 @@ function renderReminders(){
           title="Clear the date. The opportunity and its next step stay
                  on the board.">Done</button>
         <button class="tbtn" onclick="openOpp('${esc(o.id)}')"
-          title="Open the card and edit it">Open</button>
+          title="Show the card in the contact panel">Show card</button>
       </div>`;
     box.appendChild(el);
   });
@@ -4522,7 +4552,6 @@ const PIPELINE_STAGES=[['open','Open'],['talking','Talking'],
 const OUTCOMES=[['won','Won'],['lost','Lost'],['not_now','Not now']];
 
 let OPPS=DATA.opportunities||[];
-let NEW_OPP=null;     /* a draft being written in the panel, not yet stored */
 let CLOSING=null;     /* the card whose outcome is being chosen on the board */
 
 function stageLabel(s){ const f=PIPELINE_STAGES.find(x=>x[0]===s); return f?f[1]:s; }
@@ -4579,26 +4608,48 @@ function savePipeline(fields){
     });
 }
 
+function pipeQuery(){
+  const el=document.getElementById('pq');
+  return el ? el.value.trim().toLowerCase() : '';
+}
+function oppMatches(o,q){
+  if(!q) return true;
+  const c=merged(byId[o.contact_id]||{});
+  return [o.title,o.next_step,o.notes,contactLabel(c),c.company,c.email]
+    .filter(Boolean).join(' ').toLowerCase().includes(q);
+}
+function remContactMatches(c,q){
+  return !q || [contactLabel(c),c.company,c.email].filter(Boolean)
+    .join(' ').toLowerCase().includes(q);
+}
+function remMailMatches(r,q){
+  return !q || [r.subject,r.sender].filter(Boolean)
+    .join(' ').toLowerCase().includes(q);
+}
+
 function renderPipeline(){
   const box=document.getElementById('board');
   if(!box) return;
-  const remC=contactReminderList();
-  const remM=remindWaitingList();
+  const q=pipeQuery();
+  const remC=contactReminderList().filter(c=>remContactMatches(c,q));
+  const remM=remindWaitingList().filter(r=>remMailMatches(r,q));
   const cols=[];
   const remCards=remC.map(remContactCard).concat(remM.map(remMailCard));
-  cols.push(pipeColumn('Reminders', remCards.length,
-    remCards.join('') || `<div class="pempty">Nothing waiting. A date on a
-      contact, or a message put off with <b>Remind me</b>, starts here.</div>`));
+  cols.push(pipeColumn('reminders','Reminders', remCards.length,
+    remCards.join('') || `<div class="pempty">${q ? 'Nothing matches.'
+      : 'Nothing waiting. A date on a contact, or a message put off with '
+        + '<b>Remind me</b>, starts here.'}</div>`));
   PIPELINE_STAGES.forEach(([s,label])=>{
-    let list=OPPS.filter(o=>o.stage===s);
+    let list=OPPS.filter(o=>o.stage===s && oppMatches(o,q));
     if(s==='closed')
       list=list.slice().sort((a,b)=>String(b.closed_at||'')
                                      .localeCompare(String(a.closed_at||'')));
-    cols.push(pipeColumn(label, list.length,
+    cols.push(pipeColumn(s,label, list.length,
       list.map(oppCard).join('') || `<div class="pempty">${
-        s==='open' ? 'Nothing here yet. Press <b>Make it an opportunity</b> '
-                   + 'on a reminder, or <b>+ New opportunity</b> on a contact.'
-        : s==='closed' ? 'Nothing closed yet.' : 'Nothing here.'}</div>`));
+        q ? 'Nothing matches.'
+        : s==='open' ? 'Nothing here yet. Press <b>+ New opportunity</b> '
+                   + 'above, <b>Track</b> on a message, or drag a reminder in.'
+        : s==='closed' ? 'Nothing closed yet.' : 'Drag a card here.'}</div>`));
   });
   box.innerHTML=cols.join('');
   const live=liveOpps().length, closed=OPPS.length-live;
@@ -4610,8 +4661,54 @@ function renderPipeline(){
     + `that is where it is edited.`;
 }
 
-function pipeColumn(title,n,body){
-  return `<div class="pcol"><h3>${esc(title)}<b>${n||''}</b></h3>${body}</div>`;
+function pipeColumn(id,title,n,body){
+  const target=id!=='reminders';
+  return `<div class="pcol" data-stage="${esc(id)}"${target
+      ? ` ondragover="dragOver(event)" ondragleave="dragLeave(event)"
+          ondrop="dropCard(event,'${esc(id)}')"` : ''}>
+    <h3>${esc(title)}<b>${n||''}</b></h3>${body}</div>`;
+}
+
+/* ---- drag and drop ----
+   The same moves the arrows make, by hand. What is dragged is an id and a
+   kind, nothing else; the drop does exactly what the button would — an
+   opportunity moves (into Closed, it asks the outcome first), a reminder
+   opens the dialog that makes it one. */
+let DRAG=null;
+function dragStart(ev,kind,id){
+  DRAG={kind:kind,id:id};
+  ev.dataTransfer.effectAllowed='move';
+  try{ ev.dataTransfer.setData('text/plain', kind+':'+id); }catch(e){}
+  ev.currentTarget.classList.add('dragging');
+}
+function dragEnd(ev){
+  ev.currentTarget.classList.remove('dragging');
+  [...document.querySelectorAll('.pcol.over')].forEach(el=>el.classList.remove('over'));
+}
+function dragOver(ev){
+  if(!DRAG) return;
+  ev.preventDefault();
+  ev.dataTransfer.dropEffect='move';
+  ev.currentTarget.classList.add('over');
+}
+function dragLeave(ev){
+  if(ev.currentTarget.contains(ev.relatedTarget)) return;
+  ev.currentTarget.classList.remove('over');
+}
+function dropCard(ev,stage){
+  ev.preventDefault();
+  ev.currentTarget.classList.remove('over');
+  const d=DRAG; DRAG=null;
+  if(!d) return;
+  if(d.kind==='opp'){
+    const o=oppById(d.id);
+    if(!o || o.stage===stage) return;
+    moveOpp(d.id, stage);
+  } else if(d.kind==='contact'){
+    promoteReminder(d.id, stage);
+  } else if(d.kind==='mail'){
+    promoteMail(d.id, stage);
+  }
 }
 
 function whenTag(date){
@@ -4624,7 +4721,8 @@ function whenTag(date){
    one button that matters is the one that makes it into one. */
 function remContactCard(c){
   const sent=c.last_sent;
-  return `<div class="pcard rem">
+  return `<div class="pcard rem" draggable="true"
+      ondragstart="dragStart(event,'contact','${esc(c.id)}')" ondragend="dragEnd(event)">
     <div class="pwho"><a href="#" onclick="goContact('${esc(c.id)}');return false;"
         title="Open this contact beside the board">${esc(contactLabel(c))}</a>${
       whenTag(c.follow_up)}</div>
@@ -4649,7 +4747,8 @@ function remMailCard(r){
   const row=DATA.rows.find(x=>x.id===r.message_id);
   const mid=row?(row.mail_id||row.id):r.message_id;
   const c=contactForAddress(r.sender);
-  return `<div class="pcard rem">
+  return `<div class="pcard rem" draggable="true"
+      ondragstart="dragStart(event,'mail','${esc(r.message_id)}')" ondragend="dragEnd(event)">
     <div class="pwho">${c
       ? `<a href="#" onclick="goContact('${esc(c.id)}');return false;"
            title="Open this contact beside the board">${esc(contactLabel(c))}</a>`
@@ -4696,14 +4795,16 @@ function oppCard(o){
       <button class="btn" onclick="openInMail('${esc(mid)}')"${mid?'':' disabled'}
         title="${mid?'Open the mail this is about':'No mail on record'}">Open mail</button>`;
   }
-  return `<div class="pcard" onclick="openOpp('${esc(o.id)}')"
+  return `<div class="pcard" onclick="openOpp('${esc(o.id)}')" draggable="true"
+      ondragstart="dragStart(event,'opp','${esc(o.id)}')" ondragend="dragEnd(event)"
       title="Open the contact beside the board and edit this there">
-    <div class="pwho">${known
+    <div class="ptop"><div class="ptitle">${esc(o.title)}</div></div>
+    <div class="pwho sub"><span class="pname">${known
       ? `<a href="#" onclick="event.stopPropagation();goContact('${esc(o.contact_id)}');return false;"
-           title="Open this contact beside the board">${esc(contactLabel(c))}</a>`
-      : `<span title="This contact is no longer in the CRM">(contact gone)</span>`}${
+           title="Open this contact beside the board">${esc(contactLabel(c))}</a>${
+           c.company?` <span>· ${esc(c.company)}</span>`:''}`
+      : `<span title="This contact is no longer in the CRM">(contact gone)</span>`}</span>${
       closed?'':whenTag(o.due)}</div>
-    <div class="ptitle">${esc(o.title)}</div>
     ${o.next_step&&!closed?`<div class="pnext"><b>Next</b>${esc(o.next_step)}</div>`:''}
     ${closed?`<span class="otag${o.outcome==='won'?' won':''}">${
       esc(outcomeLabel(o.outcome))} · ${esc(String(o.closed_at||'').slice(0,10))}</span>`:''}
@@ -4743,32 +4844,153 @@ function openOpp(id){
    it; the title is the one thing only you can write. The contact's own
    date is cleared when the draft is added — the same date listed twice,
    once bare and once with context, is the muddle this tab replaces. */
-function promoteReminder(cid){
+function promoteReminder(cid,stage){
   const c=merged(byId[cid]||{});
   if(!byId[cid]) return;
-  guard(()=>{
-    if(cid!==current) openContact(cid);
-    startOpp(cid,{due:c.follow_up||'', message_id:(c.last_sent&&c.last_sent.id)||'',
-                  clearFollowUp:!!c.follow_up});
-  });
+  oppDialog({contact_id:cid, due:c.follow_up||'',
+             message_id:(c.last_sent&&c.last_sent.id)||'',
+             clearFollowUp:!!c.follow_up, stage:stage||'open'});
 }
 
-function promoteMail(mid){
+function promoteMail(mid,stage){
   const r=MAIL_LATER[mid];
   if(!r) return;
   const c=contactForAddress(r.sender);
   if(!c){
     notify('No contact for this sender',
-      (r.sender||'This address')+'\nAdd them in the CRM first, then make '
-      +'the opportunity from their card.', {kind:'bad'});
+      (r.sender||'This address')+'\nAdd them to the CRM first — <b>+ CRM</b> '
+      +'on the message — then track it.', {kind:'bad'});
     return;
   }
   const row=DATA.rows.find(x=>x.id===r.message_id);
-  guard(()=>{
-    if(c.id!==current) openContact(c.id);
-    startOpp(c.id,{title:r.subject||'', due:r.date||'',
-                   message_id:row?(row.mail_id||row.id):r.message_id});
-  });
+  oppDialog({contact_id:c.id, title:r.subject||'', due:r.date||'',
+             message_id:row?(row.mail_id||row.id):r.message_id,
+             stage:stage||'open'});
+}
+
+/* Track, on a digest message. The contact is the sender, found the way
+   the CRM button finds them; a sender not in the CRM is pointed at + CRM
+   rather than let into the store as a bare address. */
+function oppForMessage(r){
+  const ids=new Set([r.id, r.mail_id].filter(Boolean));
+  return OPPS.find(o=>o.message_id && ids.has(o.message_id)) || null;
+}
+function trackOpp(i){
+  const r=DATA.rows[i];
+  const have=oppForMessage(r);
+  if(have){ show('pipeline'); openOpp(have.id); return; }
+  const c=contactForAddress(r.email);
+  if(!c){
+    notify('Not in the CRM yet',
+      (r.from||r.email||'This sender')+'\nPress <b>+ CRM</b> on the message '
+      +'first, then Track.', {kind:'bad'});
+    return;
+  }
+  oppDialog({contact_id:c.id, title:r.subject||'',
+             message_id:r.mail_id||r.id, stage:'open'});
+}
+
+/* ---- the new-opportunity dialog ----
+   One way to make one, from wherever it starts: the header button with
+   nothing filled in, Track on a message with the sender and subject,
+   a reminder with the contact and the date. The contact is picked from
+   the CRM by name — a datalist over the same contacts the board draws —
+   and the store gets an id, never a typed name, so an opportunity cannot
+   be with someone who is not a contact. */
+let OPP_SEED=null;
+let OPP_PICK={};       /* label -> contact id, for the datalist */
+
+function oppContactLabel(c){
+  const bits=[contactLabel(c)];
+  if(c.company && c.company!==contactLabel(c)) bits.push(c.company);
+  else if(c.email) bits.push(c.email);
+  return bits.join(' — ');
+}
+
+function oppDialog(seed){
+  OPP_SEED=Object.assign({contact_id:'', title:'', next_step:'', due:'',
+                          notes:'', message_id:'', stage:'open',
+                          clearFollowUp:false}, seed||{});
+  const gone=absorbed();
+  OPP_PICK={};
+  const opts=baseContacts().map(merged)
+    .filter(c=>!DELETED.has(c.id) && !gone.has(c.id))
+    .map(c=>{ const l=oppContactLabel(c); OPP_PICK[l]=c.id; return l; })
+    .sort((a,b)=>a.localeCompare(b));
+  const seedC=OPP_SEED.contact_id ? merged(byId[OPP_SEED.contact_id]||{}) : null;
+  const who=seedC&&byId[OPP_SEED.contact_id] ? oppContactLabel(seedC) : '';
+  const stage=stageLabel(OPP_SEED.stage);
+  askModal('New opportunity',
+    `${calendarField('opp_title','Name',OPP_SEED.title,'What it is, in one line')}
+     <div class="cf">
+       <label for="opp_who">With</label>
+       <input id="opp_who" class="mlink" type="text" autocomplete="off"
+         spellcheck="false" list="oppContacts" value="${esc(who)}"
+         placeholder="Start typing a contact's name">
+       <datalist id="oppContacts">${opts.map(l=>
+         `<option value="${esc(l)}"></option>`).join('')}</datalist>
+       <div class="cd">Someone in the CRM. Not there yet? Add them first.</div>
+     </div>
+     ${calendarField('opp_next','Next step',OPP_SEED.next_step,
+        'The one thing to do next')}
+     <div class="cf">
+       <label for="opp_due">When</label>
+       <input id="opp_due" class="mlink" type="date" value="${esc(OPP_SEED.due)}">
+       ${OPP_SEED.clearFollowUp
+         ? '<div class="cd">The reminder date on the contact moves onto this.</div>'
+         : '<div class="cd">Optional. A due date shows up on the left as a reminder.</div>'}
+     </div>
+     <div class="cf">
+       <label for="opp_notes">Notes</label>
+       <textarea id="opp_notes" class="mlink calnotes" spellcheck="false">${
+         esc(OPP_SEED.notes)}</textarea>
+     </div>
+     <p class="hint" style="display:block;margin:4px 0 0">Goes into <b>${
+       esc(stage)}</b>${OPP_SEED.message_id
+         ? ', with <b>Open mail</b> pointing at the message it came from':''}.</p>`,
+    [{label:'Cancel', safe:true},
+     {label:'Add', cls:'primary', fn:addOppFromDialog}]);
+  const el=document.getElementById(who?'opp_title':'opp_who');
+  if(el) el.focus();
+}
+
+/* modalPick closes the dialog before calling this, so the values are read
+   first, then judged; a refusal reopens the dialog with them still in. */
+function addOppFromDialog(){
+  const v=id=>{ const el=document.getElementById(id); return el?el.value:''; };
+  const seed=Object.assign({}, OPP_SEED, {
+    title:v('opp_title').trim(), next_step:v('opp_next').trim(),
+    due:v('opp_due'), notes:v('opp_notes')});
+  const who=v('opp_who').trim();
+  const cid=OPP_PICK[who] || (who && byId[who] ? who : '');
+  seed.contact_id=cid;
+  const complain=(title,text,focus)=>{
+    notify(title,text,{kind:'bad'});
+    oppDialog(seed);
+    if(!cid && who) { const el=document.getElementById('opp_who'); if(el) el.value=who; }
+    const el=document.getElementById(focus); if(el) el.focus();
+  };
+  if(!seed.title) return complain('Say what it is',
+    'An opportunity needs a name before it goes on the board.','opp_title');
+  if(!cid) return complain('Who is it with?',
+    who ? who+'\nis not a contact in the CRM. Pick one from the list.'
+        : 'Pick a contact from the list.', 'opp_who');
+  savePipeline({contact_id:cid, title:seed.title, next_step:seed.next_step,
+                due:seed.due, notes:seed.notes, message_id:seed.message_id,
+                stage:seed.stage||'open'})
+    .then(o=>{
+      if(seed.clearFollowUp){
+        patchContact(cid,{follow_up:''});
+        if(cid===current) delete draft.follow_up;
+        reindex(); renderCrm();
+      }
+      if(current) drawContact();
+      render(); renderReminders();
+      if(view==='pipeline') renderPipeline();
+      if(view==='settings') renderSettings();
+      notify('On the board', o.title+'\nIn '+stageLabel(o.stage)+'.', {kind:'ok'});
+    })
+    .catch(()=>{});
 }
 
 /* ---- the panel side ---- */
@@ -4778,14 +5000,10 @@ function oppsBlock(c){
     (a.stage==='closed')-(b.stage==='closed')
     || String(a.due||'9999').localeCompare(String(b.due||'9999')));
   let h='<div class="fsec">Pipeline</div>';
-  if(!list.length && !(NEW_OPP&&NEW_OPP.contact_id===c.id))
-    h+='<div class="vempty">No opportunity with them yet.</div>';
+  if(!list.length)
+    h+=`<div class="vempty">No opportunity with them yet. <a href="#"
+      onclick="oppDialog({contact_id:'${esc(c.id)}'});return false;">Add one</a>.</div>`;
   h+=list.map(o=>oppEditor(o,c)).join('');
-  if(NEW_OPP && NEW_OPP.contact_id===c.id) h+=newOppEditor();
-  else h+=`<div class="oppadd"><button class="btn"
-      onclick="startOpp('${esc(c.id)}')">+ New opportunity</button>
-      <span class="at">A piece of work that might happen: what it is, and
-      the next step.</span></div>`;
   return h;
 }
 
@@ -4805,7 +5023,7 @@ function oppEditor(o,c){
   const mid=oppMailId(o,c);
   const id=esc(o.id);
   return `<div class="opp${!closed&&isDue(o.due)?' due':''}" id="opp-${id}">
-    <label class="ol">What it is</label>
+    <label class="ol">Name</label>
     <input value="${esc(o.title)}" onchange="editOpp('${id}','title',this.value)">
     <label class="ol">Next step</label>
     <input value="${esc(o.next_step||'')}" placeholder="The one thing to do next"
@@ -4857,77 +5075,6 @@ function editOpp(id,key,value){
   }
   if(key==='stage' && o._closing) delete o._closing;
   savePipeline({id:id, [key]:value}).catch(()=>{});
-}
-
-function startOpp(cid,seed){
-  NEW_OPP=Object.assign({contact_id:cid, title:'', next_step:'', due:'',
-                         notes:'', message_id:'', clearFollowUp:false},
-                        seed||{});
-  drawContact();
-  requestAnimationFrame(()=>{
-    const el=document.getElementById('opp-new-title');
-    if(el){ el.scrollIntoView({block:'center'}); el.focus(); }
-  });
-}
-function cancelOpp(){ NEW_OPP=null; drawContact(); }
-
-function newOppEditor(){
-  const n=NEW_OPP;
-  return `<div class="opp new" id="opp-new">
-    <label class="ol">What it is</label>
-    <input id="opp-new-title" value="${esc(n.title)}" placeholder="One line"
-      oninput="NEW_OPP.title=this.value"
-      onkeydown="if(event.key==='Enter'){event.preventDefault();addOpp();}">
-    <label class="ol">Next step</label>
-    <input value="${esc(n.next_step)}" placeholder="The one thing to do next"
-      oninput="NEW_OPP.next_step=this.value"
-      onkeydown="if(event.key==='Enter'){event.preventDefault();addOpp();}">
-    <div class="orow">
-      <div><label class="ol">When</label>
-        <input type="date" value="${esc(n.due)}" onclick="openPicker(this)"
-          onchange="NEW_OPP.due=this.value"></div>
-    </div>
-    <label class="ol">Notes</label>
-    <textarea oninput="NEW_OPP.notes=this.value">${esc(n.notes)}</textarea>
-    <div class="oact">
-      <span class="at">${n.clearFollowUp
-        ? 'The reminder date moves onto this.'
-        : n.message_id ? 'Open mail will point at the message this came from.'
-        : 'Goes into Open on the board.'}</span>
-      <span class="sp"></span>
-      <button class="btn" onclick="cancelOpp()">Cancel</button>
-      <button class="btn primary" onclick="addOpp()">Add</button>
-    </div>
-  </div>`;
-}
-
-function addOpp(){
-  const n=NEW_OPP;
-  if(!n) return;
-  if(!String(n.title||'').trim()){
-    notify('Say what it is', 'An opportunity needs a title before it goes '
-      +'on the board.', {kind:'bad'});
-    const el=document.getElementById('opp-new-title');
-    if(el) el.focus();
-    return;
-  }
-  savePipeline({contact_id:n.contact_id, title:n.title, next_step:n.next_step,
-                due:n.due, notes:n.notes, message_id:n.message_id,
-                stage:'open'})
-    .then(o=>{
-      NEW_OPP=null;
-      if(n.clearFollowUp){
-        patchContact(n.contact_id,{follow_up:''});
-        if(n.contact_id===current) delete draft.follow_up;
-        reindex(); renderCrm();
-      }
-      drawContact(); renderReminders();
-      if(view==='pipeline') renderPipeline();
-      if(view==='settings') renderSettings();
-      notify('On the board', o.title+'\nIn Open. Move it along from the '
-        +'Pipeline tab.', {kind:'ok'});
-    })
-    .catch(()=>{});
 }
 
 /* Done clears the date and nothing else. It is one press with no dialog,
@@ -6389,6 +6536,16 @@ function renderHeaderSlot(){
         >Fetch new mail</button>`;
     return;
   }
+  if(view==='pipeline'){
+    if(slot.dataset.for==='pipeline') return;
+    slot.dataset.for='pipeline';
+    slot.innerHTML=`<input type="search" id="pq" class="hsearch"
+        placeholder="Search…" oninput="renderPipeline()">
+      <button class="btn" onclick="oppDialog({})"
+        title="A piece of work that might happen. It goes into Open."
+        >+ New opportunity</button>`;
+    return;
+  }
   if(view!=='crm'){ slot.innerHTML=''; slot.dataset.for=''; return; }
   /* Rebuilt only when it is not already the CRM's, so typing in the box
      survives every redraw of the list underneath it. */
@@ -7692,6 +7849,15 @@ function drawContact(){
   /* A hand-added contact has no import to describe. */
   if(isNew || c._added){
     if(!isNew && panelMode==='view') html+=chatDropBlock(c);
+    document.getElementById('dBody').innerHTML=html;
+    updateDrawerState();
+    return;
+  }
+
+  /* Opened from the board the panel is about the work, not the record:
+     the import provenance and the chat drop are noise there (asked for
+     2026-09-11). Both are one tab away on the CRM. */
+  if(view==='pipeline'){
     document.getElementById('dBody').innerHTML=html;
     updateDrawerState();
     return;

@@ -566,15 +566,35 @@ page by `build_app.load_opportunities()` the way reminders are.
   sheet's old words (JOB OPPS, LEADS, PROBABLY NOT): Guy said those had a
   different context and are not to be carried over. `test_pipeline.py`
   checks the two lists agree, in order.
-- **The board moves; the panel edits.** ◀ ▶ on a card is one write of one
-  field, and ▶ into Closed asks for the outcome on the card first,
-  because "closed" without knowing how is the one thing that column
-  cannot say. Clicking a card opens the contact docked on the right,
+- **The board moves; the panel edits.** ◀ ▶ on a card, or dragging it
+  to a column, is one write of one field, and into Closed it asks for
+  the outcome on the card first, because "closed" without knowing how
+  is the one thing that column cannot say. Dragging carries an id and a
+  kind, nothing else, and the drop does exactly what the button would —
+  a reminder dragged into a column opens the dialog with that stage
+  seeded. Clicking a card opens the contact docked on the right,
   scrolled to that opportunity, where every field writes through on
   change — it is the standard view, which has no Save button, the same
   rule as the reminder date above it. Choosing *Closed* in the panel's
   select holds the row as `_closing` until an outcome is picked; the
   two go to the store together.
+- **One dialog makes one, from wherever it starts** (`oppDialog`, asked
+  for 2026-09-11): **+ New opportunity** in the header with nothing
+  filled in, **Track** on a digest message with the sender and subject,
+  **Make it an opportunity** on a reminder with the contact and the
+  date. The contact is picked by name from a datalist over the CRM and
+  the store gets an id, never a typed name — an opportunity cannot be
+  with someone who is not a contact, and a sender not in the CRM is
+  pointed at **+ CRM** first. `modalPick` closes the dialog before the
+  handler runs, so the values are read first and a refusal reopens it
+  with them still in. The panel lists a contact's opportunities and
+  edits them; it does not have its own draft form any more.
+- **A card leads with what it is**, the contact under it, smaller, with
+  the due tag on that line. A reminder card has no title and leads with
+  the name.
+- **Opened from the board, the panel is about the work**: *From the
+  import* and the chat drop are left out, because that view is reached
+  from a card, not from the CRM. Everywhere else the panel is unchanged.
 - **A due opportunity is a toast that says the next step**, which a bare
   date on a person never had. **Done** on it clears the date and only the
   date; the step stays on the card until changed there. A closed row
@@ -583,11 +603,15 @@ page by `build_app.load_opportunities()` the way reminders are.
   **Open mail** hands to Mail, and lowercasing it is what breaks the link
   (see Remind me). With none, the card falls back to the contact's
   `last_sent`; with neither the button is disabled, not hidden.
-- **The tab is wider than the others.** `body.boardwide` goes on for this
-  view alone and gives `main` a left margin that clears the toast column,
-  because five columns at the reading width truncated every name. The
-  docked panel still covers the right-hand columns on a laptop screen;
-  close it to see Closed.
+- **The columns have a fixed width and the page scrolls sideways.**
+  `body.boardwide` goes on for this view alone: `main` is `max-content`
+  wide with a left margin that clears the toast column, and when the
+  panel is docked it gains the panel's width as right padding, so the
+  covered columns scroll out from under it rather than the board
+  squeezing itself to fit beside it (asked for 2026-09-11, "so I can
+  peek under it").
+- **The search box in the header filters every column**, reminders
+  included, on name, title, next step, notes, company and address.
 
 ## Settings is a list and thirteen folded sections
 
