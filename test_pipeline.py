@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""The pipeline: an opportunity is a stored fact you typed.
+
+    ./venv/bin/python test_pipeline.py
+
+An opportunity is who, what, the next step and when, on a board of four
+stages after the reminders. What is checked here is what the feature
+promises:
+
+  * the store validates, not the page — an unknown stage, a closed row
+    with no outcome, a date that is not one, a row with no title or no
+    contact, are refused rather than stored and drawn wrong for ever;
+  * a change is a merge over the stored row, so the page can send one
+    field and the rest is untouched;
+  * closing stamps `closed_at` and reopening clears it and the outcome;
+  * nothing deletes — there is no route and no store call for it;
+  * it is its own table, kept away from `pending`, which apply_edits.py
+    clears;
+  * the stage list on the page mirrors the store's, in order.
+
+Scratch database and scratch contacts file throughout; the real store is
+never opened.
+"""
+
+import http.client
+import json
+import os
+import re
+import sys
+import tempfile
+import threading
+from http.server import ThreadingHTTPServer
+
+TMP = tempfile.mkdtemp(prefix="mailroom-pipeline-")
+# Both, before anything imports the store: a test that sets only one of
+# them writes into real contacts.
+os.environ["MAILROOM_DB"] = os.path.join(TMP, "scratch.db")
+os.environ["MAILROOM_CONTACTS"] = os.path.join(TMP, "scratch-contacts.json")
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, ROOT)
+from mailroom import store                                  # noqa: E402
+
+failures = []
+
+
+def check(ok, label):
+    print(("  ok   " if ok else "  FAIL ") + label)
+    if not ok:
+        failures.append(label)
+
+
+def refused(fields, label):
+    try:
+        store.save_opportunity(db, fields)
+        check(False, label)
+    except ValueError:
+        check(True, label)
+
+
+db = store.open_db()
+
+print("making one")
+row = store.save_opportunity(db, {"contact_id": "c-1", "title": "Tour crew",
+                                  "next_step": "Send the quote",
+                                  "due": "2026-10-01",
+                                  "message_id": "<ABC@Example.com>"})
+check(row["id"].startswith("opp-"), "it gets an id")
+check(row["stage"] == "open", "and starts in Open when no stage is given")
+check(row["outcome"] is None and row["closed_at"] is None,
+      "with no outcome and no closed_at")
+check(row["message_id"] == "<ABC@Example.com>",
+      "the message id is kept exactly as given — it is the raw one, and "
+      "lowercasing it is what breaks the Mail link")
+oid = row["id"]
+
+print("changing one field leaves the rest alone")
+row = store.save_opportunity(db, {"id": oid, "stage": "talking"})
+check(row["stage"] == "talking", "the stage moved")
+check(row["title"] == "Tour crew" and row["next_step"] == "Send the quote"
+      and row["due"] == "2026-10-01", "everything else is as it was")
+row = store.save_opportunity(db, {"id": oid, "due": ""})
+check(row["due"] is None, "an empty date clears the date")
+
+print("closing and reopening")
+row = store.save_opportunity(db, {"id": oid, "stage": "closed",
+                                  "outcome": "won"})
+check(row["closed_at"] is not None, "closing stamps when")
+closed_at = row["closed_at"]
+row = store.save_opportunity(db, {"id": oid, "notes": "Signed on the 3rd"})
+check(row["closed_at"] == closed_at,
+      "editing a closed row does not move the closing date")
+row = store.save_opportunity(db, {"id": oid, "stage": "open"})
+check(row["outcome"] is None and row["closed_at"] is None,
+      "reopening clears the outcome and the closing date together")
+
+print("what it refuses")
+refused({"contact_id": "c-1", "title": ""}, "no title")
+refused({"contact_id": "", "title": "x"}, "no contact")
+refused({"contact_id": "c-1", "title": "x", "stage": "won"},
+        "a stage that is not one of the four")
+refused({"contact_id": "c-1", "title": "x", "stage": "closed"},
+        "closed with no outcome")
+refused({"contact_id": "c-1", "title": "x", "stage": "closed",
+         "outcome": "maybe"}, "closed with an outcome that is not one")
+refused({"contact_id": "c-1", "title": "x", "due": "1/10/2026"},
+        "a date that is not YYYY-MM-DD")
+try:
+    store.save_opportunity(db, {"id": "opp-never", "title": "x"})
+    check(False, "an id that does not exist is refused")
+except KeyError:
+    check(True, "an id that does not exist is refused")
+row = store.save_opportunity(db, {"contact_id": "c-2", "title": "Stray",
+                                  "created_at": "1999-01-01T00:00:00",
+                                  "extra": "field"})
+check(row["created_at"] != "1999-01-01T00:00:00",
+      "a field outside OPPORTUNITY_FIELDS is dropped, not stored")
+
+print("nothing deletes")
+check(not any(name.startswith("drop_opp") or name.startswith("delete_opp")
+              for name in dir(store)),
+      "the store has no call that removes an opportunity")
+check(len(store.load_opportunities(db)) == 2, "both rows are still there")
+
+print("it is kept apart from the tables it must not join")
+store.save_pending(db, "edit", "contact-1", {"company": "Somewhere"})
+store.clear_pending(db)
+check(len(store.load_opportunities(db)) == 2,
+      "apply_edits.py clearing the pending set leaves the pipeline alone")
+check(store.load_pending(db).get("edit") in (None, {}, []),
+      "and the pending set really was cleared")
+check(store.load_reminders(db) == [],
+      "an opportunity is not a reminder — the reminders table is untouched")
+
+print("the history remembers")
+actions = [r["action"] for r in db.execute(
+    "SELECT action FROM history ORDER BY seq")]
+check(actions.count("opportunity") >= 6, "every write is recorded")
+db.close()
+
+print("the page mirrors the store")
+page = open(os.path.join(ROOT, "build_app.py"), encoding="utf-8").read()
+found = re.search(r"const PIPELINE_STAGES=\[(.*?)\];", page, re.S)
+keys = re.findall(r"\['([a-z_]+)',", found.group(1)) if found else []
+check(tuple(keys) == store.PIPELINE_STAGES,
+      f"PIPELINE_STAGES on the page is {keys}, the store's is "
+      f"{list(store.PIPELINE_STAGES)}")
+found = re.search(r"const OUTCOMES=\[(.*?)\];", page, re.S)
+keys = re.findall(r"\['([a-z_]+)',", found.group(1)) if found else []
+check(tuple(keys) == store.OUTCOMES,
+      f"OUTCOMES on the page is {keys}, the store's is {list(store.OUTCOMES)}")
+
+print("over the route")
+import serve                                               # noqa: E402
+
+httpd = ThreadingHTTPServer(("127.0.0.1", 0), serve.Handler)
+port = httpd.server_address[1]
+threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+
+def call(method, path, payload=None):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+    body = json.dumps(payload).encode() if payload is not None else None
+    conn.request(method, path, body,
+                 {"Content-Type": "application/json", "Origin": "null"})
+    response = conn.getresponse()
+    status = response.status
+    try:
+        data = json.loads(response.read() or b"{}")
+    except ValueError:
+        data = {}
+    conn.close()
+    return status, data
+
+
+try:
+    status, data = call("POST", "/pipeline/save",
+                        {"contact_id": "c-9", "title": "Festival slot",
+                         "next_step": "Call back", "due": "2026-11-05"})
+    check(status == 200 and data.get("ok"), "the route stores one")
+    new_id = data.get("opportunity", {}).get("id")
+    check(bool(new_id), "and answers with the row it made")
+    check(any(o["id"] == new_id for o in data.get("opportunities", [])),
+          "and the whole list, so the page never has to guess")
+
+    status, data = call("POST", "/pipeline/save",
+                        {"id": new_id, "stage": "closed"})
+    check(status == 400, "closing with no outcome is a 400")
+
+    status, data = call("POST", "/pipeline/save",
+                        {"id": new_id, "due": "next tuesday"})
+    check(status == 400 and "YYYY-MM-DD" in str(data.get("error", "")),
+          "a date that is not one is a 400 that says what a date looks like")
+
+    status, data = call("POST", "/pipeline/save", {"id": "opp-nope",
+                                                   "title": "x"})
+    check(status == 404, "an id that does not exist is a 404")
+
+    status, data = call("POST", "/pipeline/save", {"title": "x"})
+    check(status == 400, "no contact is a 400")
+
+    status, data = call("GET", "/pipeline")
+    check(status == 200 and len(data.get("opportunities", [])) == 3,
+          "the list route answers with what is stored")
+    check(data.get("stages") == list(store.PIPELINE_STAGES),
+          "and names the stages, in order")
+finally:
+    httpd.shutdown()
+
+if failures:
+    print(f"\n{len(failures)} failure(s)")
+    sys.exit(1)
+print("\npipeline: all checks passed")

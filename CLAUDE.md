@@ -524,6 +524,71 @@ a day you pick, and then puts it back (asked for 2026-09-01). Stored in
   works this way; everything else in the panel is still Edit and Save.
   `reminderNew()` no longer has to open the form to reach it.
 
+## The pipeline
+
+**Pipeline** is a fourth tab (asked for 2026-09-11): a board of five
+columns — Reminders, then Open, Talking, Waiting on them, Closed — where a
+card from the second column on is an *opportunity*: who it is with, what
+it is, the next step, when, and notes. Stored in `opportunities` in
+`data/mailroom.db`, written only through `store.save_opportunity`,
+reached by `POST /pipeline/save` and `GET /pipeline`, and baked into the
+page by `build_app.load_opportunities()` the way reminders are.
+
+- **The Reminders column is not stored anywhere new.** It is the dates on
+  contacts and the mail put off with *Remind me*, drawn as the stage
+  before there is anything to write down. A card there is dashed because
+  it is not a record yet; **Make it an opportunity** is what makes it
+  one. A put-off mail whose sender is not a contact says so when pressed
+  rather than hiding the button.
+- **Promoting moves the date.** The draft opens in the panel with the
+  contact's follow-up date and last mail already on it, and when it is
+  added the contact's own `follow_up` is cleared through `patchContact`
+  — the same date listed twice, once bare and once with context, is the
+  muddle the tab replaces. The title is the one thing only the reader
+  can write, so the draft will not add without one.
+- **Its own table, and it must stay its own table.** Not a contact field:
+  a contact can carry several, and the sheet's old `stage` text — one
+  word per person — was exactly the thing that could not say what the
+  work was. Not `pending`: a stage moved on the board is real the moment
+  it is moved, not after an apply. `clear_pending()` must never learn
+  about it; `test_pipeline.py` checks that, as the reminders test does.
+- **The store validates, the page does not.** An unknown stage, a closed
+  row with no outcome, a date that is not one, no title, no contact — all
+  refused with a 400 the page shows as *Not saved*, then redraws from what
+  the store holds. `OPPORTUNITY_FIELDS` is the allowlist of what a body
+  may set; anything else is dropped before it can become a column.
+- **Nothing deletes.** There is no route and no store call. Dropping one
+  is Closed with an outcome — *Won*, *Lost*, *Not now* — and the row
+  stays readable; reopening clears the outcome and `closed_at` together.
+  Every write is logged to `history`.
+- **`PIPELINE_STAGES` and `OUTCOMES` are closed lists in `store.py`,
+  mirrored in `build_app.py`** with the words the board uses. Not the
+  sheet's old words (JOB OPPS, LEADS, PROBABLY NOT): Guy said those had a
+  different context and are not to be carried over. `test_pipeline.py`
+  checks the two lists agree, in order.
+- **The board moves; the panel edits.** ◀ ▶ on a card is one write of one
+  field, and ▶ into Closed asks for the outcome on the card first,
+  because "closed" without knowing how is the one thing that column
+  cannot say. Clicking a card opens the contact docked on the right,
+  scrolled to that opportunity, where every field writes through on
+  change — it is the standard view, which has no Save button, the same
+  rule as the reminder date above it. Choosing *Closed* in the panel's
+  select holds the row as `_closing` until an outcome is picked; the
+  two go to the store together.
+- **A due opportunity is a toast that says the next step**, which a bare
+  date on a person never had. **Done** on it clears the date and only the
+  date; the step stays on the card until changed there. A closed row
+  never nags.
+- **`message_id` is the raw id**, kept exactly as given: it is what
+  **Open mail** hands to Mail, and lowercasing it is what breaks the link
+  (see Remind me). With none, the card falls back to the contact's
+  `last_sent`; with neither the button is disabled, not hidden.
+- **The tab is wider than the others.** `body.boardwide` goes on for this
+  view alone and gives `main` a left margin that clears the toast column,
+  because five columns at the reading width truncated every name. The
+  docked panel still covers the right-hand columns on a laptop screen;
+  close it to see Closed.
+
 ## Settings is a list and thirteen folded sections
 
 `renderSettings()` renders `settingsSections()` — `{id, title, badge,

@@ -95,6 +95,26 @@
     module that writes a calendar. What is written is what the dialog
     showed, so nothing reaches Calendar unseen.
 
+    POST /mail/remind        {"id": "<message-id>", "date": "2026-09-10",
+                              "subject": "...", "sender": "...",
+                              "clear": false}
+
+    200  {"ok": true, "reminders": [...]}
+    400  no message id, or a date that is not YYYY-MM-DD
+    503  the store could not be opened
+
+    "Not now — bring it back on the 10th." Takes one message out of the
+    digest until the morning of the day it names. `clear: true` brings it
+    back immediately. Writes nothing to any mailbox: what is stored is a
+    date and a message id, and the message itself is untouched.
+
+    GET /mail/reminders
+
+    200  {"ok": true, "reminders": [...], "now": "<local ISO>"}
+
+    Every reminder, soonest first, with the server's own clock beside them
+    so the page and the store agree on what "not yet" means.
+
     GET /mail/sent
 
     200  {"ok": true, "sent": [{"id", "subject", "from", "to", "at"}, ...],
@@ -448,6 +468,10 @@ CALENDAR_SKIP_ROUTE = "/mail/calendar/skip"
 CALENDAR_STATE_ROUTE = "/mail/calendar/state"
 CALENDAR_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                              "data", "calendar.json")
+REMIND_ROUTE = "/mail/remind"
+REMINDERS_ROUTE = "/mail/reminders"
+PIPELINE_ROUTE = "/pipeline"
+PIPELINE_SAVE_ROUTE = "/pipeline/save"
 SENT_ROUTE = "/mail/sent"
 SENT_HIDE_ROUTE = "/mail/sent/hide"
 # How far back the Sent list in Settings looks. A window on the journal,
@@ -1462,7 +1486,8 @@ class Handler(BaseHTTPRequestHandler):
                                DRAFT_ROUTE, OPENINGS_ROUTE,
                                SENT_HIDE_ROUTE, SEND_NOW_ROUTE,
                                CALENDAR_ROUTE, CALENDAR_ADD_ROUTE,
-                               CALENDAR_SKIP_ROUTE):
+                               CALENDAR_SKIP_ROUTE, REMIND_ROUTE,
+                               PIPELINE_SAVE_ROUTE):
             self._send(404, {"error": "not found"}, origin)
             return
         try:
@@ -1491,6 +1516,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == CALENDAR_ADD_ROUTE:
             self._calendar_add(body, origin)
+            return
+        if parsed.path == REMIND_ROUTE:
+            self._remind(body, origin)
+            return
+        if parsed.path == PIPELINE_SAVE_ROUTE:
+            self._pipeline_save(body, origin)
             return
         if parsed.path == CALENDAR_SKIP_ROUTE:
             self._calendar_skip(body, origin)
@@ -1956,6 +1987,111 @@ class Handler(BaseHTTPRequestHandler):
                  "source": str(body.get("source") or ""), "at": at}
         journal_calendar(entry)
         self._send(200, dict(entry, ok=True), origin)
+
+    # --- reminders ---------------------------------------------------------
+    #
+    # A reminder hides one message until a morning. That is the whole of
+    # it: no mailbox write, no move, and nothing that reorders the digest —
+    # the digest is sorted by each message's own date, so a message that
+    # stops being hidden reappears exactly where it was.
+
+    def _remind(self, body, origin):
+        """Put one message off until the morning of a day."""
+        message_id = str(body.get("id") or "").strip()
+        if not message_id:
+            self._send(400, {"error": "id required"}, origin)
+            return
+        try:
+            db = store.open_db()
+        except (OSError, sqlite3.Error) as exc:
+            self._send(503, {"error": f"cannot open the store: {exc}"}, origin)
+            return
+        try:
+            if body.get("clear") is True:
+                store.drop_reminder(db, message_id)
+            else:
+                store.save_reminder(
+                    db, message_id, str(body.get("date") or ""),
+                    subject=str(body.get("subject") or "")[:200],
+                    sender=str(body.get("sender") or "")[:200])
+            self._send(200, {"ok": True,
+                             "reminders": store.load_reminders(db)}, origin)
+        except ValueError:
+            # strptime's own message names a format string, which is not
+            # something to put in front of a reader.
+            self._send(400, {"error": "date must be YYYY-MM-DD"}, origin)
+        finally:
+            db.close()
+
+    def _reminders(self, origin):
+        """What is put off, and until when.
+
+        The server's clock goes with it. The page decides what is still
+        hidden, and it should decide that against the same clock the dates
+        were written by rather than against a laptop that is an hour out.
+        """
+        try:
+            db = store.open_db()
+        except (OSError, sqlite3.Error) as exc:
+            self._send(503, {"error": f"cannot open the store: {exc}"}, origin)
+            return
+        try:
+            self._send(200, {"ok": True,
+                             "reminders": store.load_reminders(db),
+                             "now": datetime.now().isoformat(
+                                 timespec="seconds")}, origin)
+        finally:
+            db.close()
+
+    # --- pipeline ----------------------------------------------------------
+    #
+    # An opportunity is a stored fact you typed: who, what, and the next
+    # step. Writing one is real the moment it is written — there is no
+    # apply step, for the same reason a reminder has none — and nothing
+    # here deletes: a lost one is closed, with the outcome on it.
+
+    def _pipeline_save(self, body, origin):
+        """Create or change one opportunity."""
+        try:
+            db = store.open_db()
+        except (OSError, sqlite3.Error) as exc:
+            self._send(503, {"error": f"cannot open the store: {exc}"}, origin)
+            return
+        try:
+            fields = {k: body.get(k) for k in ("id",) + store.OPPORTUNITY_FIELDS
+                      if k in body}
+            for key in ("title", "next_step", "notes"):
+                if isinstance(fields.get(key), str):
+                    fields[key] = fields[key][:2000]
+            row = store.save_opportunity(db, fields)
+            self._send(200, {"ok": True, "opportunity": row,
+                             "opportunities": store.load_opportunities(db)},
+                       origin)
+        except KeyError:
+            self._send(404, {"error": "no such opportunity"}, origin)
+        except ValueError as exc:
+            # strptime's message names a format string; say it plainly.
+            msg = str(exc)
+            if "does not match format" in msg:
+                msg = "due must be YYYY-MM-DD"
+            self._send(400, {"error": msg}, origin)
+        finally:
+            db.close()
+
+    def _pipeline(self, origin):
+        """Every opportunity, for the board."""
+        try:
+            db = store.open_db()
+        except (OSError, sqlite3.Error) as exc:
+            self._send(503, {"error": f"cannot open the store: {exc}"}, origin)
+            return
+        try:
+            self._send(200, {"ok": True,
+                             "opportunities": store.load_opportunities(db),
+                             "stages": list(store.PIPELINE_STAGES),
+                             "outcomes": list(store.OUTCOMES)}, origin)
+        finally:
+            db.close()
 
     def _sent(self, origin):
         """What has left in the last week, for the Sent list in Settings.
@@ -2530,6 +2666,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == CALENDAR_STATE_ROUTE:
             self._calendar_state(origin)
+            return
+        if parsed.path == REMINDERS_ROUTE:
+            self._reminders(origin)
+            return
+        if parsed.path == PIPELINE_ROUTE:
+            self._pipeline(origin)
             return
         if parsed.path == UNMARKED_ROUTE:
             self._unmarked(origin)

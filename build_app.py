@@ -508,7 +508,7 @@ def build():
     }
 
     page = render_page(rows, stats, contacts, corrections,
-                       load_reminders())
+                       load_reminders(), load_opportunities())
     write_page(page)
 
     report(rows, stats)
@@ -545,11 +545,28 @@ def write_page(page):
         raise
 
 
-def render_page(rows, stats, contacts, corrections, reminders):
+def load_opportunities():
+    """The pipeline, from the store, for the same reason as the reminders:
+    the board is right on the first paint and the fetch on load wins."""
+    try:
+        db = store_mod.open_db(create=False)
+    except (OSError, sqlite3.Error):
+        return []
+    try:
+        return store_mod.load_opportunities(db)
+    except sqlite3.Error:
+        return []
+    finally:
+        db.close()
+
+
+def render_page(rows, stats, contacts, corrections, reminders,
+                opportunities=None):
     payload = json.dumps({"rows": rows, "buckets": BUCKETS, "stats": stats,
                           "contacts": contacts,
                           "corrections": corrections,
-                          "reminders": reminders},
+                          "reminders": reminders,
+                          "opportunities": opportunities or []},
                          ensure_ascii=False)
     # </script> inside message text would close the tag early.
     payload = payload.replace("</", "<\\/")
@@ -2288,6 +2305,77 @@ ul.pbul li{margin-bottom:5px}
   box-shadow:0 0 0 3px var(--accent-ring)}
 .vrem .at{flex:1 1 100%}
 
+/* ---- pipeline board ----
+   Five columns, the reminders first: a date on a person or a message put
+   off is the stage before there is anything to write down. Cards are
+   white on the column's lower ground, the way the CRM list sits on the
+   page, and a reminder card is dashed because it is not a record yet. */
+/* Five columns want more than the reading width the other tabs use;
+   the class goes on <body> in show() for this tab alone. */
+body.boardwide main{max-width:none;margin-left:324px;margin-right:0}
+@media (max-width:1100px){ body.boardwide main{margin-left:auto} }
+.board{display:grid;grid-template-columns:repeat(5,minmax(200px,1fr));
+  gap:12px;align-items:start;overflow-x:auto;padding-bottom:8px}
+.pcol{background:var(--surface-lowest);border:1px solid var(--border);
+  border-radius:var(--r);min-height:140px;padding:8px;display:flex;
+  flex-direction:column;gap:8px;min-width:0}
+.pcol h3{margin:0 0 2px;padding:3px 4px 0;display:flex;justify-content:space-between;
+  font:600 10.5px/1.4 var(--font-mono);letter-spacing:.08em;
+  text-transform:uppercase;color:var(--muted)}
+.pcol h3 b{font-weight:500}
+.pcard{background:var(--surface);border:1px solid var(--border);
+  border-radius:var(--r);padding:10px 11px;cursor:pointer;min-width:0}
+.pcard:hover{border-color:var(--border-strong)}
+.pcard.rem{border-style:dashed;cursor:default}
+.pcard .pwho{display:flex;gap:8px;align-items:baseline;
+  justify-content:space-between;font-size:13px;color:var(--muted);min-width:0}
+.pcard .pwho a{color:var(--ink);font-weight:600;text-decoration:none;
+  min-width:0;word-break:break-word}
+.pcard .pwho a:hover{color:var(--accent)}
+.pcard .ptitle{font-size:14px;color:var(--ink);font-weight:500;margin-top:5px;
+  word-break:break-word}
+.pcard .pnext{font-size:13px;color:var(--muted);margin-top:4px;word-break:break-word}
+.pcard .pnext b{color:var(--ink);font-weight:500;font-family:var(--font-mono);
+  font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;margin-right:4px}
+.pcard .pact{display:flex;gap:6px;margin-top:9px;flex-wrap:wrap;align-items:center;
+  cursor:default}
+.pcard .pact .btn{font-size:12px;padding:5px 10px}
+.pcard .pact .sp{flex:1}
+.pcard .pact .btn:disabled{opacity:.45;cursor:not-allowed}
+.wrow .wtag,.remrow .wtag,.pcard .wtag,.opp .wtag{flex:none}
+.pempty{font-size:13px;color:var(--muted);padding:6px 4px 10px;line-height:1.45}
+.pcard .otag{display:inline-block;border:1px solid var(--border);
+  border-radius:999px;padding:2px 8px;font-size:12px;color:var(--muted);
+  margin-top:6px}
+.pcard .otag.won{border-color:rgba(var(--good-rgb),.5);color:var(--accent)}
+.toast.rem .tnext{margin-top:4px;color:var(--ink)}
+
+/* An opportunity in the contact panel. Every field writes through on
+   change, like the reminder date above it: this is the standard view,
+   which has no Save button, and a stage moved here is real the moment
+   it is moved. */
+.opp{border:1px solid var(--border);border-radius:var(--r);padding:10px 12px 12px;
+  margin-top:8px;background:var(--surface)}
+.opp.due{border-color:rgba(var(--warn-rgb),.55)}
+.opp.new{border-color:var(--accent)}
+.opp input,.opp textarea,.opp select{width:100%;box-sizing:border-box;
+  background:var(--surface);color:var(--ink);font:inherit;font-size:13px;
+  border:1px solid var(--border);border-radius:var(--r);padding:5px 8px;
+  margin-top:4px}
+.opp input:focus,.opp textarea:focus,.opp select:focus{outline:none;
+  border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-ring)}
+.opp textarea{min-height:54px;resize:vertical}
+.opp .ol{display:block;font:500 10.5px/1 var(--font-mono);letter-spacing:.08em;
+  text-transform:uppercase;color:var(--muted);margin-top:9px}
+.opp .ol:first-child{margin-top:0}
+.opp .orow{display:flex;gap:8px}
+.opp .orow>div{flex:1;min-width:0}
+.opp .oact{display:flex;gap:6px;margin-top:10px;align-items:center;flex-wrap:wrap}
+.opp .oact .at,.oppadd .at{color:var(--muted);font-size:12px}
+.opp .oact .sp{flex:1}
+.opp .oact .btn,.oppadd .btn{font-size:12px;padding:6px 12px;white-space:nowrap}
+.oppadd{margin-top:10px;display:flex;gap:8px;align-items:center}
+
 /* The reminders that have already landed, under the ones that have not. */
 .rmdone{margin:16px 0 0;padding-top:12px;border-top:1px solid var(--border);
   font-family:var(--font-mono);font-size:10.5px;letter-spacing:.08em;
@@ -2404,6 +2492,12 @@ ul.pbul li{margin-bottom:5px}
     </div>
     <div class="bulk" id="bulk"></div>
     <div class="clist" id="clist"></div>
+  </section>
+
+  <section class="view" id="view-pipeline">
+    <p class="lede">Pipeline</p>
+    <p class="sub" id="pipeSub"></p>
+    <div class="board" id="board"></div>
   </section>
 
   <section class="view" id="view-settings">
@@ -4254,10 +4348,41 @@ function renderReminders(){
   const box=document.getElementById('toasts');
   if(!box) return;
   const due=dueReminders();
-  const wanted=new Set(due.map(c=>'rem-'+c.id));
+  const dueO=dueOpps();
+  const wanted=new Set(due.map(c=>'rem-'+c.id)
+                       .concat(dueO.map(o=>'rem-opp-'+o.id)));
 
   [...box.querySelectorAll('.toast.rem')].forEach(el=>{
     if(!wanted.has(el.id)) el.remove();
+  });
+
+  /* A due opportunity says the next step, which is the context a bare
+     date on a person never had. Done clears the date and only the date:
+     the step stays written on the card until you change it there. */
+  dueO.forEach(o=>{
+    if(document.getElementById('rem-opp-'+o.id)) return;
+    const c=merged(byId[o.contact_id]||{});
+    const mid=oppMailId(o,c);
+    const el=document.createElement('div');
+    el.className='toast rem';
+    el.id='rem-opp-'+o.id;
+    el.innerHTML=`<div class="tt">Next step
+        <span class="rwhen">${esc(whenText(o.due))}</span></div>
+      <div class="tx"><a href="#" onclick="goContact('${esc(o.contact_id)}');return false;"
+           title="Open this contact beside what you are looking at">${
+           esc(contactLabel(c))}</a> &middot; ${esc(o.title)}${
+        o.next_step?`<div class="tnext">${esc(o.next_step)}</div>`:''}</div>
+      <div class="tact">
+        <button class="tbtn" onclick="openInMail('${esc(mid)}')"${mid?'':' disabled'}
+          title="${mid?'Open the mail this is about':'No mail on record for this'}"
+          >Open mail</button>
+        <button class="tbtn" onclick="oppDateDone('${esc(o.id)}')"
+          title="Clear the date. The opportunity and its next step stay
+                 on the board.">Done</button>
+        <button class="tbtn" onclick="openOpp('${esc(o.id)}')"
+          title="Open the card and edit it">Open</button>
+      </div>`;
+    box.appendChild(el);
   });
 
   due.forEach(c=>{
@@ -4376,6 +4501,433 @@ function openLastMail(id){
     return;
   }
   openInMail(sent.id);
+}
+
+/* ---- pipeline ------------------------------------------------------------
+   An opportunity is a stored fact you typed: who it is with, what it is,
+   the one thing to do next and when. The board is five columns — the
+   reminders, then the four stages — and a card is edited in the contact
+   panel on the right, not on the board, so the board stays something you
+   can read across. Nothing here deletes: dropping one is Closed with an
+   outcome, and the row stays readable. Not a mailbox write, not a model
+   call, not `pending` — it is its own table, like reminders. */
+const PIPELINE_URL='http://127.0.0.1:8765/pipeline';
+const PIPELINE_SAVE_URL='http://127.0.0.1:8765/pipeline/save';
+
+/* Mirrors store.PIPELINE_STAGES and store.OUTCOMES, in order. Keys are
+   what the store validates against; the words are what the board says.
+   If it changes there it changes here — test_pipeline.py checks. */
+const PIPELINE_STAGES=[['open','Open'],['talking','Talking'],
+                       ['waiting','Waiting on them'],['closed','Closed']];
+const OUTCOMES=[['won','Won'],['lost','Lost'],['not_now','Not now']];
+
+let OPPS=DATA.opportunities||[];
+let NEW_OPP=null;     /* a draft being written in the panel, not yet stored */
+let CLOSING=null;     /* the card whose outcome is being chosen on the board */
+
+function stageLabel(s){ const f=PIPELINE_STAGES.find(x=>x[0]===s); return f?f[1]:s; }
+function outcomeLabel(o){ const f=OUTCOMES.find(x=>x[0]===o); return f?f[1]:o; }
+function oppById(id){ return OPPS.find(o=>o.id===id)||null; }
+function oppsFor(cid){ return OPPS.filter(o=>o.contact_id===cid); }
+function liveOpps(){ return OPPS.filter(o=>o.stage!=='closed'); }
+function dueOpps(){
+  return liveOpps().filter(o=>isDue(o.due))
+    .sort((a,b)=>String(a.due).localeCompare(String(b.due)));
+}
+/* The mail a card opens: the one it was made from if there is one, else
+   the last mail sent to the contact. Both are raw ids, the only kind Mail
+   will open. */
+function oppMailId(o,c){
+  return o.message_id || (c&&c.last_sent&&c.last_sent.id) || '';
+}
+
+function loadPipeline(){
+  return fetch(PIPELINE_URL,{cache:'no-store'})
+    .then(r=>r.ok?r.json():Promise.reject(new Error('HTTP '+r.status)))
+    .then(d=>{ OPPS=d.opportunities||[]; afterPipelineChange(); })
+    .catch(()=>{});    /* the page opens with what the build baked in */
+}
+
+function afterPipelineChange(){
+  if(view==='pipeline') renderPipeline();
+  if(current && document.getElementById('drawer').classList.contains('on'))
+    drawContact();
+  renderReminders();
+  renderTabs();
+}
+
+/* One route writes. The store validates — an unknown stage, a closed row
+   with no outcome, a date that is not one — and a refusal is shown, not
+   swallowed, because a change that looked saved and was not is the worse
+   failure. The store's answer replaces OPPS whole, so the page never
+   shows a row the store does not hold. */
+function savePipeline(fields){
+  return fetch(PIPELINE_SAVE_URL,{method:'POST', cache:'no-store',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(fields)})
+    .then(r=>r.json().catch(()=>({})).then(d=>{
+      if(!r.ok||!d.ok) throw new Error(d.error||('HTTP '+r.status));
+      OPPS=d.opportunities||OPPS;
+      afterPipelineChange();
+      return d.opportunity;
+    }))
+    .catch(exc=>{
+      notify('Not saved', String(exc.message||exc)
+        +'\nThe change did not reach the store.', {kind:'bad'});
+      afterPipelineChange();       /* redraw from what the store holds */
+      throw exc;
+    });
+}
+
+function renderPipeline(){
+  const box=document.getElementById('board');
+  if(!box) return;
+  const remC=contactReminderList();
+  const remM=remindWaitingList();
+  const cols=[];
+  const remCards=remC.map(remContactCard).concat(remM.map(remMailCard));
+  cols.push(pipeColumn('Reminders', remCards.length,
+    remCards.join('') || `<div class="pempty">Nothing waiting. A date on a
+      contact, or a message put off with <b>Remind me</b>, starts here.</div>`));
+  PIPELINE_STAGES.forEach(([s,label])=>{
+    let list=OPPS.filter(o=>o.stage===s);
+    if(s==='closed')
+      list=list.slice().sort((a,b)=>String(b.closed_at||'')
+                                     .localeCompare(String(a.closed_at||'')));
+    cols.push(pipeColumn(label, list.length,
+      list.map(oppCard).join('') || `<div class="pempty">${
+        s==='open' ? 'Nothing here yet. Press <b>Make it an opportunity</b> '
+                   + 'on a reminder, or <b>+ New opportunity</b> on a contact.'
+        : s==='closed' ? 'Nothing closed yet.' : 'Nothing here.'}</div>`));
+  });
+  box.innerHTML=cols.join('');
+  const live=liveOpps().length, closed=OPPS.length-live;
+  const sub=document.getElementById('pipeSub');
+  if(sub) sub.textContent=
+    `${remCards.length} ${remCards.length===1?'reminder':'reminders'}, `
+    + `${live} ${live===1?'opportunity':'opportunities'} live, `
+    + `${closed} closed. A card opens the contact beside the board; `
+    + `that is where it is edited.`;
+}
+
+function pipeColumn(title,n,body){
+  return `<div class="pcol"><h3>${esc(title)}<b>${n||''}</b></h3>${body}</div>`;
+}
+
+function whenTag(date){
+  if(!date) return '';
+  return `<span class="wtag${isDue(date)?' due':''}" title="${esc(date)}">${
+    esc(whenText(date))}</span>`;
+}
+
+/* A date on a person. Not a record yet — hence the dashed edge — and the
+   one button that matters is the one that makes it into one. */
+function remContactCard(c){
+  const sent=c.last_sent;
+  return `<div class="pcard rem">
+    <div class="pwho"><a href="#" onclick="goContact('${esc(c.id)}');return false;"
+        title="Open this contact beside the board">${esc(contactLabel(c))}</a>${
+      whenTag(c.follow_up)}</div>
+    ${c.company?`<div class="pnext">${esc(c.company)}</div>`:''}
+    <div class="pact">
+      <button class="btn" onclick="promoteReminder('${esc(c.id)}')"
+        title="Write down what this is about and the next step. The date
+               moves onto the opportunity.">Make it an opportunity</button>
+      <span class="sp"></span>
+      <button class="btn" onclick="openLastMail('${esc(c.id)}')"${
+        sent&&sent.id?'':' disabled'}
+        title="${sent&&sent.id
+          ? 'Open the last mail you sent them — '+esc(sentWhen(sent.date))
+          : 'Nothing in the archive was ever sent to this address'}"
+        >Open mail</button>
+    </div></div>`;
+}
+
+/* A message put off. The sender may or may not be a contact; the button
+   finds out when pressed rather than hiding when it cannot tell. */
+function remMailCard(r){
+  const row=DATA.rows.find(x=>x.id===r.message_id);
+  const mid=row?(row.mail_id||row.id):r.message_id;
+  const c=contactForAddress(r.sender);
+  return `<div class="pcard rem">
+    <div class="pwho">${c
+      ? `<a href="#" onclick="goContact('${esc(c.id)}');return false;"
+           title="Open this contact beside the board">${esc(contactLabel(c))}</a>`
+      : `<span title="${esc(r.sender||'')}">${esc(r.sender||'(unknown sender)')}</span>`}${
+      whenTag(r.date)}</div>
+    <div class="ptitle" title="${esc(r.subject||'')}">${esc(r.subject||'(no subject)')}</div>
+    <div class="pnext">Put off until ${esc(remindShort(r.date))}</div>
+    <div class="pact">
+      <button class="btn" onclick="promoteMail('${esc(r.message_id)}')"
+        title="Write down what this is about and the next step">Make it an opportunity</button>
+      <span class="sp"></span>
+      <button class="btn" onclick="openInMail('${esc(mid)}')"
+        title="Open this message in Mail">Open mail</button>
+    </div></div>`;
+}
+
+function oppCard(o){
+  const c=merged(byId[o.contact_id]||{});
+  const known=!!byId[o.contact_id];
+  const mid=oppMailId(o,c);
+  const idx=PIPELINE_STAGES.findIndex(x=>x[0]===o.stage);
+  const closed=o.stage==='closed';
+  let acts;
+  if(CLOSING===o.id){
+    acts=`<span class="at" style="font-size:12px;color:var(--muted)">Closed as</span>`
+      + OUTCOMES.map(([k,l])=>`<button class="btn" onclick="closeOpp('${
+          esc(o.id)}','${k}')">${l}</button>`).join('')
+      + `<button class="btn" onclick="CLOSING=null;renderPipeline()">Cancel</button>`;
+  } else if(closed){
+    acts=`<button class="btn" onclick="moveOpp('${esc(o.id)}','open')"
+        title="Back to Open">Reopen</button>
+      <span class="sp"></span>
+      <button class="btn" onclick="openInMail('${esc(mid)}')"${mid?'':' disabled'}
+        title="${mid?'Open the mail this is about':'No mail on record'}">Open mail</button>`;
+  } else {
+    const prev=PIPELINE_STAGES[idx-1], next=PIPELINE_STAGES[idx+1];
+    acts=`<button class="btn" onclick="moveOpp('${esc(o.id)}','${prev?prev[0]:''}')"${
+        prev?'':' disabled'} title="${prev?'Back to '+esc(prev[1]):'First column'}"
+        >&#9664;</button>
+      <button class="btn" onclick="moveOpp('${esc(o.id)}','${next[0]}')"
+        title="${next[0]==='closed'?'Close it — won, lost or not now':'On to '+esc(next[1])}"
+        >&#9654;</button>
+      <span class="sp"></span>
+      <button class="btn" onclick="openInMail('${esc(mid)}')"${mid?'':' disabled'}
+        title="${mid?'Open the mail this is about':'No mail on record'}">Open mail</button>`;
+  }
+  return `<div class="pcard" onclick="openOpp('${esc(o.id)}')"
+      title="Open the contact beside the board and edit this there">
+    <div class="pwho">${known
+      ? `<a href="#" onclick="event.stopPropagation();goContact('${esc(o.contact_id)}');return false;"
+           title="Open this contact beside the board">${esc(contactLabel(c))}</a>`
+      : `<span title="This contact is no longer in the CRM">(contact gone)</span>`}${
+      closed?'':whenTag(o.due)}</div>
+    <div class="ptitle">${esc(o.title)}</div>
+    ${o.next_step&&!closed?`<div class="pnext"><b>Next</b>${esc(o.next_step)}</div>`:''}
+    ${closed?`<span class="otag${o.outcome==='won'?' won':''}">${
+      esc(outcomeLabel(o.outcome))} · ${esc(String(o.closed_at||'').slice(0,10))}</span>`:''}
+    <div class="pact" onclick="event.stopPropagation()">${acts}</div>
+  </div>`;
+}
+
+/* Moving is one write of one field. Into Closed it asks for the outcome
+   first, on the card, because "closed" without knowing how is the one
+   thing the column cannot say. */
+function moveOpp(id,stage){
+  if(!stage) return;
+  if(stage==='closed'){ CLOSING=id; renderPipeline(); return; }
+  savePipeline({id:id, stage:stage}).catch(()=>{});
+}
+function closeOpp(id,outcome){
+  CLOSING=null;
+  savePipeline({id:id, stage:'closed', outcome:outcome}).catch(()=>{});
+}
+function oppDateDone(id){
+  savePipeline({id:id, due:''}).catch(()=>{});
+}
+
+/* The card is edited in the panel; this is the hop there. */
+function openOpp(id){
+  const o=oppById(id);
+  if(!o||!byId[o.contact_id]) return;
+  goContact(o.contact_id);
+  requestAnimationFrame(()=>{
+    const el=document.getElementById('opp-'+id);
+    if(el) el.scrollIntoView({block:'center'});
+  });
+}
+
+/* From a date on a person to a record of what the date is for. The
+   draft opens in the panel with the date and the last mail already on
+   it; the title is the one thing only you can write. The contact's own
+   date is cleared when the draft is added — the same date listed twice,
+   once bare and once with context, is the muddle this tab replaces. */
+function promoteReminder(cid){
+  const c=merged(byId[cid]||{});
+  if(!byId[cid]) return;
+  guard(()=>{
+    if(cid!==current) openContact(cid);
+    startOpp(cid,{due:c.follow_up||'', message_id:(c.last_sent&&c.last_sent.id)||'',
+                  clearFollowUp:!!c.follow_up});
+  });
+}
+
+function promoteMail(mid){
+  const r=MAIL_LATER[mid];
+  if(!r) return;
+  const c=contactForAddress(r.sender);
+  if(!c){
+    notify('No contact for this sender',
+      (r.sender||'This address')+'\nAdd them in the CRM first, then make '
+      +'the opportunity from their card.', {kind:'bad'});
+    return;
+  }
+  const row=DATA.rows.find(x=>x.id===r.message_id);
+  guard(()=>{
+    if(c.id!==current) openContact(c.id);
+    startOpp(c.id,{title:r.subject||'', due:r.date||'',
+                   message_id:row?(row.mail_id||row.id):r.message_id});
+  });
+}
+
+/* ---- the panel side ---- */
+
+function oppsBlock(c){
+  const list=oppsFor(c.id).slice().sort((a,b)=>
+    (a.stage==='closed')-(b.stage==='closed')
+    || String(a.due||'9999').localeCompare(String(b.due||'9999')));
+  let h='<div class="fsec">Pipeline</div>';
+  if(!list.length && !(NEW_OPP&&NEW_OPP.contact_id===c.id))
+    h+='<div class="vempty">No opportunity with them yet.</div>';
+  h+=list.map(o=>oppEditor(o,c)).join('');
+  if(NEW_OPP && NEW_OPP.contact_id===c.id) h+=newOppEditor();
+  else h+=`<div class="oppadd"><button class="btn"
+      onclick="startOpp('${esc(c.id)}')">+ New opportunity</button>
+      <span class="at">A piece of work that might happen: what it is, and
+      the next step.</span></div>`;
+  return h;
+}
+
+function stageOptions(sel){
+  return PIPELINE_STAGES.map(([k,l])=>
+    `<option value="${k}"${k===sel?' selected':''}>${l}</option>`).join('');
+}
+function outcomeOptions(sel){
+  return `<option value=""${sel?'':' selected'}>Choose…</option>`
+    + OUTCOMES.map(([k,l])=>
+      `<option value="${k}"${k===sel?' selected':''}>${l}</option>`).join('');
+}
+
+function oppEditor(o,c){
+  const closed=o.stage==='closed';
+  const pending=!!o._closing;
+  const mid=oppMailId(o,c);
+  const id=esc(o.id);
+  return `<div class="opp${!closed&&isDue(o.due)?' due':''}" id="opp-${id}">
+    <label class="ol">What it is</label>
+    <input value="${esc(o.title)}" onchange="editOpp('${id}','title',this.value)">
+    <label class="ol">Next step</label>
+    <input value="${esc(o.next_step||'')}" placeholder="The one thing to do next"
+      onchange="editOpp('${id}','next_step',this.value)">
+    <div class="orow">
+      <div><label class="ol">When</label>
+        <input type="date" id="opp-due-${id}" value="${esc(o.due||'')}"
+          onclick="openPicker(this)" onchange="editOpp('${id}','due',this.value)"></div>
+      <div><label class="ol">Where it is</label>
+        <select onchange="editOpp('${id}','stage',this.value)">${
+          stageOptions(pending?'closed':o.stage)}</select></div>
+      ${closed||pending?`<div><label class="ol">Outcome</label>
+        <select onchange="editOpp('${id}','outcome',this.value)">${
+          outcomeOptions(o.outcome)}</select></div>`:''}
+    </div>
+    ${pending?`<div class="at" style="margin-top:6px;font-size:12px;color:var(--warn)">
+      Pick an outcome to close it.</div>`:''}
+    <label class="ol">Notes</label>
+    <textarea onchange="editOpp('${id}','notes',this.value)">${esc(o.notes||'')}</textarea>
+    <div class="oact">
+      <span class="at">${closed
+        ? `Closed ${esc(String(o.closed_at||'').slice(0,10))} · ${esc(outcomeLabel(o.outcome))}`
+        : `Since ${esc(String(o.created_at||'').slice(0,10))}`}</span>
+      <span class="sp"></span>
+      <button class="btn" onclick="openInMail('${esc(mid)}')"${mid?'':' disabled'}
+        title="${mid?'Open the mail this is about':'No mail on record for this'}"
+        >Open mail</button>
+    </div>
+  </div>`;
+}
+
+/* One field, one write. Closing is the exception: the stage is held on
+   the row as `_closing` until an outcome is picked, and the two go
+   together — the store refuses a closed row with no outcome, and it is
+   right to. */
+function editOpp(id,key,value){
+  const o=oppById(id);
+  if(!o) return;
+  if(key==='stage' && value==='closed' && !o.outcome){
+    o._closing=true; drawContact();
+    const sel=document.querySelector(`#opp-${CSS.escape(id)} select:last-of-type`);
+    if(sel) sel.focus();
+    return;
+  }
+  if(key==='outcome'){
+    if(!value){ return; }
+    savePipeline({id:id, stage:'closed', outcome:value}).catch(()=>{});
+    return;
+  }
+  if(key==='stage' && o._closing) delete o._closing;
+  savePipeline({id:id, [key]:value}).catch(()=>{});
+}
+
+function startOpp(cid,seed){
+  NEW_OPP=Object.assign({contact_id:cid, title:'', next_step:'', due:'',
+                         notes:'', message_id:'', clearFollowUp:false},
+                        seed||{});
+  drawContact();
+  requestAnimationFrame(()=>{
+    const el=document.getElementById('opp-new-title');
+    if(el){ el.scrollIntoView({block:'center'}); el.focus(); }
+  });
+}
+function cancelOpp(){ NEW_OPP=null; drawContact(); }
+
+function newOppEditor(){
+  const n=NEW_OPP;
+  return `<div class="opp new" id="opp-new">
+    <label class="ol">What it is</label>
+    <input id="opp-new-title" value="${esc(n.title)}" placeholder="One line"
+      oninput="NEW_OPP.title=this.value"
+      onkeydown="if(event.key==='Enter'){event.preventDefault();addOpp();}">
+    <label class="ol">Next step</label>
+    <input value="${esc(n.next_step)}" placeholder="The one thing to do next"
+      oninput="NEW_OPP.next_step=this.value"
+      onkeydown="if(event.key==='Enter'){event.preventDefault();addOpp();}">
+    <div class="orow">
+      <div><label class="ol">When</label>
+        <input type="date" value="${esc(n.due)}" onclick="openPicker(this)"
+          onchange="NEW_OPP.due=this.value"></div>
+    </div>
+    <label class="ol">Notes</label>
+    <textarea oninput="NEW_OPP.notes=this.value">${esc(n.notes)}</textarea>
+    <div class="oact">
+      <span class="at">${n.clearFollowUp
+        ? 'The reminder date moves onto this.'
+        : n.message_id ? 'Open mail will point at the message this came from.'
+        : 'Goes into Open on the board.'}</span>
+      <span class="sp"></span>
+      <button class="btn" onclick="cancelOpp()">Cancel</button>
+      <button class="btn primary" onclick="addOpp()">Add</button>
+    </div>
+  </div>`;
+}
+
+function addOpp(){
+  const n=NEW_OPP;
+  if(!n) return;
+  if(!String(n.title||'').trim()){
+    notify('Say what it is', 'An opportunity needs a title before it goes '
+      +'on the board.', {kind:'bad'});
+    const el=document.getElementById('opp-new-title');
+    if(el) el.focus();
+    return;
+  }
+  savePipeline({contact_id:n.contact_id, title:n.title, next_step:n.next_step,
+                due:n.due, notes:n.notes, message_id:n.message_id,
+                stage:'open'})
+    .then(o=>{
+      NEW_OPP=null;
+      if(n.clearFollowUp){
+        patchContact(n.contact_id,{follow_up:''});
+        if(n.contact_id===current) delete draft.follow_up;
+        reindex(); renderCrm();
+      }
+      drawContact(); renderReminders();
+      if(view==='pipeline') renderPipeline();
+      if(view==='settings') renderSettings();
+      notify('On the board', o.title+'\nIn Open. Move it along from the '
+        +'Pipeline tab.', {kind:'ok'});
+    })
+    .catch(()=>{});
 }
 
 /* Done clears the date and nothing else. It is one press with no dialog,
@@ -5810,11 +6362,14 @@ function minDate(a,b){ if(!a) return b||null; if(!b) return a; return a<b?a:b; }
 function maxDate(a,b){ if(!a) return b||null; if(!b) return a; return a>b?a:b; }
 
 /* ---- tabs ---- */
-const VIEWS=[['digest','Digest'],['crm','CRM'],['settings','Settings']];
+const VIEWS=[['digest','Digest'],['crm','CRM'],['pipeline','Pipeline'],
+             ['settings','Settings']];
 let view='digest';
 function renderTabs(){
   document.getElementById('tabs').innerHTML = VIEWS.map(([id,label])=>{
-    const n = id==='crm' ? ` <b>${liveCounts().total}</b>` : '';
+    const n = id==='crm' ? ` <b>${liveCounts().total}</b>`
+            : id==='pipeline' && liveOpps().length
+              ? ` <b>${liveOpps().length}</b>` : '';
     return `<button class="tab${view===id?' on':''}" onclick="show('${id}')">${label}${n}</button>`;
   }).join('');
 }
@@ -5851,6 +6406,8 @@ function show(id){
   renderHeaderSlot();
   renderTabs();
   if(id==='crm'){ syncHeaderOffset(); renderCrm(); }
+  document.body.classList.toggle('boardwide', id==='pipeline');
+  if(id==='pipeline') renderPipeline();
   renderReminders();
   if(id==='settings') renderSettings();
   window.scrollTo(0,0);
@@ -7061,6 +7618,7 @@ function drawContact(){
   html += (panelMode==='edit'||isNew) ? editFields(c,isNew,listField)
                                       : viewFields(c);
 
+  if(!isNew && panelMode!=='edit') html+=oppsBlock(c);
   if(!isNew) html+=profileBlock(c);
   if(!isNew && c.whatsapp) html+=chatBlock(c);
 
@@ -9270,7 +9828,7 @@ render();
    would show values that change under the reader a moment later. */
 Promise.resolve(hydrate()).catch(()=>{}).then(resumePanel)
   .then(retryUnmarked).then(loadCalendarState).then(loadReminders)
-  .then(checkStrandedSends);
+  .then(loadPipeline).then(checkStrandedSends);
 hydrateCorrections();
 </script>
 __DEV_RELOAD__

@@ -39,6 +39,7 @@ consistent even while the database is being written.
 
 import json
 import os
+import secrets
 import sqlite3
 from datetime import datetime
 
@@ -157,6 +158,65 @@ CREATE TABLE IF NOT EXISTS calendar_skips (
   subject TEXT,                -- what was on screen when you said so
   at TEXT NOT NULL,
   PRIMARY KEY (scope, match)
+);
+
+-- "Not now — bring it back on the 10th." A reminder takes one message out
+-- of the digest until the morning of the day it names, and then puts it
+-- back exactly where it was: the digest is sorted by the message's own
+-- date, so nothing here reorders anything. Coming back is the absence of
+-- hiding, not a move.
+--
+-- Its own table, for the reasons calendar_skips has one. It is not a
+-- proposal against a contact, so `pending` would be wrong and
+-- apply_edits.py would clear it. It is not a bucket correction either:
+-- "later" says nothing about which pile the mail belongs in.
+--
+-- One row per message — pressing Remind me again is a change of mind, not
+-- a second reminder — so the message id is the key.
+--
+-- `due` is a *local* datetime at REMINDER_HOUR, written without a zone on
+-- purpose: the morning meant is the morning where the reader is, and a
+-- date alone would be read as UTC by the browser and arrive at one in the
+-- morning for half the year. `date` is the day that was picked, kept
+-- beside it so the page can say "10 September" without taking a
+-- datetime apart again.
+CREATE TABLE IF NOT EXISTS reminders (
+  message_id TEXT PRIMARY KEY,
+  date TEXT NOT NULL,          -- YYYY-MM-DD, the day picked
+  due TEXT NOT NULL,           -- local YYYY-MM-DDTHH:MM:SS, the morning
+  subject TEXT,                -- what it was, for the list in Settings
+  sender TEXT,                 -- who it was from, same reason
+  at TEXT NOT NULL             -- when it was set
+);
+
+-- A piece of work that might happen: who it is with, what it is, and the
+-- one thing to do next. The Pipeline tab (asked for 2026-09-11) is a
+-- board of these, with the reminders at its left edge as the stage before
+-- there is anything to write down.
+--
+-- Its own table, for the reason `reminders` has one. It is not a
+-- proposal against a contact — a stage moved on the board is real the
+-- moment it is moved, not after an apply — so `pending` would be wrong
+-- and apply_edits.py would clear it. A contact can carry several, so it
+-- is not a column on `contacts` either; the sheet's old `stage` text was
+-- exactly that, and one word per person could not say what the work was.
+--
+-- Nothing deletes a row. Dropping one is stage `closed`, and the record
+-- stays readable — the history is the only place a lost lead can be
+-- looked up later, and `closed` with an outcome is what "lost" means.
+CREATE TABLE IF NOT EXISTS opportunities (
+  id TEXT PRIMARY KEY,
+  contact_id TEXT NOT NULL,    -- the person or organisation it is with
+  title TEXT NOT NULL,         -- what it is, one line
+  notes TEXT,                  -- the longer context
+  next_step TEXT,              -- the one thing to do next
+  due TEXT,                    -- YYYY-MM-DD, when the next step is due
+  stage TEXT NOT NULL,         -- one of PIPELINE_STAGES
+  outcome TEXT,                -- won | lost | not_now, only when closed
+  message_id TEXT,             -- the mail it came from, if any (raw id)
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  closed_at TEXT
 );
 
 -- Append-only. Nothing here is ever updated or deleted by this module.
@@ -519,6 +579,178 @@ def load_calendar_skips(db):
     return [dict(row) for row in db.execute(
         "SELECT scope, match, subject, at FROM calendar_skips "
         "ORDER BY at DESC")]
+
+
+# --- reminders -------------------------------------------------------------
+#
+# "Not now, bring it back on the 10th." One message, one date, and the
+# morning of that date is when it stops being hidden. Nothing moves: the
+# digest is ordered by each message's own date, so a message that comes
+# back comes back where it always was.
+
+# The hour a reminder lands. Seven is before the first fetch of the day
+# (08:00, via launchd), so a message is already back in the digest by the
+# time the morning's mail arrives beside it.
+REMINDER_HOUR = 7
+
+
+def reminder_due(date, hour=REMINDER_HOUR):
+    """The morning of `date`, as a local datetime with no zone on it.
+
+    No zone is the point. The reader asked for a morning, and a morning is
+    wherever they are; stamping this UTC would land it at 08:00 or 09:00
+    depending on the month, and a date on its own is read as UTC by every
+    browser. `2026-09-10` in, `2026-09-10T07:00:00` out.
+    """
+    day = datetime.strptime(str(date).strip(), "%Y-%m-%d")
+    return day.replace(hour=hour).isoformat(timespec="seconds")
+
+
+def save_reminder(db, message_id, date, subject=None, sender=None,
+                  actor="page"):
+    """Hide this message until the morning of `date`.
+
+    One row per message: pressing Remind me on something already put off
+    is a change of mind, and two dates for one message would leave the
+    page choosing between them.
+    """
+    message_id = (message_id or "").strip()
+    if not message_id:
+        raise ValueError("a reminder needs a message")
+    due = reminder_due(date)                    # raises on anything else
+    day = str(date).strip()
+    with db:
+        log(db, actor, "reminder", message_id,
+            {"date": day, "due": due, "subject": subject})
+        db.execute(
+            "INSERT OR REPLACE INTO reminders "
+            "(message_id, date, due, subject, sender, at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (message_id, day, due, subject, sender, now()))
+    return due
+
+
+def drop_reminder(db, message_id, actor="page"):
+    """Bring it back now. The history keeps that it was ever put off."""
+    message_id = (message_id or "").strip()
+    with db:
+        log(db, actor, "reminder:clear", message_id)
+        cur = db.execute("DELETE FROM reminders WHERE message_id = ?",
+                         (message_id,))
+    return cur.rowcount
+
+
+def load_reminders(db):
+    """Every reminder, soonest first — which is the order they land in."""
+    return [dict(row) for row in db.execute(
+        "SELECT message_id, date, due, subject, sender, at "
+        "FROM reminders ORDER BY due ASC")]
+
+
+# --- opportunities ---------------------------------------------------------
+#
+# The board's columns, left to right, after the reminders. A closed list
+# in one place: `PIPELINE_STAGES` in build_app.py mirrors it and the two
+# must agree, the way REMIND_HOUR does. Not the sheet's old words (JOB
+# OPPS, LEADS, PROBABLY NOT): those were a different context, and Guy
+# said not to carry them over (2026-09-11).
+
+PIPELINE_STAGES = ("open", "talking", "waiting", "closed")
+OUTCOMES = ("won", "lost", "not_now")
+
+# The fields the page may set. Anything else in the body is dropped, so a
+# stray key cannot become a column and a row cannot be re-parented by a
+# field nobody validated.
+OPPORTUNITY_FIELDS = ("contact_id", "title", "notes", "next_step", "due",
+                      "stage", "outcome", "message_id")
+
+
+def _clean_due(value):
+    """A date or nothing. Refuses anything that is not YYYY-MM-DD."""
+    day = str(value or "").strip()
+    if not day:
+        return None
+    datetime.strptime(day, "%Y-%m-%d")                      # raises
+    return day
+
+
+def save_opportunity(db, fields, actor="page"):
+    """Create or update one opportunity, and say what it now is.
+
+    `fields["id"]` names an existing row to change, or is absent to make
+    one. A change is a merge over the stored row, so the page can send
+    just the field it edited. Validation is here and not on the page:
+    an unknown stage, an outcome on an open row, or a date that is not
+    one, is refused rather than stored and drawn wrong for ever.
+    """
+    fields = dict(fields or {})
+    oid = str(fields.pop("id", "") or "").strip()
+    row = None
+    if oid:
+        got = db.execute("SELECT * FROM opportunities WHERE id = ?",
+                         (oid,)).fetchone()
+        if got is None:
+            raise KeyError(oid)
+        row = dict(got)
+    else:
+        # The day it was made, readable in the history, and six random
+        # hex digits so two made in the same second cannot collide.
+        oid = "opp-%s-%s" % (datetime.now().strftime("%Y%m%d"),
+                             secrets.token_hex(3))
+        row = {"id": oid, "contact_id": None, "title": "", "notes": None,
+               "next_step": None, "due": None, "stage": "open",
+               "outcome": None, "message_id": None,
+               "created_at": now(), "updated_at": now(), "closed_at": None}
+    before = dict(row)
+    for key in OPPORTUNITY_FIELDS:
+        if key in fields:
+            value = fields[key]
+            row[key] = (str(value).strip() if value is not None else None) \
+                or None
+    row["title"] = (row.get("title") or "").strip()
+    row["contact_id"] = (row.get("contact_id") or "").strip()
+    if not row["contact_id"]:
+        raise ValueError("an opportunity needs a contact")
+    if not row["title"]:
+        raise ValueError("an opportunity needs a title")
+    if row["stage"] not in PIPELINE_STAGES:
+        raise ValueError("stage must be one of " + ", ".join(PIPELINE_STAGES))
+    if row["stage"] == "closed":
+        if row.get("outcome") not in OUTCOMES:
+            raise ValueError("a closed opportunity needs an outcome: "
+                             + ", ".join(OUTCOMES))
+        if not row.get("closed_at") or before.get("stage") != "closed":
+            row["closed_at"] = now()
+    else:
+        row["outcome"] = None
+        row["closed_at"] = None
+    row["due"] = _clean_due(row.get("due"))
+    row["updated_at"] = now()
+    with db:
+        log(db, actor, "opportunity", oid,
+            {k: row[k] for k in OPPORTUNITY_FIELDS if row[k] != before.get(k)}
+            or {"unchanged": True})
+        db.execute(
+            "INSERT OR REPLACE INTO opportunities "
+            "(id, contact_id, title, notes, next_step, due, stage, outcome, "
+            " message_id, created_at, updated_at, closed_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (oid, row["contact_id"], row["title"], row["notes"],
+             row["next_step"], row["due"], row["stage"], row["outcome"],
+             row["message_id"], row["created_at"], row["updated_at"],
+             row["closed_at"]))
+    return row
+
+
+def load_opportunities(db):
+    """Every opportunity, the live ones first and the oldest first within
+    a stage — the order a column reads in."""
+    order = {s: n for n, s in enumerate(PIPELINE_STAGES)}
+    rows = [dict(r) for r in db.execute("SELECT * FROM opportunities")]
+    rows.sort(key=lambda r: (order.get(r["stage"], 99),
+                             r.get("due") or "9999",
+                             r["created_at"]))
+    return rows
 
 
 def load_corrections(db):
