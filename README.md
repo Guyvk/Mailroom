@@ -201,6 +201,11 @@ reach:
 Narrowest wins, so a sender moved wholesale into `music` can still have
 one invoice pulled back out into `money`.
 
+On a contact's candidate addresses, **Use this address** accepts one and
+**Not them** takes the card away — a rejection is an ordinary edit to the
+contact, folded into the store by `apply_edits.py` with everything else.
+A candidate the contact already has is not shown at all.
+
 The page moves the message immediately. The correction is stored in
 `data/mailroom.db` and replayed by `classify.py` **above every rule** on
 the next build, which is the whole of the learning: a fact you stated,
@@ -211,6 +216,33 @@ re-learn the thing you just corrected.
 Every correction is listed under **Bucket corrections** in Settings with
 an Undo. They are never cleared by `apply_edits.py`: a correction is a
 standing fact about sorting, not a proposal against a contact.
+
+## Putting a message off
+
+**Remind me** on a message takes it out of the digest until a morning you
+pick. The popup opens on a month — press a day, or one of *Tomorrow*,
+*Saturday*, *Monday*, *In a week*, *In a month* — and the message comes
+back at 07:00 that day, **in the same place**: same bucket, same order,
+nothing bumped to the top.
+
+Nothing is sent and nothing is marked read. A reminder is a date and a
+message id, stored in `data/mailroom.db` like a bucket correction, so a
+message put off on the laptop is still put off on the desktop.
+
+A search still finds what is put off, tagged `until 10 Sep`.
+
+The reminder that appears on the day opens **the last mail you sent that
+person** in Mail when you click their name — a date on someone is usually
+"pick this back up", and the thing to pick up is the conversation. Filter
+the CRM to **Has a reminder** or **Reminder due** and the table gains a
+sortable **Reminder** column.
+
+**Settings → Reminders** is the whole picture: the dates you have put on
+people first — click the name for the contact card, **Open mail** for the
+last mail you sent them, **Done** to clear the date — and the mail you
+have put off second, each with a **Bring it back now**. A date on a contact is
+set in the panel itself, in the **Reminder** row, and saves as you set it;
+there is no Edit and Save for that one field.
 
 ## Output
 

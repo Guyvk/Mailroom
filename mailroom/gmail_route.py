@@ -15,7 +15,7 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
 from . import cache, normalize
-from .config import ROOT, token_path
+from .config import ROOT, NotAuthorised, token_path
 
 SCOPES = ["https://www.googleapis.com/auth/gmail.readonly"]
 CREDENTIALS_FILE = os.path.join(ROOT, "credentials.json")
@@ -24,7 +24,11 @@ CREDENTIALS_FILE = os.path.join(ROOT, "credentials.json")
 def _service(account, interactive=True):
     path = token_path(account["key"])
     creds = None
-    if os.path.exists(path):
+    # Held before anything can replace it: "there is no token file" is what
+    # separates a mailbox nobody has signed into yet from one whose access
+    # has gone. The first is unfinished setup, the second is a failure.
+    never_authorised = not os.path.exists(path)
+    if not never_authorised:
         creds = Credentials.from_authorized_user_file(path, SCOPES)
     if not creds or not creds.valid:
         if creds and creds.expired and creds.refresh_token:
@@ -56,6 +60,13 @@ def _service(account, interactive=True):
                 creds = None
         if not creds or not creds.valid:
             if not interactive:
+                if never_authorised:
+                    raise NotAuthorised(
+                        f"{account['key']}: {account['address']} has not been "
+                        f"authorised yet. Sign in once with\n"
+                        f"  ./venv/bin/python fetch_mail.py --only "
+                        f"{account['key']}"
+                    )
                 raise RuntimeError(
                     f"{account['key']}: no valid token and --no-auth was set; "
                     f"run without it to authorise {account['address']}"

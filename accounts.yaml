@@ -57,3 +57,8 @@ accounts:
     address: guy@pr.co
     route: gmail
     label: "PR.co"
+
+  - key: recordsoforigin
+    address: recordsoforigin@gmail.com
+    route: gmail
+    label: "recordsoforigin@gmail.com"

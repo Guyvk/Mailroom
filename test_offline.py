@@ -279,6 +279,202 @@ finally:
     shutil.rmtree(token_dir, ignore_errors=True)
 
 
+# --- a mailbox added and not followed through ------------------------------
+# Adding an account to accounts.yaml and never signing into it left the
+# fetch reporting FAILED, the archive marked incomplete and the digest
+# showing a red "1 of 6 accounts did not fetch" — for a mailbox that had
+# simply not been set up yet. Unfinished is not broken.
+
+import json as _json
+
+import fetch_mail
+from mailroom import config
+
+new_account = {"key": "brandnew", "address": "nobody@example.com",
+               "route": "gmail"}
+
+empty_dir = tempfile.mkdtemp(prefix="mailroom-noauth-")
+real_token_path = gmail_route.token_path
+gmail_route.token_path = lambda key: os.path.join(empty_dir, f"token_{key}.json")
+try:
+    try:
+        gmail_route._service(new_account, interactive=False)
+        failures.append("an unauthorised mailbox should not fetch")
+    except config.NotAuthorised as exc:
+        check("a never-signed-into mailbox is NotAuthorised, not a failure",
+              "has not been authorised yet" in str(exc), True)
+        check("it names the mailbox", "nobody@example.com" in str(exc), True)
+        check("it says what to run",
+              "fetch_mail.py --only brandnew" in str(exc), True)
+    except RuntimeError:
+        failures.append("a mailbox with no token at all must be reported as "
+                        "unfinished setup, not as a failed fetch")
+
+    # A missing IMAP password is the same shape on the other route.
+    try:
+        config.imap_credentials({"key": "brandnew", "host": None, "port": 993})
+        failures.append("missing IMAP credentials should raise")
+    except config.NotAuthorised:
+        pass
+    except config.ConfigError:
+        failures.append("missing IMAP credentials must raise NotAuthorised")
+    check("NotAuthorised still reads as a ConfigError for older callers",
+          issubclass(config.NotAuthorised, config.ConfigError), True)
+
+    # Which of the two it is depends on whether the account ever worked.
+    data_dir = tempfile.mkdtemp(prefix="mailroom-data-")
+    real_data_dir = config.DATA_DIR
+    config.DATA_DIR = data_dir
+    fetch_mail.config.DATA_DIR = data_dir
+    real_routes = fetch_mail.ROUTES.copy()
+
+    def refuse(account, **_):
+        raise config.NotAuthorised(f"{account['key']}: not authorised")
+
+    fetch_mail.ROUTES["gmail"] = refuse
+    try:
+        fresh = fetch_mail.run_account(dict(new_account, label="New"), False)
+        check("a mailbox with no history is waiting to be set up",
+              fresh["pending_setup"], True)
+
+        # The same refusal, for an account that has fetched before, is a
+        # real failure: access that used to work has gone.
+        with open(os.path.join(data_dir, "brandnew.json"), "w") as handle:
+            _json.dump({"ok": True, "messages": []}, handle)
+        lapsed = fetch_mail.run_account(dict(new_account, label="New"), False)
+        check("a mailbox that used to fetch and now cannot is a failure",
+              lapsed["pending_setup"], False)
+    finally:
+        fetch_mail.ROUTES.update(real_routes)
+        config.DATA_DIR = real_data_dir
+        fetch_mail.config.DATA_DIR = real_data_dir
+        shutil.rmtree(data_dir, ignore_errors=True)
+finally:
+    gmail_route.token_path = real_token_path
+    shutil.rmtree(empty_dir, ignore_errors=True)
+
+
+# --- a write that dies must not destroy the file it was replacing ----------
+# data/personal.json was corrupted on 2026-09-04 by a write that died
+# part-way: 37 MB of a 106 MB file, truncated mid-string. The next fetch
+# then failed on that account, and the digest silently lost its largest
+# mailbox — 3,500 messages.
+
+atomic_dir = tempfile.mkdtemp(prefix="mailroom-atomic-")
+target = os.path.join(atomic_dir, "account.json")
+original = {"ok": True, "messages": [1, 2, 3]}
+fetch_mail.write_json_atomic(target, original)
+
+real_dump = fetch_mail.json.dump
+seen_during_write = []
+
+
+def dump_and_peek(obj, fp, **kw):
+    """Read the destination while the new content is being written.
+
+    This is the actual property: the bytes never go to the destination, so
+    a reader — or a crash — mid-write finds the previous file whole. The
+    old code wrote straight to the path, where this peek would find a
+    truncated file and fail to parse.
+    """
+    with open(target) as peek:
+        seen_during_write.append(_json.load(peek))
+    return real_dump(obj, fp, **kw)
+
+
+fetch_mail.json.dump = dump_and_peek
+try:
+    fetch_mail.write_json_atomic(target, {"ok": True, "messages": [9]})
+finally:
+    fetch_mail.json.dump = real_dump
+
+check("the destination is untouched while the new content is written",
+      seen_during_write, [original])
+with open(target) as handle:
+    check("and holds the new content afterwards",
+          _json.load(handle), {"ok": True, "messages": [9]})
+
+# A write that dies must leave the previous file whole, and no litter.
+def dump_then_die(*a, **k):
+    a[1].write('{"ok": true, "messages": [9')
+    raise KeyboardInterrupt("killed mid-write")
+
+
+fetch_mail.json.dump = dump_then_die
+try:
+    try:
+        fetch_mail.write_json_atomic(target, {"ok": True, "messages": [9]})
+        failures.append("a write that dies should propagate, not swallow")
+    except KeyboardInterrupt:
+        pass
+finally:
+    fetch_mail.json.dump = real_dump
+
+with open(target) as handle:
+    check("a killed write leaves the previous file intact",
+          _json.load(handle), {"ok": True, "messages": [9]})
+check("it leaves no temp file behind",
+      [f for f in os.listdir(atomic_dir) if f.startswith(".tmp-")], [])
+shutil.rmtree(atomic_dir, ignore_errors=True)
+
+
+# --- a failed account must not lose the mail it already had ----------------
+# The other half of the same incident: `personal` failed, contributed no
+# records, and was simply absent from the merged file rather than falling
+# back to its last good fetch.
+
+roster = [{"key": "alpha", "address": "a@x.nl", "route": "gmail"},
+          {"key": "beta", "address": "b@x.nl", "route": "gmail"}]
+
+
+def result(key, ok, records, error=None, pending=False):
+    return {"key": key, "label": key, "address": f"{key[0]}@x.nl",
+            "route": "gmail", "ok": ok, "records": records, "meta": {},
+            "error": error, "pending_setup": pending}
+
+
+history = {"beta": {"key": "beta", "label": "beta", "address": "b@x.nl",
+                    "route": "gmail", "ok": True, "records": [{"id": "old"}],
+                    "meta": {}, "error": None,
+                    "from_previous_run": "2026-09-03T12:00:00"}}
+real_load_previous = fetch_mail.load_previous
+fetch_mail.load_previous = lambda acct: history.get(acct["key"])
+try:
+    quiet = lambda *a, **k: None
+
+    merged = fetch_mail.merge_accounts(
+        roster,
+        [result("alpha", True, [{"id": "new"}]),
+         result("beta", False, [], "BrokenPipeError: [Errno 32] Broken pipe")],
+        progress=quiet)
+    check("every roster account appears exactly once",
+          [m["key"] for m in merged], ["alpha", "beta"])
+    beta = merged[1]
+    check("a failed account keeps its last good mail",
+          beta["records"], [{"id": "old"}])
+    check("but is still reported as not having fetched", beta["ok"], False)
+    check("and keeps the reason", "BrokenPipe" in str(beta["error"]), True)
+
+    # An unauthorised account has no history to keep, and must stay
+    # unfinished rather than being promoted to a failure.
+    merged = fetch_mail.merge_accounts(
+        roster,
+        [result("alpha", True, []),
+         result("beta", False, [], "not authorised", pending=True)],
+        progress=quiet)
+    history.pop("beta")
+    merged = fetch_mail.merge_accounts(
+        roster,
+        [result("alpha", True, []),
+         result("beta", False, [], "not authorised", pending=True)],
+        progress=quiet)
+    check("an unauthorised account stays unfinished, not failed",
+          merged[1]["pending_setup"], True)
+    check("and contributes no mail", merged[1]["records"], [])
+finally:
+    fetch_mail.load_previous = real_load_previous
+
+
 # --- report ----------------------------------------------------------------
 if failures:
     print(f"FAILED ({len(failures)}):\n")

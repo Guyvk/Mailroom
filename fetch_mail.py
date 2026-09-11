@@ -16,6 +16,7 @@ import argparse
 import json
 import os
 import sys
+import tempfile
 import traceback
 from datetime import datetime, timezone
 
@@ -36,12 +37,29 @@ def date_range(records):
     return f"{dates[0]} → {dates[-1]}" if dates else "n/a"
 
 
+def has_fetched_before(key):
+    """Whether this account has ever completed a fetch.
+
+    The one fact that separates "not set up yet" from "broken". An account
+    with a good fetch behind it that can no longer authorise has lost
+    something it had, and must stay loud; one with nothing behind it was
+    never finished being added. Read from data/<key>.json, which is only
+    written for a fetch that produced something.
+    """
+    try:
+        with open(account_file(key)) as f:
+            return bool(json.load(f).get("ok"))
+    except (OSError, json.JSONDecodeError):
+        return False
+
+
 def run_account(acct, interactive):
     """Fetch one account. Never raises — failures are returned as a result."""
     result = {
         "key": acct["key"], "label": acct.get("label", acct["key"]),
         "address": acct["address"], "route": acct["route"],
         "ok": False, "records": [], "meta": {}, "error": None,
+        "pending_setup": False,
     }
     print(f"\n[{acct['key']}] {acct.get('label')} <{acct['address']}> "
           f"via {acct['route']}")
@@ -50,9 +68,53 @@ def run_account(acct, interactive):
         result.update(ok=True, records=records, meta=meta)
     except Exception as e:
         result["error"] = f"{type(e).__name__}: {e}"
-        result["traceback"] = traceback.format_exc()
-        print(f"  FAILED: {result['error']}", file=sys.stderr)
+        result["pending_setup"] = (isinstance(e, config.NotAuthorised)
+                                   and not has_fetched_before(acct["key"]))
+        if result["pending_setup"]:
+            # Not a stack trace: nothing went wrong. The mailbox is simply
+            # waiting for the one thing only a person can do.
+            print(f"  NOT SET UP YET: {e}", file=sys.stderr)
+        else:
+            result["traceback"] = traceback.format_exc()
+            print(f"  FAILED: {result['error']}", file=sys.stderr)
     return result
+
+
+def write_json_atomic(path, payload):
+    """Write JSON through a temp file and a rename.
+
+    `data/personal.json` was corrupted on 2026-09-03 by a write that died
+    part-way: 37 MB of a 106 MB file, truncated mid-string, unparseable and
+    unrecoverable. The next fetch then failed on that account, so it was
+    dropped from the merged archive and the digest silently lost 3,500
+    messages — its largest mailbox.
+
+    `os.replace` is atomic within a filesystem, so a reader sees either the
+    old file or the new one and never a half-written one. Every other
+    writer in this project already does this (`store.py`, `backup.py`,
+    `mark_read.py`, `roster.py`, `envfile.py`); these two — the biggest
+    files here, and the ones a fetch cannot be repeated cheaply to rebuild
+    — were the ones that did not.
+    """
+    directory = os.path.dirname(path) or "."
+    handle = tempfile.NamedTemporaryFile(
+        "w", dir=directory, prefix=".tmp-", suffix=".json",
+        delete=False, encoding="utf-8")
+    try:
+        with handle:
+            json.dump(payload, handle, indent=2, ensure_ascii=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(handle.name, path)
+    except BaseException:
+        # BaseException, not Exception: a KeyboardInterrupt or a
+        # SystemExit mid-write is exactly the case this exists for, and
+        # it must not leave the temp file behind either.
+        try:
+            os.unlink(handle.name)
+        except OSError:
+            pass
+        raise
 
 
 def write_account_file(result):
@@ -68,8 +130,7 @@ def write_account_file(result):
         "count": len(result["records"]),
         "messages": result["records"],
     }
-    with open(path, "w") as f:
-        json.dump(payload, f, indent=2, ensure_ascii=False)
+    write_json_atomic(path, payload)
     return path
 
 
@@ -98,13 +159,83 @@ def load_previous(acct):
     }
 
 
-def print_summary(results, merged):
+def merge_accounts(all_accounts, results, progress=print):
+    """One entry per roster account, in roster order.
+
+    Extracted from main() so it can be tested. It was inline, which is
+    why the 2026-09-04 data loss could sit in it unnoticed, and why a
+    first attempt at the fix silently listed a failed account twice.
+    """
+    # Exactly one entry per roster account, in roster order. An account
+    # contributes its fresh fetch when that worked, and its last good
+    # fetch when it did not — whether it was skipped by --only or was
+    # fetched and failed.
+    #
+    # That second case is what cost 3,500 messages on 2026-09-04.
+    # `personal` failed with a broken pipe, so it contributed nothing and
+    # was simply absent from the merged file: the digest lost its largest
+    # mailbox, silently, until the next good fetch. "One failure must
+    # never lose the others" has to cover the failed one's own mail too —
+    # a fortnight-old copy of it beats none, and `complete: false` with
+    # the health banner already say the data is not fresh.
+    #
+    # `ok` keeps its meaning: did THIS run fetch it. So a carried failure
+    # is `ok: False` with records attached, which is why the merge below
+    # takes records wherever they exist rather than only from `ok` rows.
+    fetched = {r["key"]: r for r in results}
+    combined = []
+    for acct in all_accounts:
+        fresh = fetched.get(acct["key"])
+        if fresh and fresh["ok"]:
+            combined.append(fresh)
+            continue
+
+        previous = load_previous(acct)
+        if previous:
+            entry = dict(previous)
+            if fresh:                       # fetched, failed, has history
+                entry.update(ok=False, error=fresh["error"],
+                             pending_setup=fresh.get("pending_setup", False))
+                progress(f"  {acct['key']} did not fetch — keeping "
+                      f"{len(entry['records'])} messages from "
+                      f"{entry['from_previous_run'][:19]}")
+            else:                           # skipped by --only
+                progress(f"  carrying {acct['key']} forward from "
+                      f"{entry['from_previous_run'][:19]} "
+                      f"({len(entry['records'])} messages)")
+            combined.append(entry)
+            continue
+
+        if fresh:                           # fetched, failed, no history
+            combined.append(fresh)
+            continue
+
+        # In the roster, no data of its own, not fetched this run: a
+        # mailbox waiting to be set up. Saying so keeps `complete` honest
+        # under --only — without it the account is simply missing, which
+        # reads as an incomplete archive with nothing to explain it.
+        combined.append({
+            "key": acct["key"], "label": acct.get("label", acct["key"]),
+            "address": acct["address"], "route": acct["route"],
+            "ok": False, "records": [], "meta": {}, "pending_setup": True,
+            "error": f"{acct['key']}: has not fetched yet",
+        })
+        progress(f"  no previous data for {acct['key']} — it is not set up "
+              "yet and holds no mail")
+
+    return combined
+
+
+def print_summary(results, merged, carried=()):
     print("\n" + "=" * 72)
     print("PER-ACCOUNT SUMMARY")
     print("=" * 72)
 
     for r in results:
         header = f"{r['key']:<10} {r['address']:<32} {r['route']}"
+        if r.get("pending_setup"):
+            print(f"\n{header}\n  STATUS   not set up yet — {r['error']}")
+            continue
         if not r["ok"]:
             print(f"\n{header}\n  STATUS   FAILED — {r['error']}")
             continue
@@ -124,13 +255,19 @@ def print_summary(results, merged):
             print(f"  !! {len(meta['failures'])} message(s) failed to fetch")
 
     ok = [r for r in results if r["ok"]]
-    failed = [r for r in results if not r["ok"]]
-    total_raw = sum(len(r["records"]) for r in ok)
+    pending = [r for r in results if r.get("pending_setup")]
+    failed = [r for r in results if not r["ok"] and not r.get("pending_setup")]
+    # Carried accounts count towards the raw total: they are in `merged`,
+    # so leaving them out reported more messages deduped than were read —
+    # "unique 5024 (-5024 duplicates collapsed)" under --only.
+    total_raw = sum(len(r["records"]) for r in list(ok) + list(carried))
 
     print("\n" + "=" * 72)
     print("MERGED DATASET")
     print("=" * 72)
-    print(f"  accounts     {len(ok)} ok, {len(failed)} failed")
+    print(f"  accounts     {len(ok)} ok, {len(failed)} failed"
+          + (f", {len(carried)} carried forward" if carried else "")
+          + (f", {len(pending)} not set up yet" if pending else ""))
     print(f"  raw records  {total_raw}")
     print(f"  unique       {len(merged)} "
           f"({total_raw - len(merged)} duplicates collapsed)")
@@ -148,8 +285,21 @@ def print_summary(results, merged):
             print(f"  [{key}] {w}")
         for r in failed:
             print(f"  [{r['key']}] did not fetch: {r['error']}")
-        print("  Counts above exclude these accounts — do not read the merged\n"
-              "  dataset as complete until they are resolved.")
+        if failed:
+            print("  Counts above exclude these accounts — do not read the "
+                  "merged\n  dataset as complete until they are resolved.")
+
+    # Separate from NEEDS ATTENTION on purpose. Nothing here is wrong, and
+    # nothing is missing that was ever available — these mailboxes have
+    # never been signed into. It is a to-do, and it says what to type.
+    if pending:
+        print("\n" + "-" * 72)
+        print("WAITING TO BE SET UP")
+        print("-" * 72)
+        for r in pending:
+            print(f"  [{r['key']}] {r['address']} — no mail fetched from it")
+        print("  ./venv/bin/python fetch_mail.py --only "
+              + " ".join(r["key"] for r in pending))
 
     print("\nNo message was created, modified, sent, deleted or marked read.")
 
@@ -225,46 +375,49 @@ def main():
 
     # The merged dataset always covers the whole roster. Accounts skipped by
     # --only are reloaded from their last good fetch rather than dropped.
-    fetched_keys = {a["key"] for a in accounts}
-    carried = []
-    for acct in all_accounts:
-        if acct["key"] in fetched_keys:
-            continue
-        previous = load_previous(acct)
-        if previous:
-            carried.append(previous)
-            print(f"  carrying {acct['key']} forward from "
-                  f"{previous['from_previous_run'][:19]} "
-                  f"({len(previous['records'])} messages)")
-        else:
-            print(f"  no previous data for {acct['key']} — it will be absent "
-                  "from the merged dataset")
+    combined = merge_accounts(all_accounts, results)
 
-    combined = results + carried
-    all_records = [m for r in combined if r["ok"] for m in r["records"]]
+    all_records = [m for r in combined for m in r["records"]]
     merged = merge.dedupe(all_records)
 
-    with open(MERGED_FILE, "w") as f:
-        json.dump({
-            "fetched_at": datetime.now(timezone.utc).isoformat(),
-            "accounts": [
-                {"key": r["key"], "address": r["address"], "route": r["route"],
-                 "ok": r["ok"], "error": r["error"],
-                 "warnings": r["meta"].get("warnings", []),
-                 "count": len(r["records"]),
-                 "from_previous_run": r.get("from_previous_run")}
-                for r in combined
-            ],
-            # Complete means every roster account is represented, whether it
-            # was fetched now or carried forward from a good earlier run.
-            "complete": (all(r["ok"] for r in combined)
-                         and len(combined) == len(all_accounts)),
-            "count": len(merged),
-            "messages": merged,
-        }, f, indent=2, ensure_ascii=False)
+    write_json_atomic(MERGED_FILE, {
+        "fetched_at": datetime.now(timezone.utc).isoformat(),
+        "accounts": [
+            {"key": r["key"], "address": r["address"], "route": r["route"],
+             "ok": r["ok"], "error": r["error"],
+             "pending_setup": bool(r.get("pending_setup")),
+             "warnings": r["meta"].get("warnings", []),
+             "count": len(r["records"]),
+             "from_previous_run": r.get("from_previous_run")}
+            for r in combined
+        ],
+        # Complete means every roster account is represented, whether it
+        # was fetched now or carried forward from a good earlier run.
+        #
+        # A mailbox that has never been authorised does not count
+        # against it. Complete is a claim about the mail that could have
+        # been fetched, and an account nobody has signed into has none —
+        # nothing is missing from this dataset that was ever available
+        # to it. It is still named on the page, as unfinished setup
+        # rather than as a broken fetch, so it cannot be forgotten.
+        "complete": (all(r["ok"] or r.get("pending_setup")
+                         for r in combined)
+                     and len(combined) == len(all_accounts)),
+        "count": len(merged),
+        "messages": merged,
+    })
 
-    print_summary(results, merged)
-    sys.exit(0 if all(r["ok"] for r in results) else 1)
+    # Everything in the merged file that did not come from this run's own
+    # successful fetches — skipped accounts and failed ones alike. They
+    # count towards the raw total because they are in `merged`.
+    fresh_ok = {r["key"] for r in results if r["ok"]}
+    print_summary(results, merged,
+                  [c for c in combined
+                   if c["key"] not in fresh_ok and c["records"]])
+    # Unfinished setup is not a failing run: the scheduler would report
+    # FAILED four times a day for a mailbox that is merely waiting on a
+    # browser window, and an alert that is always on is not an alert.
+    sys.exit(0 if all(r["ok"] or r["pending_setup"] for r in results) else 1)
 
 
 if __name__ == "__main__":

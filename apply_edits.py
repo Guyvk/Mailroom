@@ -67,9 +67,12 @@ CONTACTS_FILE = crm_store.CONTACTS_FILE
 EDITABLE = {"display_name", "job_title", "email", "alternate_emails",
             "email_tags", "company", "discipline",
             "kind", "stage", "notes", "phone", "links", "confirmed",
-            "profile", "follow_up"}
+            "profile", "follow_up", "candidates"}
 
-FIELD_MAP = {"first_seen": "first_seen_iso", "last_seen": "last_seen_iso"}
+# The page's name on the left, the store's on the right. `candidates` is
+# the candidate address list, which the page shortens when you reject one.
+FIELD_MAP = {"first_seen": "first_seen_iso", "last_seen": "last_seen_iso",
+             "candidates": "unconfirmed_candidates"}
 
 # Scalars a merge may fill on the primary, but never overwrite.
 FILL_SCALARS = ("display_name", "company", "discipline", "stage")
@@ -85,7 +88,12 @@ def load(path):
 
 def describe(value):
     if isinstance(value, list):
-        return ", ".join(str(v) for v in value) or "(empty)"
+        # A list of records — the candidate addresses — reads as its
+        # addresses. Printing the whole dicts is a wall of text in the one
+        # place someone is meant to check the change before it happens.
+        parts = [(v.get("email") or "(no address)") if isinstance(v, dict)
+                 else str(v) for v in value]
+        return ", ".join(parts) or "(empty)"
     if value is None or value == "":
         return "(empty)"
     return str(value)

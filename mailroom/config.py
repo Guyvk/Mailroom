@@ -19,6 +19,24 @@ class ConfigError(Exception):
     pass
 
 
+class NotAuthorised(ConfigError):
+    """A mailbox that has never been signed into, or never given a password.
+
+    Deliberately not the same thing as a failure. Adding an account to the
+    roster and not following through — the browser window closed, the
+    password not to hand — leaves a mailbox that has never worked rather
+    than one that has stopped working, and a refresh that shouts FAILED
+    four times a day for it is how you learn to ignore the one line that
+    matters. `fetch_mail.py` reports it as unfinished setup, and only for
+    an account with no good fetch behind it: one that used to work and now
+    cannot authorise has *lost* something, and stays loud.
+
+    A subclass of ConfigError so every caller that already handles a
+    missing credential — `--check`, the Settings credentials test — keeps
+    working unchanged.
+    """
+
+
 def dev_mode():
     """True while the app is being worked on, false when it is being used.
 
@@ -124,7 +142,10 @@ def imap_credentials(acct):
     if not password:
         missing.append(f"{prefix}_PASSWORD")
     if missing:
-        raise ConfigError(
+        # NotAuthorised, not ConfigError: a mailbox with no password yet is
+        # unfinished, not broken. fetch_mail decides which of the two this
+        # is by whether the account has ever fetched.
+        raise NotAuthorised(
             f"{acct['key']}: missing credentials — set " + ", ".join(missing)
         )
     return {"host": host, "port": int(port), "user": user, "password": password}
