@@ -2377,8 +2377,12 @@ body.boardwide.docked .board{padding-right:min(480px,92vw)}
 .discrow input[type=color]{width:28px;height:22px;padding:0;border:1px solid var(--border);
   border-radius:var(--r-sm);background:none;cursor:pointer}
 .discrow .dn{flex:1 1 auto;font-size:14px}
-.discrow .dn input{font:inherit;font-size:14px;background:var(--surface);color:var(--ink);
-  border:1px solid var(--border-strong);border-radius:var(--r);padding:6px 9px;width:200px}
+.discrow .dn input{font:inherit;font-size:14px;background:transparent;color:var(--ink);
+  border:1px solid transparent;border-radius:var(--r);padding:6px 9px;width:200px}
+.discrow .dn input:hover{border-color:var(--border)}
+.discrow .dn input:focus{outline:none;border-color:var(--accent);background:var(--surface);
+  box-shadow:0 0 0 3px var(--accent-ring)}
+.opp select{appearance:auto}
 .discrow .dcount{color:var(--muted);font-family:var(--font-mono);font-size:11px}
 .discrow .ax{background:none;border:0;color:var(--muted);cursor:pointer;font-size:16px}
 .discrow .ax:hover{color:var(--error)}
@@ -4647,6 +4651,7 @@ const DISC_PALETTE=['#ef4444','#3b82f6','#ec4899','#14b8a6','#eab308',
 /* The list lives in the store (Settings → Disciplines) so it is the
    same on every machine; until someone edits it, the defaults above. */
 const DISCIPLINES_URL='http://127.0.0.1:8765/settings/disciplines';
+const DISCIPLINE_RENAME_URL='http://127.0.0.1:8765/settings/disciplines/rename';
 let DISC_LIST=Array.isArray(DATA.disciplines) ? DATA.disciplines
   : DISCIPLINES.map(n=>({name:n, color:DISC_COLORS[n]||''}));
 function discEntry(name){
@@ -4686,7 +4691,10 @@ function disciplinesHtml(){
       <input type="color" value="${esc(d.color||discColor(d.name))}"
         title="The colour of the line on the card"
         onchange="DISC_LIST[${i}].color=this.value;saveDisciplines(DISC_LIST)">
-      <span class="dn">${esc(d.name)}</span>
+      <span class="dn"><input value="${esc(d.name)}" spellcheck="false"
+        title="Rename it. Every card and contact carrying the old name follows."
+        onchange="renameDiscipline('${esc(d.name)}',this.value)"
+        onkeydown="if(event.key==='Enter'){event.preventDefault();this.blur();}"></span>
       <span class="dcount">${counts[d.name]||0} ${counts[d.name]===1?'opp':'opps'}</span>
       <button class="ax" title="Take it off the list. Cards that carry it keep the
         word and get a colour of their own."
@@ -4700,6 +4708,40 @@ function disciplinesHtml(){
       <button class="btn" onclick="addDiscipline()">Add</button>
     </div>`;
 }
+/* A rename follows through: the store renames the list entry and every
+   opp carrying the name in one go; contacts carrying it get an ordinary
+   local edit each — their discipline is a CRM field that goes through
+   Apply — so nothing here writes a contact behind that gate. */
+function renameDiscipline(oldName,newName){
+  const from=String(oldName||'').trim().toLowerCase();
+  const to=String(newName||'').trim().toLowerCase();
+  if(!to||to===from){ if(view==='settings') renderSettings(); return; }
+  fetch(DISCIPLINE_RENAME_URL,{method:'POST', cache:'no-store',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({old:from, new:to})})
+    .then(r=>r.json().catch(()=>({})).then(d=>{
+      if(!r.ok||!d.ok) throw new Error(d.error||('HTTP '+r.status));
+      if(Array.isArray(d.disciplines)) DISC_LIST=d.disciplines;
+      OPPS=d.opportunities||OPPS;
+      let people=0;
+      baseContacts().forEach(c=>{
+        if(String(merged(c).discipline||'').toLowerCase()===from){
+          patchContact(c.id,{discipline:to}); people++;
+        }
+      });
+      if(people){ reindex(); renderCrm(); }
+      afterPipelineChange();
+      if(view==='settings') renderSettings();
+      notify('Renamed', `${from} → ${to}\n${d.renamed||0} ${d.renamed===1?'opp':'opps'}`
+        +(people?`, ${people} ${people===1?'contact':'contacts'} (edited locally, `
+                +`applied with the next Apply)`:''), {kind:'ok'});
+    }))
+    .catch(exc=>{
+      notify('Not renamed', String(exc.message||exc), {kind:'bad'});
+      if(view==='settings') renderSettings();
+    });
+}
+
 function addDiscipline(){
   const nameEl=document.getElementById('discNewName');
   const colEl=document.getElementById('discNewColor');
@@ -4717,6 +4759,16 @@ function discsInUse(){
   OPPS.forEach(o=>{ const d=oppDisc(o, merged(byId[o.contact_id]||{})); if(d) seen.add(d); });
   baseContacts().forEach(c=>{ const d=String(merged(c).discipline||'').toLowerCase(); if(d) seen.add(d); });
   return [...seen].sort();
+}
+/* The discipline control on an opp: a proper select over the list, with
+   the empty choice reading as the contact's own discipline — that is
+   what empty means, so the control should say so. */
+function discSelectOptions(sel, c){
+  const inherit=c&&c.discipline ? `Contact's — ${c.discipline}` : 'None';
+  const names=discsInUse();
+  if(sel && !names.includes(sel)) names.push(sel);
+  return `<option value=""${sel?'':' selected'}>${esc(inherit)}</option>`
+    + names.map(d=>`<option value="${esc(d)}"${d===sel?' selected':''}>${esc(d)}</option>`).join('');
 }
 function fillPipeDisciplines(){
   const sel=document.getElementById('pdisc');
@@ -5248,11 +5300,8 @@ function oppDialog(seed){
           seedC&&seedC.company ? seedC.company : 'Empty means the contact\'s company')}
        <div class="cf">
          <label for="opp_disc">Discipline</label>
-         <input id="opp_disc" class="mlink" type="text" autocomplete="off"
-           list="discList2" value="${esc(OPP_SEED.discipline)}"
-           placeholder="${esc(seedC&&seedC.discipline ? seedC.discipline : 'Empty means the contact\'s')}">
-         <datalist id="discList2">${discsInUse().map(d=>
-           `<option value="${esc(d)}"></option>`).join('')}</datalist>
+         <select id="opp_disc" class="mlink">${
+           discSelectOptions(String(OPP_SEED.discipline||'').toLowerCase(), seedC)}</select>
        </div>
      </div>
      ${calendarField('opp_next','Next step',OPP_SEED.next_step,
@@ -5359,12 +5408,10 @@ function oppEditor(o,c){
           title="Empty means the contact's company. Set it here and it stays with this opportunity."
           onchange="editOpp('${id}','organisation',this.value)"></div>
       <div><label class="ol">Discipline</label>
-        <input value="${esc(o.discipline||'')}" list="discList"
-          placeholder="${esc(c.discipline||'None on the contact')}"
-          title="Which part of life this is. Empty means the contact's."
-          onchange="editOpp('${id}','discipline',this.value.trim().toLowerCase())"></div>
+        <select title="Which part of life this is. The first choice follows the contact."
+          onchange="editOpp('${id}','discipline',this.value)">${
+          discSelectOptions(String(o.discipline||'').toLowerCase(), c)}</select></div>
     </div>
-    <datalist id="discList">${discsInUse().map(d=>`<option value="${esc(d)}"></option>`).join('')}</datalist>
     <label class="ol">Next step</label>
     <input value="${esc(o.next_step||'')}" placeholder="The one thing to do next"
       onchange="editOpp('${id}','next_step',this.value)">

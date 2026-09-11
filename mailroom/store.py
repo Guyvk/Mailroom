@@ -1069,6 +1069,34 @@ def save_disciplines(db, items, actor="page"):
     return clean
 
 
+def rename_discipline(db, old, new, actor="page"):
+    """Give a discipline a new name, on the list and on every opp that
+    carries it (asked for 2026-09-11). Contacts are not touched here —
+    their discipline is a CRM field that goes through `pending` and
+    Apply — the page writes those as ordinary local edits.
+    """
+    old = str(old or "").strip().lower()
+    new = str(new or "").strip().lower()
+    if not old:
+        raise ValueError("nothing to rename")
+    if not _DISC_NAME.match(new):
+        raise ValueError(f"not a usable name: {new!r} — lowercase "
+                         "letters, digits, _ or -, up to 32")
+    items = load_disciplines(db) or []
+    if new != old and any(d.get("name") == new for d in items):
+        raise ValueError(f"{new} is already on the list")
+    renamed = [dict(d, name=new) if d.get("name") == old else d
+               for d in items]
+    with db:
+        log(db, actor, "disciplines:rename", old, {"new": new})
+        cur = db.execute("UPDATE opportunities SET discipline = ? "
+                         "WHERE discipline = ?", (new, old))
+        if items:
+            set_meta(db, "disciplines", renamed)
+    return {"disciplines": renamed if items else None,
+            "opportunities": cur.rowcount}
+
+
 # --- backup ----------------------------------------------------------------
 
 def snapshot(db, path):

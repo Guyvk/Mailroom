@@ -642,10 +642,15 @@ page by `build_app.load_opportunities()` the way reminders are.
   is not a slug and a `#rrggbb`. Unset means the page's built-in five;
   the first save writes them out explicitly. Taking one off the list
   does not touch the opps or contacts carrying the word — they keep it,
-  with a hashed colour — and there is no rename, because a contact's
-  discipline is a CRM field that goes through `pending` and Apply, and a
-  rename that rewrote half the store from a settings row would be a
-  bigger thing than it looks.
+  with a hashed colour. **A rename follows through** (asked for
+  2026-09-11): `store.rename_discipline` changes the list entry and
+  every opp carrying the name in one transaction, and the page writes
+  an ordinary local edit on each contact carrying it — a contact's
+  discipline is a CRM field that goes through `pending` and Apply, so
+  nothing renames a contact behind that gate. The toast says how many
+  of each. **The discipline on an opp is a select**, not a typed field,
+  with the empty choice reading *Contact's — regen* so what empty means
+  is on the control.
 - **The contact on an opp can be changed** from the opp panel's *With*
   block — a picker over the same labels as the dialog — because the
   first real opp went onto the wrong person (asked for 2026-09-11). The

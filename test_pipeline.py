@@ -217,16 +217,30 @@ for bad, label in (([{"name": "Bad Name", "color": "#000000"}], "a name with a s
     except ValueError:
         check(True, f"{label} is refused")
 
+print("renaming a discipline")
+d1 = store.save_opportunity(db, {"contact_id": "c-5", "title": "D1",
+                                 "discipline": "regen"})
+got = store.rename_discipline(db, "regen", "regeneration")
+check(got["disciplines"][0]["name"] == "regeneration" and got["opportunities"] >= 1,
+      "the list entry and every opp carrying it follow")
+check(next(o for o in store.load_opportunities(db) if o["id"] == d1["id"])
+      ["discipline"] == "regeneration", "and the opp reads the new name")
+try:
+    store.rename_discipline(db, "regeneration", "music")
+    check(False, "renaming onto a name already on the list is refused")
+except ValueError:
+    check(True, "renaming onto a name already on the list is refused")
+
 print("nothing deletes")
 check(not any(name.startswith("drop_opp") or name.startswith("delete_opp")
               for name in dir(store)),
       "the store has no call that removes an opportunity")
-check(len(store.load_opportunities(db)) == 4, "every row is still there")
+check(len(store.load_opportunities(db)) == 5, "every row is still there")
 
 print("it is kept apart from the tables it must not join")
 store.save_pending(db, "edit", "contact-1", {"company": "Somewhere"})
 store.clear_pending(db)
-check(len(store.load_opportunities(db)) == 4,
+check(len(store.load_opportunities(db)) == 5,
       "apply_edits.py clearing the pending set leaves the pipeline alone")
 check(store.load_pending(db).get("edit") in (None, {}, []),
       "and the pending set really was cleared")
@@ -345,7 +359,7 @@ try:
     check(status == 400, "a bad name is a 400")
 
     status, data = call("GET", "/pipeline")
-    check(status == 200 and len(data.get("opportunities", [])) == 5,
+    check(status == 200 and len(data.get("opportunities", [])) == 6,
           "the list route answers with what is stored")
     check(data.get("stages") == list(store.PIPELINE_STAGES),
           "and names the stages, in order")
