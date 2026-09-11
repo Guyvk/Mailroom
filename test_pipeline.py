@@ -36,6 +36,7 @@ TMP = tempfile.mkdtemp(prefix="mailroom-pipeline-")
 # them writes into real contacts.
 os.environ["MAILROOM_DB"] = os.path.join(TMP, "scratch.db")
 os.environ["MAILROOM_CONTACTS"] = os.path.join(TMP, "scratch-contacts.json")
+os.environ["MAILROOM_ATTACH"] = os.path.join(TMP, "attachments")
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
@@ -167,6 +168,37 @@ check(store.load_opportunities(odb)[0]["title"] == "Old",
       "and the row it held is still there")
 odb.close()
 
+print("a file on an opportunity")
+att = store.add_attachment(db, b["id"], "../Proposal v2.pdf",
+                           b"%PDF-1.4 not really")
+check(att["name"] == "_Proposal v2.pdf" and "/" not in att["stored"],
+      "the display name cannot be a path, and the name on disk is ours")
+check(os.path.exists(store.attachment_path(store.get_attachment(db, att["id"]))),
+      "the bytes are on disk")
+check(store.load_opportunities(db)[0]["attachments"] or
+      any(o["attachments"] for o in store.load_opportunities(db)),
+      "and the row lists it on its opportunity")
+for name, data, label in (("page.html", b"<html>", "an html file"),
+                          ("x.pdf", b"", "an empty file"),
+                          ("noext", b"abc", "a file with no extension")):
+    try:
+        store.add_attachment(db, b["id"], name, data)
+        check(False, f"{label} is refused")
+    except ValueError:
+        check(True, f"{label} is refused")
+try:
+    store.add_attachment(db, "opp-nope", "x.pdf", b"x")
+    check(False, "a file on an opportunity that does not exist is refused")
+except KeyError:
+    check(True, "a file on an opportunity that does not exist is refused")
+path = store.attachment_path(store.get_attachment(db, att["id"]))
+store.remove_attachment(db, att["id"])
+check(not os.path.exists(path) and store.get_attachment(db, att["id"]) is None,
+      "removing one takes the file and the row")
+check(any(r["action"] == "attachment:remove" for r in
+          db.execute("SELECT action FROM history")),
+      "and the history keeps that it was there")
+
 print("nothing deletes")
 check(not any(name.startswith("drop_opp") or name.startswith("delete_opp")
               for name in dir(store)),
@@ -258,6 +290,30 @@ try:
     status, data = call("POST", "/pipeline/order", {"stage": "open",
                                                     "ids": "x"})
     check(status == 400, "ids that are not a list is a 400")
+
+    import base64
+    status, data = call("POST", "/pipeline/attach",
+                        {"id": new_id, "name": "quote.pdf",
+                         "data_base64": base64.b64encode(b"%PDF-1.4 q").decode()})
+    check(status == 200 and data.get("attachment", {}).get("name") == "quote.pdf",
+          "the attach route keeps a file")
+    aid = data.get("attachment", {}).get("id")
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+    conn.request("GET", f"/pipeline/file?id={aid}")
+    resp = conn.getresponse(); raw = resp.read()
+    check(resp.status == 200 and raw == b"%PDF-1.4 q"
+          and resp.getheader("Content-Type") == "application/pdf"
+          and resp.getheader("X-Content-Type-Options") == "nosniff",
+          "the file route serves it back as a PDF, nosniff")
+    conn.close()
+    status, data = call("POST", "/pipeline/attach",
+                        {"id": new_id, "name": "evil.html",
+                         "data_base64": base64.b64encode(b"<script>").decode()})
+    check(status == 400, "an html attachment is a 400")
+    status, data = call("POST", "/pipeline/detach", {"id": aid})
+    check(status == 200, "the detach route removes it")
+    status, data = call("GET", f"/pipeline/file?id={aid}")
+    check(status == 404, "and the file route no longer serves it")
 
     status, data = call("GET", "/pipeline")
     check(status == 200 and len(data.get("opportunities", [])) == 5,

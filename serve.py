@@ -473,6 +473,9 @@ REMINDERS_ROUTE = "/mail/reminders"
 PIPELINE_ROUTE = "/pipeline"
 PIPELINE_SAVE_ROUTE = "/pipeline/save"
 PIPELINE_ORDER_ROUTE = "/pipeline/order"
+PIPELINE_ATTACH_ROUTE = "/pipeline/attach"
+PIPELINE_DETACH_ROUTE = "/pipeline/detach"
+PIPELINE_FILE_ROUTE = "/pipeline/file"
 SENT_ROUTE = "/mail/sent"
 SENT_HIDE_ROUTE = "/mail/sent/hide"
 # How far back the Sent list in Settings looks. A window on the journal,
@@ -1488,7 +1491,8 @@ class Handler(BaseHTTPRequestHandler):
                                SENT_HIDE_ROUTE, SEND_NOW_ROUTE,
                                CALENDAR_ROUTE, CALENDAR_ADD_ROUTE,
                                CALENDAR_SKIP_ROUTE, REMIND_ROUTE,
-                               PIPELINE_SAVE_ROUTE, PIPELINE_ORDER_ROUTE):
+                               PIPELINE_SAVE_ROUTE, PIPELINE_ORDER_ROUTE,
+                               PIPELINE_ATTACH_ROUTE, PIPELINE_DETACH_ROUTE):
             self._send(404, {"error": "not found"}, origin)
             return
         try:
@@ -1526,6 +1530,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == PIPELINE_ORDER_ROUTE:
             self._pipeline_order(body, origin)
+            return
+        if parsed.path == PIPELINE_ATTACH_ROUTE:
+            self._pipeline_attach(body, origin)
+            return
+        if parsed.path == PIPELINE_DETACH_ROUTE:
+            self._pipeline_detach(body, origin)
             return
         if parsed.path == CALENDAR_SKIP_ROUTE:
             self._calendar_skip(body, origin)
@@ -2103,6 +2113,100 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, {"error": str(exc)}, origin)
         finally:
             db.close()
+
+    def _pipeline_attach(self, body, origin):
+        """Keep one file on an opportunity: {"id", "name", "data_base64"}."""
+        encoded = body.get("data_base64")
+        if not isinstance(encoded, str) or not encoded:
+            self._send(400, {"error": "data_base64 is required"}, origin)
+            return
+        try:
+            data = base64.b64decode(encoded, validate=True)
+        except (binascii.Error, ValueError):
+            self._send(400, {"error": "data_base64 is not valid base64"},
+                       origin)
+            return
+        try:
+            db = store.open_db()
+        except (OSError, sqlite3.Error) as exc:
+            self._send(503, {"error": f"cannot open the store: {exc}"}, origin)
+            return
+        try:
+            row = store.add_attachment(db, str(body.get("id") or ""),
+                                       str(body.get("name") or ""), data)
+            self._send(200, {"ok": True, "attachment": row,
+                             "opportunities": store.load_opportunities(db)},
+                       origin)
+        except KeyError:
+            self._send(404, {"error": "no such opportunity"}, origin)
+        except ValueError as exc:
+            self._send(400, {"error": str(exc)}, origin)
+        except OSError as exc:
+            self._send(500, {"error": f"could not write the file: {exc}"},
+                       origin)
+        finally:
+            db.close()
+
+    def _pipeline_detach(self, body, origin):
+        """Take one file off: {"id": attachment id}."""
+        try:
+            db = store.open_db()
+        except (OSError, sqlite3.Error) as exc:
+            self._send(503, {"error": f"cannot open the store: {exc}"}, origin)
+            return
+        try:
+            row = store.remove_attachment(db, str(body.get("id") or ""))
+            self._send(200, {"ok": True, "removed": row,
+                             "opportunities": store.load_opportunities(db)},
+                       origin)
+        except KeyError:
+            self._send(404, {"error": "no such attachment"}, origin)
+        finally:
+            db.close()
+
+    def _pipeline_file(self, query, origin):
+        """The bytes of one attachment, by its id.
+
+        The type comes from the store's closed list, never from the file
+        or the name the reader gave it, and `nosniff` holds the browser
+        to it — this is a file a stranger may have sent, served from the
+        endpoint's own origin. PDFs and images open in the tab; anything
+        else is a download.
+        """
+        aid = (query.get("id") or [""])[0]
+        try:
+            db = store.open_db()
+        except (OSError, sqlite3.Error) as exc:
+            self._send(503, {"error": f"cannot open the store: {exc}"}, origin)
+            return
+        try:
+            row = store.get_attachment(db, aid)
+        finally:
+            db.close()
+        if not row:
+            self._send(404, {"error": "no such attachment"}, origin)
+            return
+        try:
+            with open(store.attachment_path(row), "rb") as handle:
+                data = handle.read()
+        except OSError:
+            self._send(404, {"error": "the file is missing from disk"}, origin)
+            return
+        kind = row["kind"]
+        ctype = store.ATTACH_KINDS.get(kind, "application/octet-stream")
+        inline = kind in ("pdf", "png", "jpg", "jpeg", "gif")
+        # RFC 5987 for the name, since it may carry anything printable.
+        from urllib.parse import quote
+        disposition = ("inline" if inline else "attachment") \
+            + "; filename*=UTF-8''" + quote(row["name"])
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Content-Disposition", disposition)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(data)
 
     def _pipeline(self, origin):
         """Every opportunity, for the board."""
@@ -2698,6 +2802,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == PIPELINE_ROUTE:
             self._pipeline(origin)
+            return
+        if parsed.path == PIPELINE_FILE_ROUTE:
+            self._pipeline_file(parse_qs(parsed.query), origin)
             return
         if parsed.path == UNMARKED_ROUTE:
             self._unmarked(origin)

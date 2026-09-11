@@ -48,6 +48,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # run cannot write into the store holding real contacts.
 DB_FILE = os.environ.get("MAILROOM_DB") or os.path.join(
     ROOT, "data", "mailroom.db")
+# Files attached to opportunities — a proposal PDF, mostly. Beside the
+# store, one directory per opportunity, and MAILROOM_ATTACH points a test
+# at scratch space the same way MAILROOM_DB does.
+ATTACH_DIR = os.environ.get("MAILROOM_ATTACH") or os.path.join(
+    ROOT, "data", "attachments")
 CONTACTS_FILE = os.environ.get("MAILROOM_CONTACTS") or os.path.join(
     ROOT, "contacts.json")
 
@@ -219,6 +224,21 @@ CREATE TABLE IF NOT EXISTS opportunities (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   closed_at TEXT
+);
+
+-- A file on an opportunity: a proposal, a quote, a deck (asked for
+-- 2026-09-11). The bytes live under ATTACH_DIR, one directory per
+-- opportunity, under a name this module chooses; the row is what the
+-- page lists. A file can be removed — a wrong PDF must be — and that is
+-- the one removal in the pipeline; the history keeps that it was there.
+CREATE TABLE IF NOT EXISTS attachments (
+  id TEXT PRIMARY KEY,
+  opp_id TEXT NOT NULL,
+  name TEXT NOT NULL,          -- as the reader named it, for display
+  stored TEXT NOT NULL,        -- the file's name on disk, under opp_id/
+  size INTEGER NOT NULL,
+  kind TEXT NOT NULL,          -- the extension, lowercased, from ATTACH_KINDS
+  at TEXT NOT NULL
 );
 
 -- Append-only. Nothing here is ever updated or deleted by this module.
@@ -672,13 +692,37 @@ OUTCOMES = ("won", "lost", "not_now")
 # stray key cannot become a column and a row cannot be re-parented by a
 # field nobody validated.
 OPPORTUNITY_FIELDS = ("contact_id", "title", "notes", "next_step", "due",
-                      "stage", "outcome", "message_id", "organisation")
+                      "stage", "outcome", "message_id", "organisation",
+                      "discipline")
 
 # Columns added after the table first shipped, so add_missing_columns can
 # put them on a database that predates them. `rank` is not in
 # OPPORTUNITY_FIELDS on purpose: the page never sets it directly, only
 # through order_opportunities, which writes a whole column at once.
-OPPORTUNITY_COLUMNS = (("organisation", "TEXT"), ("rank", "REAL"))
+OPPORTUNITY_COLUMNS = (("organisation", "TEXT"), ("rank", "REAL"),
+                       ("discipline", "TEXT"))
+
+# What may be attached. A closed list of extensions, because the file is
+# served back over HTTP: an .html attachment would be a page running in
+# the endpoint's origin. Anything else is refused, not renamed.
+ATTACH_KINDS = {
+    "pdf": "application/pdf",
+    "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg",
+    "gif": "image/gif",
+    "txt": "text/plain", "md": "text/plain", "csv": "text/csv",
+    "doc": "application/msword",
+    "docx": "application/vnd.openxmlformats-officedocument"
+            ".wordprocessingml.document",
+    "xls": "application/vnd.ms-excel",
+    "xlsx": "application/vnd.openxmlformats-officedocument"
+            ".spreadsheetml.sheet",
+    "ppt": "application/vnd.ms-powerpoint",
+    "pptx": "application/vnd.openxmlformats-officedocument"
+            ".presentationml.presentation",
+    "key": "application/octet-stream", "pages": "application/octet-stream",
+    "numbers": "application/octet-stream", "zip": "application/zip",
+}
+MAX_ATTACH_BYTES = 25 * 1024 * 1024
 
 
 def _clean_due(value):
@@ -716,7 +760,7 @@ def save_opportunity(db, fields, actor="page"):
         row = {"id": oid, "contact_id": None, "title": "", "notes": None,
                "next_step": None, "due": None, "stage": "open",
                "outcome": None, "message_id": None, "organisation": None,
-               "rank": None,
+               "rank": None, "discipline": None,
                "created_at": now(), "updated_at": now(), "closed_at": None}
     before = dict(row)
     for key in OPPORTUNITY_FIELDS:
@@ -757,14 +801,114 @@ def save_opportunity(db, fields, actor="page"):
         db.execute(
             "INSERT OR REPLACE INTO opportunities "
             "(id, contact_id, title, notes, next_step, due, stage, outcome, "
-            " message_id, organisation, rank, created_at, updated_at, "
-            " closed_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " message_id, organisation, rank, discipline, created_at, "
+            " updated_at, closed_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (oid, row["contact_id"], row["title"], row["notes"],
              row["next_step"], row["due"], row["stage"], row["outcome"],
              row["message_id"], row["organisation"], row["rank"],
-             row["created_at"], row["updated_at"], row["closed_at"]))
+             row["discipline"], row["created_at"], row["updated_at"],
+             row["closed_at"]))
+    row["attachments"] = load_attachments(db, oid)
     return row
+
+
+# --- attachments -----------------------------------------------------------
+
+def _safe_name(name):
+    """A display name that cannot be a path: no separators, no controls,
+    trimmed, and never empty."""
+    name = "".join(ch for ch in str(name or "") if ch.isprintable())
+    name = name.replace("/", "_").replace("\\", "_").strip().strip(".")
+    return name[:120] or "file"
+
+
+def attachment_kind(name):
+    """The extension if it is one we serve, else None."""
+    ext = os.path.splitext(str(name or ""))[1].lstrip(".").lower()
+    return ext if ext in ATTACH_KINDS else None
+
+
+def attachment_path(row):
+    return os.path.join(ATTACH_DIR, row["opp_id"], row["stored"])
+
+
+def add_attachment(db, opp_id, name, data, actor="page"):
+    """Keep one file on an opportunity and say what was kept.
+
+    The bytes are written to a temp file and renamed into place before
+    the row exists, so a row never names a file that is not whole. The
+    name on disk is ours (id plus the extension), so two uploads of
+    "proposal.pdf" cannot collide and a name cannot be a path.
+    """
+    opp_id = str(opp_id or "").strip()
+    if db.execute("SELECT 1 FROM opportunities WHERE id = ?",
+                  (opp_id,)).fetchone() is None:
+        raise KeyError(opp_id)
+    name = _safe_name(name)
+    kind = attachment_kind(name)
+    if not kind:
+        raise ValueError("that kind of file cannot be attached: "
+                         + ", ".join(sorted(ATTACH_KINDS)))
+    if not data:
+        raise ValueError("the file is empty")
+    if len(data) > MAX_ATTACH_BYTES:
+        raise ValueError(f"larger than the {MAX_ATTACH_BYTES // (1024*1024)} MB limit")
+    aid = "att-%s-%s" % (datetime.now().strftime("%Y%m%d"),
+                         secrets.token_hex(3))
+    stored = f"{aid}.{kind}"
+    folder = os.path.join(ATTACH_DIR, opp_id)
+    os.makedirs(folder, exist_ok=True)
+    tmp = os.path.join(folder, stored + ".part")
+    with open(tmp, "wb") as handle:
+        handle.write(data)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, os.path.join(folder, stored))
+    row = {"id": aid, "opp_id": opp_id, "name": name, "stored": stored,
+           "size": len(data), "kind": kind, "at": now()}
+    with db:
+        log(db, actor, "attachment", aid,
+            {"opp_id": opp_id, "name": name, "size": len(data)})
+        db.execute("INSERT INTO attachments (id, opp_id, name, stored, size, "
+                   "kind, at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                   (aid, opp_id, name, stored, len(data), kind, row["at"]))
+    return row
+
+
+def get_attachment(db, aid):
+    got = db.execute("SELECT * FROM attachments WHERE id = ?",
+                     (str(aid or "").strip(),)).fetchone()
+    return dict(got) if got else None
+
+
+def remove_attachment(db, aid, actor="page"):
+    """Take one file off an opportunity. The row goes, the file goes, the
+    history keeps what it was."""
+    row = get_attachment(db, aid)
+    if not row:
+        raise KeyError(aid)
+    with db:
+        log(db, actor, "attachment:remove", row["id"],
+            {"opp_id": row["opp_id"], "name": row["name"],
+             "size": row["size"]})
+        db.execute("DELETE FROM attachments WHERE id = ?", (row["id"],))
+    try:
+        os.unlink(attachment_path(row))
+    except FileNotFoundError:
+        pass
+    return row
+
+
+def load_attachments(db, opp_id=None):
+    """The files on one opportunity, or on all of them, oldest first."""
+    if opp_id is None:
+        rows = db.execute("SELECT id, opp_id, name, size, kind, at FROM "
+                          "attachments ORDER BY at")
+    else:
+        rows = db.execute("SELECT id, opp_id, name, size, kind, at FROM "
+                          "attachments WHERE opp_id = ? ORDER BY at",
+                          (opp_id,))
+    return [dict(r) for r in rows]
 
 
 def order_opportunities(db, stage, ids, actor="page"):
@@ -826,6 +970,11 @@ def load_opportunities(db):
                              r.get("rank") if r.get("rank") is not None
                              else float("inf"),
                              r["created_at"]))
+    files = {}
+    for a in load_attachments(db):
+        files.setdefault(a["opp_id"], []).append(a)
+    for r in rows:
+        r["attachments"] = files.get(r["id"], [])
     return rows
 
 

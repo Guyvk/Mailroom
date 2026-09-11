@@ -618,11 +618,47 @@ page by `build_app.load_opportunities()` the way reminders are.
   last sent — with **Contact card** to switch to the full contact view.
   The name link on a card still opens the contact. `OPP_FOCUS` names
   the opp; `closeContact` clears it.
-- **From the contact card to the board**: **On the board** in the
-  panel's Pipeline section switches tabs and puts the contact's name in
-  the search box, so only theirs show; clearing the box shows all. It is
-  disabled when they have none. **+ New** beside it opens the dialog
-  with them filled in.
+- **From the contact card**: **+ New** in the panel's Pipeline section
+  opens the dialog with them filled in. (An **On the board** button that
+  filtered the board to theirs was there for an hour on 2026-09-11 and
+  taken out as redundant once a card opened as itself.)
+- **No arrows on a card** (asked for 2026-09-11): dragging is the way a
+  card moves. `moveOpp` stays for the outcome prompt a drop into Closed
+  needs, and **Reopen** stays on a closed card.
+- **A discipline is a 2px line along the top of the card and nothing
+  else.** `discipline` on the opp, the contact's when empty — the same
+  rule as the organisation, in `oppDisc()`. The colour is data:
+  `DISC_COLORS` fixes the five the CRM already knows and `discColor()`
+  hashes any other name onto a palette, so a discipline typed today has
+  the same colour tomorrow without anyone assigning it. It is set as an
+  inline style, the way bucket colours are, not as a stylesheet rule
+  per name. The header's discipline select filters every column, the
+  reminders by their contact's discipline; a put-off mail whose sender
+  is not a contact of that discipline drops out.
+- **Files on an opp** (asked for 2026-09-11, "add a proposal to the
+  card"). `attachments` is its own table and the bytes live under
+  `data/attachments/<opp id>/` under a name the store chooses — the id
+  plus the extension — so a name the reader gave cannot be a path and
+  two `proposal.pdf`s cannot collide. Written through a temp file and
+  `os.replace` before the row exists. `POST /pipeline/attach` takes the
+  file as base64 in JSON like a chat export does; `GET /pipeline/file`
+  serves it back.
+  - **The kind is a closed list, `ATTACH_KINDS`, and it is the store's
+    call, not the browser's.** The file is served from the endpoint's
+    own origin, so an `.html` attachment would be a page running as the
+    endpoint; it is refused, not renamed. The served `Content-Type`
+    comes from that list and `nosniff` holds the browser to it. No CSP
+    `sandbox` on the response: it also blocks plugin content, which is
+    what the PDF viewer is.
+  - **Removing a file is the one removal in the pipeline.** A wrong PDF
+    must be removable; the row and the bytes go, the history keeps what
+    it was. It asks first.
+  - **Not backed up.** `backup.py`'s file list is an allowlist and
+    `data/attachments/` is not on it. A decision for later, not an
+    oversight to fix in passing — the CRM backup is 0.1 MB and a folder
+    of decks would change what it is.
+  - 25 MB, `MAX_ATTACH_BYTES`, mirrored as `MAX_ATTACH_MB` on the page
+    so a big file is refused before it is read.
 - **Opened from the board, the panel is about the work**: *From the
   import* and the chat drop are left out, because that view is reached
   from a card, not from the CRM. Everywhere else the panel is unchanged.

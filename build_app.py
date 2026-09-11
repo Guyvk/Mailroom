@@ -2332,6 +2332,32 @@ body.boardwide.docked .board{padding-right:min(480px,92vw)}
   gap:12px;align-items:start;padding-bottom:8px;overflow-x:auto}
 /* Dropping onto a card puts the dragged one above it. */
 .pcard.before{box-shadow:0 -3px 0 0 var(--accent)}
+/* The discipline is a 2px line along the top of the card and nothing
+   else: the colour says which part of life this is, the card stays
+   clean. The colour comes from discColor() as an inline style, the way
+   bucket colours do — it is data, not a stylesheet rule. */
+.pcard.disc{border-top-width:2px;border-top-style:solid}
+.pcard .pfiles{font-size:12.5px;color:var(--muted);margin-top:4px;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pcard .pfiles a{color:var(--accent);text-decoration:none}
+.pcard .pfiles a:hover{text-decoration:underline}
+.hsel{background:var(--surface);color:var(--ink);font:inherit;font-size:13px;
+  border:1px solid var(--border-strong);border-radius:var(--r);padding:7px 8px}
+/* Files on the opp, in the panel. */
+.att{display:flex;align-items:center;gap:8px;padding:6px 0;
+  border-bottom:1px solid var(--border);font-size:13px}
+.att:last-of-type{border-bottom:0}
+.att a{color:var(--accent);text-decoration:none;flex:1 1 auto;min-width:0;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.att a:hover{text-decoration:underline}
+.att .asz{color:var(--muted);font-family:var(--font-mono);font-size:11px;flex:none}
+.att .ax{background:none;border:0;color:var(--muted);cursor:pointer;
+  font-size:16px;line-height:1;padding:0 2px;flex:none}
+.att .ax:hover{color:var(--error)}
+.attadd{margin-top:8px;display:flex;align-items:center;gap:8px}
+.attadd .fixb{white-space:nowrap;flex:none}
+.attadd .at{font-size:12px;color:var(--muted)}
+.attadd input[type=file]{display:none}
 .pcol.over{border-color:var(--accent);background:var(--surface-high)}
 .pcard[draggable=true]{cursor:grab}
 .pcard.dragging{opacity:.45}
@@ -4556,6 +4582,49 @@ function openLastMail(id){
 const PIPELINE_URL='http://127.0.0.1:8765/pipeline';
 const PIPELINE_SAVE_URL='http://127.0.0.1:8765/pipeline/save';
 const PIPELINE_ORDER_URL='http://127.0.0.1:8765/pipeline/order';
+const PIPELINE_ATTACH_URL='http://127.0.0.1:8765/pipeline/attach';
+const PIPELINE_DETACH_URL='http://127.0.0.1:8765/pipeline/detach';
+const PIPELINE_FILE_URL='http://127.0.0.1:8765/pipeline/file';
+const MAX_ATTACH_MB=25;      /* mirrors store.MAX_ATTACH_BYTES */
+
+/* One colour per discipline, fixed for the ones the CRM already knows
+   and hashed onto a palette for any typed later, so a discipline keeps
+   its colour from one load to the next without anyone assigning it. */
+const DISC_COLORS={music:'#22d3ee', regen:'#16a34a', web3:'#a855f7',
+                   pr:'#f59e0b', pr_co:'#f97316'};
+const DISC_PALETTE=['#ef4444','#3b82f6','#ec4899','#14b8a6','#eab308',
+                    '#8b5cf6','#f43f5e','#0ea5e9'];
+function discColor(name){
+  const k=String(name||'').trim().toLowerCase();
+  if(!k) return '';
+  if(DISC_COLORS[k]) return DISC_COLORS[k];
+  let h=0; for(const ch of k) h=(h*31+ch.charCodeAt(0))>>>0;
+  return DISC_PALETTE[h%DISC_PALETTE.length];
+}
+/* The discipline on a card is the contact's unless the opp says
+   otherwise — the same rule as the organisation. */
+function oppDisc(o,c){
+  return String(o.discipline || (c&&c.discipline) || '').trim().toLowerCase();
+}
+function discsInUse(){
+  const seen=new Set(DISCIPLINES);
+  OPPS.forEach(o=>{ const d=oppDisc(o, merged(byId[o.contact_id]||{})); if(d) seen.add(d); });
+  baseContacts().forEach(c=>{ const d=String(merged(c).discipline||'').toLowerCase(); if(d) seen.add(d); });
+  return [...seen].sort();
+}
+function fillPipeDisciplines(){
+  const sel=document.getElementById('pdisc');
+  if(!sel) return;
+  const keep=sel.value;
+  sel.innerHTML='<option value="">Any discipline</option>'
+    + discsInUse().map(d=>`<option value="${esc(d)}">${esc(d)}</option>`).join('');
+  sel.value=keep;
+  if(sel.value!==keep) sel.value='';
+}
+function pipeDisc(){
+  const el=document.getElementById('pdisc');
+  return el ? el.value : '';
+}
 
 /* Mirrors store.PIPELINE_STAGES and store.OUTCOMES, in order. Keys are
    what the store validates against; the words are what the board says.
@@ -4667,9 +4736,15 @@ function remMailMatches(r,q){
 function renderPipeline(){
   const box=document.getElementById('board');
   if(!box) return;
-  const q=pipeQuery();
-  const remC=contactReminderList().filter(c=>remContactMatches(c,q));
-  const remM=remindWaitingList().filter(r=>remMailMatches(r,q));
+  fillPipeDisciplines();
+  const q=pipeQuery(), dq=pipeDisc();
+  const remC=contactReminderList().filter(c=>remContactMatches(c,q)
+    && (!dq || String(c.discipline||'').toLowerCase()===dq));
+  /* A put-off mail has no discipline of its own; with one chosen, only
+     the ones whose sender is a contact of that discipline stay. */
+  const remM=remindWaitingList().filter(r=>remMailMatches(r,q)
+    && (!dq || String((contactForAddress(r.sender)||{}).discipline||'')
+                 .toLowerCase()===dq));
   const cols=[];
   const remCards=remC.map(remContactCard).concat(remM.map(remMailCard));
   cols.push(pipeColumn('reminders','Reminders', remCards.length,
@@ -4677,13 +4752,14 @@ function renderPipeline(){
       : 'Nothing waiting. A date on a contact, or a message put off with '
         + '<b>Remind me</b>, starts here.'}</div>`));
   PIPELINE_STAGES.forEach(([s,label])=>{
-    let list=OPPS.filter(o=>o.stage===s && oppMatches(o,q));
+    let list=OPPS.filter(o=>o.stage===s && oppMatches(o,q)
+      && (!dq || oppDisc(o, merged(byId[o.contact_id]||{}))===dq));
     if(s==='closed')
       list=list.slice().sort((a,b)=>String(b.closed_at||'')
                                      .localeCompare(String(a.closed_at||'')));
     cols.push(pipeColumn(s,label, list.length,
       list.map(oppCard).join('') || `<div class="pempty">${
-        q ? 'Nothing matches.'
+        q||dq ? 'Nothing matches.'
         : s==='open' ? 'Nothing here yet. Press <b>+ New opportunity</b> '
                    + 'above, <b>Track</b> on a message, or drag a reminder in.'
         : s==='closed' ? 'Nothing closed yet.' : 'Drag a card here.'}</div>`));
@@ -4821,7 +4897,6 @@ function oppCard(o){
   const c=merged(byId[o.contact_id]||{});
   const known=!!byId[o.contact_id];
   const mid=oppMailId(o,c);
-  const idx=PIPELINE_STAGES.findIndex(x=>x[0]===o.stage);
   const closed=o.stage==='closed';
   let acts;
   if(CLOSING===o.id){
@@ -4836,19 +4911,16 @@ function oppCard(o){
       <button class="btn" onclick="openInMail('${esc(mid)}')"${mid?'':' disabled'}
         title="${mid?'Open the mail this is about':'No mail on record'}">Open mail</button>`;
   } else {
-    const prev=PIPELINE_STAGES[idx-1], next=PIPELINE_STAGES[idx+1];
-    acts=`<button class="btn" onclick="moveOpp('${esc(o.id)}','${prev?prev[0]:''}')"${
-        prev?'':' disabled'} title="${prev?'Back to '+esc(prev[1]):'First column'}"
-        >&#9664;</button>
-      <button class="btn" onclick="moveOpp('${esc(o.id)}','${next[0]}')"
-        title="${next[0]==='closed'?'Close it — won, lost or not now':'On to '+esc(next[1])}"
-        >&#9654;</button>
-      <span class="sp"></span>
+    /* No arrows: dragging is the way a card moves (asked for 2026-09-11). */
+    acts=`<span class="sp"></span>
       <button class="btn" onclick="openInMail('${esc(mid)}')"${mid?'':' disabled'}
         title="${mid?'Open the mail this is about':'No mail on record'}">Open mail</button>`;
   }
   const org=oppOrg(o,c);
-  return `<div class="pcard" data-opp="${esc(o.id)}" onclick="openOpp('${esc(o.id)}')"
+  const disc=oppDisc(o,c), dcol=discColor(disc);
+  const files=o.attachments||[];
+  return `<div class="pcard${dcol?' disc':''}" data-opp="${esc(o.id)}" onclick="openOpp('${esc(o.id)}')"
+      ${dcol?`style="border-top-color:${dcol}"`:''}${disc?` data-disc="${esc(disc)}"`:''}
       draggable="true"
       ondragstart="dragStart(event,'opp','${esc(o.id)}')" ondragend="dragEnd(event)"
       ondragover="cardOver(event)" ondragleave="cardLeave(event)"
@@ -4861,6 +4933,10 @@ function oppCard(o){
       : `<span title="This contact is no longer in the CRM">(contact gone)</span>`}</span>${
       closed?'':whenTag(o.due)}</div>
     ${org?`<div class="porg" title="${esc(org)}">${esc(org)}</div>`:''}
+    ${files.length?`<div class="pfiles" onclick="event.stopPropagation()"><a
+        href="${PIPELINE_FILE_URL}?id=${encodeURIComponent(files[0].id)}" target="_blank"
+        rel="noopener" title="${esc(files[0].name)}">${esc(files[0].name)}</a>${
+        files.length>1?` <span>+${files.length-1} more</span>`:''}</div>`:''}
     ${o.next_step&&!closed?`<div class="pnext"><b>Next</b>${esc(o.next_step)}</div>`:''}
     ${closed?`<span class="otag${o.outcome==='won'?' won':''}">${
       esc(outcomeLabel(o.outcome))} · ${esc(String(o.closed_at||'').slice(0,10))}</span>`:''}
@@ -4936,16 +5012,6 @@ function drawOppPanel(){
     'opportunity · '+stageLabel(o.stage).toLowerCase();
 }
 
-/* From the contact card to the board, showing only theirs: the search
-   box carries the name, and clearing it shows everything again. */
-function boardFor(cid){
-  const c=merged(byId[cid]||{});
-  show('pipeline');
-  const pq=document.getElementById('pq');
-  if(pq){ pq.value=contactLabel(c); }
-  renderPipeline();
-}
-
 /* From a date on a person to a record of what the date is for. The
    draft opens in the panel with the date and the last mail already on
    it; the title is the one thing only you can write. The contact's own
@@ -5017,7 +5083,8 @@ function oppContactLabel(c){
 function oppDialog(seed){
   OPP_SEED=Object.assign({contact_id:'', title:'', next_step:'', due:'',
                           notes:'', message_id:'', stage:'open',
-                          organisation:'', clearFollowUp:false}, seed||{});
+                          organisation:'', discipline:'',
+                          clearFollowUp:false}, seed||{});
   const gone=absorbed();
   OPP_PICK={};
   const opts=baseContacts().map(merged)
@@ -5038,8 +5105,18 @@ function oppDialog(seed){
          `<option value="${esc(l)}"></option>`).join('')}</datalist>
        <div class="cd">Someone in the CRM. Not there yet? Add them first.</div>
      </div>
-     ${calendarField('opp_org','Organisation',OPP_SEED.organisation,
-        seedC&&seedC.company ? seedC.company : 'Empty means the contact\'s company')}
+     <div class="calrow">
+       ${calendarField('opp_org','Organisation',OPP_SEED.organisation,
+          seedC&&seedC.company ? seedC.company : 'Empty means the contact\'s company')}
+       <div class="cf">
+         <label for="opp_disc">Discipline</label>
+         <input id="opp_disc" class="mlink" type="text" autocomplete="off"
+           list="discList2" value="${esc(OPP_SEED.discipline)}"
+           placeholder="${esc(seedC&&seedC.discipline ? seedC.discipline : 'Empty means the contact\'s')}">
+         <datalist id="discList2">${discsInUse().map(d=>
+           `<option value="${esc(d)}"></option>`).join('')}</datalist>
+       </div>
+     </div>
      ${calendarField('opp_next','Next step',OPP_SEED.next_step,
         'The one thing to do next')}
      <div class="cf">
@@ -5070,6 +5147,7 @@ function addOppFromDialog(){
   const seed=Object.assign({}, OPP_SEED, {
     title:v('opp_title').trim(), next_step:v('opp_next').trim(),
     organisation:v('opp_org').trim(),
+    discipline:v('opp_disc').trim().toLowerCase(),
     due:v('opp_due'), notes:v('opp_notes')});
   const who=v('opp_who').trim();
   const cid=OPP_PICK[who] || (who && byId[who] ? who : '');
@@ -5086,7 +5164,7 @@ function addOppFromDialog(){
     who ? who+'\nis not a contact in the CRM. Pick one from the list.'
         : 'Pick a contact from the list.', 'opp_who');
   savePipeline({contact_id:cid, title:seed.title, next_step:seed.next_step,
-                organisation:seed.organisation,
+                organisation:seed.organisation, discipline:seed.discipline,
                 due:seed.due, notes:seed.notes, message_id:seed.message_id,
                 stage:seed.stage||'open'})
     .then(o=>{
@@ -5111,11 +5189,8 @@ function oppsBlock(c){
     (a.stage==='closed')-(b.stage==='closed')
     || String(a.due||'9999').localeCompare(String(b.due||'9999')));
   let h=`<div class="fsec row">Pipeline
-    <span><button class="fixb" onclick="oppDialog({contact_id:'${esc(c.id)}'})"
-      title="A new opportunity with them">+ New</button>
-    <button class="fixb" onclick="boardFor('${esc(c.id)}')"${list.length?'':' disabled'}
-      title="${list.length?'The board, showing only theirs':'Nothing of theirs on the board yet'}"
-      >On the board</button></span></div>`;
+    <button class="fixb" onclick="oppDialog({contact_id:'${esc(c.id)}'})"
+      title="A new opportunity with them">+ New</button></div>`;
   if(!list.length)
     h+=`<div class="vempty">No opportunity with them yet.</div>`;
   h+=list.map(o=>oppEditor(o,c)).join('');
@@ -5140,10 +5215,18 @@ function oppEditor(o,c){
   return `<div class="opp${!closed&&isDue(o.due)?' due':''}" id="opp-${id}">
     <label class="ol">Name</label>
     <input value="${esc(o.title)}" onchange="editOpp('${id}','title',this.value)">
-    <label class="ol">Organisation</label>
-    <input value="${esc(o.organisation||'')}" placeholder="${esc(c.company||'None on the contact')}"
-      title="Empty means the contact's company. Set it here and it stays with this opportunity."
-      onchange="editOpp('${id}','organisation',this.value)">
+    <div class="orow">
+      <div><label class="ol">Organisation</label>
+        <input value="${esc(o.organisation||'')}" placeholder="${esc(c.company||'None on the contact')}"
+          title="Empty means the contact's company. Set it here and it stays with this opportunity."
+          onchange="editOpp('${id}','organisation',this.value)"></div>
+      <div><label class="ol">Discipline</label>
+        <input value="${esc(o.discipline||'')}" list="discList"
+          placeholder="${esc(c.discipline||'None on the contact')}"
+          title="Which part of life this is. Empty means the contact's."
+          onchange="editOpp('${id}','discipline',this.value.trim().toLowerCase())"></div>
+    </div>
+    <datalist id="discList">${discsInUse().map(d=>`<option value="${esc(d)}"></option>`).join('')}</datalist>
     <label class="ol">Next step</label>
     <input value="${esc(o.next_step||'')}" placeholder="The one thing to do next"
       onchange="editOpp('${id}','next_step',this.value)">
@@ -5162,6 +5245,21 @@ function oppEditor(o,c){
       Pick an outcome to close it.</div>`:''}
     <label class="ol">Notes</label>
     <textarea onchange="editOpp('${id}','notes',this.value)">${esc(o.notes||'')}</textarea>
+    <label class="ol">Files</label>
+    ${(o.attachments||[]).map(a=>`<div class="att">
+      <a href="${PIPELINE_FILE_URL}?id=${encodeURIComponent(a.id)}" target="_blank"
+        rel="noopener" title="Open ${esc(a.name)}">${esc(a.name)}</a>
+      <span class="asz">${esc(fileSize(a.size))}</span>
+      <button class="ax" onclick="detachFile('${esc(a.id)}','${esc(a.name)}')"
+        title="Take this file off the opportunity">&times;</button>
+    </div>`).join('')}
+    <div class="attadd">
+      <input type="file" id="attpick-${id}" onchange="attachFile('${id}',this)">
+      <button class="fixb" onclick="document.getElementById('attpick-${id}').click()"
+        >Attach a file</button>
+      <span class="at">A proposal, a quote, a deck. PDF and the usual
+        office kinds, up to ${MAX_ATTACH_MB} MB.</span>
+    </div>
     <div class="oact">
       <span class="at">${closed
         ? `Closed ${esc(String(o.closed_at||'').slice(0,10))} · ${esc(outcomeLabel(o.outcome))}`
@@ -5172,6 +5270,61 @@ function oppEditor(o,c){
         >Open mail</button>
     </div>
   </div>`;
+}
+
+function fileSize(n){
+  n=Number(n||0);
+  if(n<1024) return n+' B';
+  if(n<1024*1024) return (n/1024).toFixed(0)+' KB';
+  return (n/1024/1024).toFixed(1)+' MB';
+}
+
+/* The file goes up as base64 in JSON, the way a chat export does. The
+   store decides what kinds are allowed and how big; a refusal is shown
+   and nothing is kept. */
+function attachFile(oid,input){
+  const f=input.files&&input.files[0];
+  input.value='';
+  if(!f) return;
+  if(f.size>MAX_ATTACH_MB*1024*1024){
+    notify('Too big', f.name+'\n'+fileSize(f.size)+' — the limit is '
+      +MAX_ATTACH_MB+' MB.', {kind:'bad'});
+    return;
+  }
+  const reader=new FileReader();
+  reader.onload=()=>{
+    const b64=String(reader.result).split(',')[1]||'';
+    fetch(PIPELINE_ATTACH_URL,{method:'POST', cache:'no-store',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({id:oid, name:f.name, data_base64:b64})})
+      .then(r=>r.json().catch(()=>({})).then(d=>{
+        if(!r.ok||!d.ok) throw new Error(d.error||('HTTP '+r.status));
+        OPPS=d.opportunities||OPPS;
+        afterPipelineChange();
+        notify('Attached', f.name+'\n'+fileSize(f.size), {kind:'ok'});
+      }))
+      .catch(exc=>notify('Not attached', String(exc.message||exc), {kind:'bad'}));
+  };
+  reader.onerror=()=>notify('Not attached','The file could not be read.',{kind:'bad'});
+  reader.readAsDataURL(f);
+}
+
+function detachFile(aid,name){
+  askModal('Take this file off?',
+    `<b>${esc(name)}</b> goes; the opportunity stays. The history keeps
+     that it was here, but the file itself is not kept.`,
+    [{label:'Keep it', safe:true},
+     {label:'Remove', cls:'danger', fn:()=>{
+       fetch(PIPELINE_DETACH_URL,{method:'POST', cache:'no-store',
+           headers:{'Content-Type':'application/json'},
+           body:JSON.stringify({id:aid})})
+         .then(r=>r.json().catch(()=>({})).then(d=>{
+           if(!r.ok||!d.ok) throw new Error(d.error||('HTTP '+r.status));
+           OPPS=d.opportunities||OPPS;
+           afterPipelineChange();
+         }))
+         .catch(exc=>notify('Not removed', String(exc.message||exc), {kind:'bad'}));
+     }}]);
 }
 
 /* One field, one write. Closing is the exception: the stage is held on
@@ -6658,7 +6811,9 @@ function renderHeaderSlot(){
   if(view==='pipeline'){
     if(slot.dataset.for==='pipeline') return;
     slot.dataset.for='pipeline';
-    slot.innerHTML=`<input type="search" id="pq" class="hsearch"
+    slot.innerHTML=`<select id="pdisc" class="hsel" onchange="renderPipeline()"
+        title="Show one discipline"></select>
+      <input type="search" id="pq" class="hsearch"
         placeholder="Search…" oninput="renderPipeline()">
       <button class="btn" onclick="oppDialog({})"
         title="A piece of work that might happen. It goes into Open."
