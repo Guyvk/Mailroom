@@ -5338,7 +5338,7 @@ function oppDialog(seed){
   const who=seedC&&byId[OPP_SEED.contact_id] ? oppContactLabel(seedC) : '';
   const stage=stageLabel(OPP_SEED.stage);
   askModal('New opportunity',
-    `${calendarField('opp_title','Name',OPP_SEED.title,'What it is, in one line')}
+    `${calendarField('opp_title','Title',OPP_SEED.title,'What it is, in one line')}
      <div class="cf">
        <label for="opp_who">With</label>
        <input id="opp_who" class="mlink" type="text" autocomplete="off"
@@ -5399,7 +5399,7 @@ function addOppFromDialog(){
     const el=document.getElementById(focus); if(el) el.focus();
   };
   if(!seed.title) return complain('Say what it is',
-    'An opportunity needs a name before it goes on the board.','opp_title');
+    'An opportunity needs a title before it goes on the board.','opp_title');
   if(!cid) return complain('Who is it with?',
     who ? who+'\nis not a contact in the CRM. Pick one from the list.'
         : 'Pick a contact from the list.', 'opp_who');
@@ -5453,7 +5453,7 @@ function oppEditor(o,c){
   const mid=oppMailId(o,c);
   const id=esc(o.id);
   return `<div class="opp${!closed&&isDue(o.due)?' due':''}" id="opp-${id}">
-    <label class="ol">Name</label>
+    <label class="ol">Title</label>
     <input value="${esc(o.title)}" onchange="editOpp('${id}','title',this.value)">
     <div class="orow">
       <div><label class="ol">Organisation</label>
