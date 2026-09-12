@@ -475,6 +475,7 @@ PIPELINE_SAVE_ROUTE = "/pipeline/save"
 PIPELINE_ORDER_ROUTE = "/pipeline/order"
 PIPELINE_ATTACH_ROUTE = "/pipeline/attach"
 PIPELINE_DETACH_ROUTE = "/pipeline/detach"
+PIPELINE_DELETE_ROUTE = "/pipeline/delete"
 PIPELINE_FILE_ROUTE = "/pipeline/file"
 DISCIPLINES_ROUTE = "/settings/disciplines"
 DISCIPLINE_RENAME_ROUTE = "/settings/disciplines/rename"
@@ -1495,7 +1496,7 @@ class Handler(BaseHTTPRequestHandler):
                                CALENDAR_SKIP_ROUTE, REMIND_ROUTE,
                                PIPELINE_SAVE_ROUTE, PIPELINE_ORDER_ROUTE,
                                PIPELINE_ATTACH_ROUTE, PIPELINE_DETACH_ROUTE,
-                               DISCIPLINES_ROUTE, DISCIPLINE_RENAME_ROUTE):
+                               PIPELINE_DELETE_ROUTE, DISCIPLINES_ROUTE, DISCIPLINE_RENAME_ROUTE):
             self._send(404, {"error": "not found"}, origin)
             return
         try:
@@ -1539,6 +1540,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == PIPELINE_DETACH_ROUTE:
             self._pipeline_detach(body, origin)
+            return
+        if parsed.path == PIPELINE_DELETE_ROUTE:
+            self._pipeline_delete(body, origin)
             return
         if parsed.path == DISCIPLINES_ROUTE:
             self._disciplines_save(body, origin)
@@ -2095,8 +2099,10 @@ class Handler(BaseHTTPRequestHandler):
     #
     # An opportunity is a stored fact you typed: who, what, and the next
     # step. Writing one is real the moment it is written — there is no
-    # apply step, for the same reason a reminder has none — and nothing
-    # here deletes: a lost one is closed, with the outcome on it.
+    # apply step, for the same reason a reminder has none. A lost one is
+    # closed, with the outcome on it; a wrong one is deleted, through the
+    # one route below that asks for `confirm: true` and writes the whole
+    # row to history before it goes.
 
     def _pipeline_save(self, body, origin):
         """Create or change one opportunity."""
@@ -2195,6 +2201,28 @@ class Handler(BaseHTTPRequestHandler):
                        origin)
         except KeyError:
             self._send(404, {"error": "no such attachment"}, origin)
+        finally:
+            db.close()
+
+    def _pipeline_delete(self, body, origin):
+        """Remove one opportunity: {"id": ..., "confirm": true}. Refused
+        without the confirm, so the page's dialog is the only way in;
+        the store puts the row in history before it deletes it."""
+        if body.get("confirm") is not True:
+            self._send(400, {"error": "deleting needs confirm: true"}, origin)
+            return
+        try:
+            db = store.open_db()
+        except (OSError, sqlite3.Error) as exc:
+            self._send(503, {"error": f"cannot open the store: {exc}"}, origin)
+            return
+        try:
+            row = store.delete_opportunity(db, str(body.get("id") or ""))
+            self._send(200, {"ok": True, "deleted": row,
+                             "opportunities": store.load_opportunities(db)},
+                       origin)
+        except KeyError:
+            self._send(404, {"error": "no such opportunity"}, origin)
         finally:
             db.close()
 

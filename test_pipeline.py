@@ -13,7 +13,8 @@ promises:
   * a change is a merge over the stored row, so the page can send one
     field and the rest is untouched;
   * closing stamps `closed_at` and reopening clears it and the outcome;
-  * nothing deletes — there is no route and no store call for it;
+  * deleting is one call and one route, refused without `confirm: true`,
+    and the whole row and its files go into history before they go;
   * it is its own table, kept away from `pending`, which apply_edits.py
     clears;
   * the stage list on the page mirrors the store's, in order.
@@ -233,11 +234,30 @@ try:
 except ValueError:
     check(True, "renaming onto a name already on the list is refused")
 
-print("nothing deletes")
-check(not any(name.startswith("drop_opp") or name.startswith("delete_opp")
-              for name in dir(store)),
-      "the store has no call that removes an opportunity")
-check(len(store.load_opportunities(db)) == 5, "every row is still there")
+print("deleting")
+before = len(store.load_opportunities(db))
+gone = store.save_opportunity(db, {"contact_id": "c-9", "title": "Made by mistake"})
+gatt = store.add_attachment(db, gone["id"], "wrong.pdf", b"%PDF-1.4 oops")
+gpath = store.attachment_path(store.get_attachment(db, gatt["id"]))
+got = store.delete_opportunity(db, gone["id"])
+check(got["id"] == gone["id"] and got["title"] == "Made by mistake",
+      "delete_opportunity says what went")
+check(all(o["id"] != gone["id"] for o in store.load_opportunities(db))
+      and len(store.load_opportunities(db)) == before,
+      "and the row is gone, and no other")
+check(store.get_attachment(db, gatt["id"]) is None and not os.path.exists(gpath)
+      and not os.path.exists(os.path.dirname(gpath)),
+      "its files go with it, rows and bytes and folder")
+hist = [json.loads(r["payload"]) for r in
+        db.execute("SELECT payload FROM history WHERE action = 'opportunity:delete'")]
+check(len(hist) == 1 and hist[0]["opportunity"]["title"] == "Made by mistake"
+      and hist[0]["attachments"][0]["name"] == "wrong.pdf",
+      "the history has the whole row and the file list, written first")
+try:
+    store.delete_opportunity(db, "opp-nope")
+    check(False, "deleting a row that is not there is a KeyError")
+except KeyError:
+    check(True, "deleting a row that is not there is a KeyError")
 
 print("it is kept apart from the tables it must not join")
 store.save_pending(db, "edit", "contact-1", {"company": "Somewhere"})
@@ -348,6 +368,20 @@ try:
     check(status == 200, "the detach route removes it")
     status, data = call("GET", f"/pipeline/file?id={aid}")
     check(status == 404, "and the file route no longer serves it")
+
+    status, data = call("POST", "/pipeline/save",
+                        {"contact_id": "c-9", "title": "Route delete"})
+    del_id = data["opportunity"]["id"]
+    status, data = call("POST", "/pipeline/delete", {"id": del_id})
+    check(status == 400, "the delete route refuses without confirm: true")
+    status, data = call("POST", "/pipeline/delete", {"id": del_id, "confirm": "yes"})
+    check(status == 400, "and refuses a confirm that is not the boolean true")
+    status, data = call("POST", "/pipeline/delete", {"id": del_id, "confirm": True})
+    check(status == 200 and data.get("deleted", {}).get("id") == del_id
+          and all(o["id"] != del_id for o in data.get("opportunities", [])),
+          "with it, the row goes and the answer is the board without it")
+    status, data = call("POST", "/pipeline/delete", {"id": del_id, "confirm": True})
+    check(status == 404, "a second press is a 404, not a second delete")
 
     status, data = call("POST", "/settings/disciplines",
                         {"disciplines": [{"name": "web3", "color": "#a855f7"}]})

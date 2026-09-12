@@ -953,6 +953,42 @@ def remove_attachment(db, aid, actor="page"):
     return row
 
 
+def delete_opportunity(db, oid, actor="page"):
+    """Remove one opportunity outright (asked for 2026-09-12). Closed with
+    an outcome is still the way a lost one is put away; this is for a row
+    that should never have been made — the wrong contact, a duplicate, a
+    test. The whole row and the list of files on it go into history
+    first, so a wrong press is recoverable from the database; then the
+    attachment rows, the row, and the files on disk."""
+    oid = str(oid or "").strip()
+    got = db.execute("SELECT * FROM opportunities WHERE id = ?",
+                     (oid,)).fetchone()
+    if not got:
+        raise KeyError(oid)
+    row = dict(got)
+    files = [dict(r) for r in db.execute(
+        "SELECT * FROM attachments WHERE opp_id = ?", (oid,))]
+    with db:
+        log(db, actor, "opportunity:delete", oid,
+            {"opportunity": row,
+             "attachments": [{k: f[k] for k in ("id", "name", "size", "kind")}
+                             for f in files]})
+        db.execute("DELETE FROM attachments WHERE opp_id = ?", (oid,))
+        db.execute("DELETE FROM opportunities WHERE id = ?", (oid,))
+    for f in files:
+        try:
+            os.unlink(attachment_path(f))
+        except FileNotFoundError:
+            pass
+    try:
+        os.rmdir(os.path.join(ATTACH_DIR, oid))
+    except OSError:
+        pass
+    row["attachments"] = [{k: f[k] for k in ("id", "name", "size", "kind")}
+                          for f in files]
+    return row
+
+
 def load_attachments(db, opp_id=None):
     """The files on one opportunity, or on all of them, oldest first."""
     if opp_id is None:

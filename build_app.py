@@ -832,7 +832,7 @@ TEMPLATE = r"""<!doctype html>
   --accent:#2563eb;
   --accent-bright:#1d4ed8;
   --indigo:#2563eb;
-  --error:#ba1a1a;
+  --error:#ba1a1a;        --error-rgb:186,26,26;
 
   /* tints — low-opacity fills, per the chips/badges guidance */
   --accent-fill:rgba(37,99,235,.10);
@@ -948,7 +948,7 @@ TEMPLATE = r"""<!doctype html>
   --accent:#5b8dff;
   --accent-bright:#8ab0ff;
   --indigo:#5b8dff;
-  --error:#ffb4ab;
+  --error:#ffb4ab;        --error-rgb:255,180,171;
 
   --accent-fill:rgba(91,141,255,.16);
   --indigo-fill:rgba(91,141,255,.18);
@@ -2500,6 +2500,16 @@ body.boardwide.docked .board{padding-right:min(480px,92vw)}
 .opp .oact .sp{flex:1}
 .opp .oact .btn,.oppadd .btn{font-size:12px;padding:6px 12px;white-space:nowrap}
 .oppadd{margin-top:10px;display:flex;gap:8px;align-items:center}
+/* The one removal on a card: the whole width, outlined in red and
+   filled with nothing, so it reads as a different kind of press from
+   everything above it and is never mistaken for Open mail. */
+.opp .oppdel{display:block;width:100%;margin-top:14px;padding:9px 12px;
+  background:transparent;color:var(--error);
+  border:1.5px solid rgba(var(--error-rgb),.55);border-radius:var(--r);
+  font:inherit;font-size:13px;font-weight:500;cursor:pointer}
+.opp .oppdel:hover{background:var(--error-fill);border-color:var(--error)}
+.opp .oppdel:focus-visible{outline:none;
+  box-shadow:0 0 0 3px rgba(var(--error-rgb),.25)}
 
 /* The reminders that have already landed, under the ones that have not. */
 .rmdone{margin:16px 0 0;padding-top:12px;border-top:1px solid var(--border);
@@ -4648,6 +4658,7 @@ const PIPELINE_SAVE_URL='http://127.0.0.1:8765/pipeline/save';
 const PIPELINE_ORDER_URL='http://127.0.0.1:8765/pipeline/order';
 const PIPELINE_ATTACH_URL='http://127.0.0.1:8765/pipeline/attach';
 const PIPELINE_DETACH_URL='http://127.0.0.1:8765/pipeline/detach';
+const PIPELINE_DELETE_URL='http://127.0.0.1:8765/pipeline/delete';
 const PIPELINE_FILE_URL='http://127.0.0.1:8765/pipeline/file';
 const MAX_ATTACH_MB=25;      /* mirrors store.MAX_ATTACH_BYTES */
 
@@ -5498,6 +5509,8 @@ function oppEditor(o,c){
         title="${mid?'Open the mail this is about':'No mail on record for this'}"
         >Open mail</button>
     </div>
+    <button class="oppdel" onclick="deleteOpp('${id}')"
+      title="Remove this opportunity from the board. It asks first.">Delete opportunity</button>
   </div>`;
 }
 
@@ -5553,6 +5566,37 @@ function detachFile(aid,name){
            afterPipelineChange();
          }))
          .catch(exc=>notify('Not removed', String(exc.message||exc), {kind:'bad'}));
+     }}]);
+}
+
+/* The one removal of a whole opportunity (asked for 2026-09-12). Closed
+   with an outcome is still how a lost one is put away; this is for a row
+   that should never have been made. It asks first, the route refuses
+   without `confirm: true`, and the store writes the whole row to history
+   before it goes, so a wrong press is recoverable from the database. */
+function deleteOpp(id){
+  const o=oppById(id);
+  if(!o) return;
+  const c=byId[o.contact_id]?merged(byId[o.contact_id]):null;
+  const files=(o.attachments||[]).length;
+  askModal('Delete this opportunity?',
+    `<b>${esc(o.title||'(unnamed)')}</b>${c?' with '+esc(contactLabel(c)):''} goes
+     off the board, with its notes${files?` and ${files} file${files>1?'s':''}`:''}.
+     The history keeps what it was; nothing else is touched.
+     If it is simply over, <b>Closed</b> with an outcome keeps it readable.`,
+    [{label:'Keep it', safe:true},
+     {label:'Delete', cls:'danger', fn:()=>{
+       fetch(PIPELINE_DELETE_URL,{method:'POST', cache:'no-store',
+           headers:{'Content-Type':'application/json'},
+           body:JSON.stringify({id:id, confirm:true})})
+         .then(r=>r.json().catch(()=>({})).then(d=>{
+           if(!r.ok||!d.ok) throw new Error(d.error||('HTTP '+r.status));
+           OPPS=d.opportunities||[];
+           if(OPP_FOCUS===id) OPP_FOCUS=null;
+           afterPipelineChange();
+           notify('Deleted', (o.title||'(unnamed)')+'\nIt is off the board.', {kind:'ok'});
+         }))
+         .catch(exc=>notify('Not deleted', String(exc.message||exc), {kind:'bad'}));
      }}]);
 }
 

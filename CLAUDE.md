@@ -584,10 +584,21 @@ page by `build_app.load_opportunities()` the way reminders are.
   refused with a 400 the page shows as *Not saved*, then redraws from what
   the store holds. `OPPORTUNITY_FIELDS` is the allowlist of what a body
   may set; anything else is dropped before it can become a column.
-- **Nothing deletes.** There is no route and no store call. Dropping one
-  is Closed with an outcome — *Won*, *Lost*, *Not now* — and the row
-  stays readable; reopening clears the outcome and `closed_at` together.
-  Every write is logged to `history`.
+- **Putting one away is Closed with an outcome** — *Won*, *Lost*, *Not
+  now* — and the row stays readable; reopening clears the outcome and
+  `closed_at` together. Every write is logged to `history`.
+- **Deleting is one call and one route** (asked for 2026-09-12; there
+  was none before). It is for a row that should never have been made —
+  the wrong contact, a duplicate — not for one that is over, which the
+  dialog says. `store.delete_opportunity` writes the **whole row and the
+  list of its files** to `history` first, then removes the attachment
+  rows, the row and the bytes on disk, so a wrong press is recoverable
+  from the database. `POST /pipeline/delete` refuses anything without
+  `confirm: true`, the same gate as sending, so the page's dialog is the
+  only way in. The button is the wide red-outlined **Delete opportunity**
+  at the bottom of the card, in the opp panel and in the contact card's
+  Pipeline section alike, because `oppEditor` draws both. `--error-rgb`
+  was added for its outline — the triple, not one token per alpha.
 - **`PIPELINE_STAGES` and `OUTCOMES` are closed lists in `store.py`,
   mirrored in `build_app.py`** with the words the board uses. Not the
   sheet's old words (JOB OPPS, LEADS, PROBABLY NOT): Guy said those had a
@@ -709,9 +720,9 @@ page by `build_app.load_opportunities()` the way reminders are.
     comes from that list and `nosniff` holds the browser to it. No CSP
     `sandbox` on the response: it also blocks plugin content, which is
     what the PDF viewer is.
-  - **Removing a file is the one removal in the pipeline.** A wrong PDF
-    must be removable; the row and the bytes go, the history keeps what
-    it was. It asks first.
+  - **Removing a file was the one removal in the pipeline** until the
+    delete above (2026-09-12). A wrong PDF must be removable; the row and
+    the bytes go, the history keeps what it was. It asks first.
   - **Their own backup kind, `files`** (decided 2026-09-11), not part
     of the CRM one: the CRM is 0.1 MB and changes on every note, a folder
     of decks is tens of MB and changes when a deck lands. `--all` and
