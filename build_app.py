@@ -3754,12 +3754,19 @@ function saveRemind(row){
 }
 
 function clearRemind(id, subject, quiet){
+  const was=MAIL_LATER[id];              /* the row, for Undo to put back */
   return postRemind({id:id, clear:true})
     .then(()=>{
       render();
       if(view==='settings') renderSettings();
       if(!quiet) notify('Reminder cleared',
-        (subject||'That message')+'\nBack in the digest now.', {kind:'ok'});
+        (subject||'That message')+'\nBack in the digest now.',
+        {kind:'ok', action:was&&{label:'Undo', fn:t=>{
+          dropToast(t);
+          postRemind({id:id, date:was.date, subject:was.subject, sender:was.sender})
+            .then(()=>{ render(); if(view==='settings') renderSettings(); })
+            .catch(exc=>notify('Not put back', String(exc.message||exc), {kind:'bad'}));
+        }}});
     })
     .catch(exc=>notify('Reminder unchanged', String(exc.message||exc),
       {kind:'bad'}));
@@ -4380,7 +4387,9 @@ function dismissHealth(key){
   renderHealth();
   if(view==='settings') renderSettings();
   notify('Put away', key + ' — still in Settings, under Warnings.',
-    {kind:'ok', ms:6000});
+    {kind:'ok', ms:6000, action:{label:'Undo', fn:t=>{
+      dropToast(t); restoreHealth(key);
+    }}});
 }
 
 function restoreHealth(key){
@@ -5322,10 +5331,18 @@ function changeOppContact(oid,input){
     input.value='';
     return;
   }
+  const from=(oppById(oid)||{}).contact_id;
   savePipeline({id:oid, contact_id:cid}).then(o=>{
     current=cid; draft={}; Object.assign(draft, EDITS[cid]||{});
     drawContact();
-    notify('Moved', o.title+'\nNow with '+who+'.', {kind:'ok'});
+    notify('Moved', o.title+'\nNow with '+who+'.', {kind:'ok',
+      action:from&&byId[from]&&{label:'Undo', fn:t=>{
+        dropToast(t);
+        savePipeline({id:oid, contact_id:from}).then(()=>{
+          current=from; draft={}; Object.assign(draft, EDITS[from]||{});
+          drawContact();
+        }).catch(()=>{});
+      }}});
   }).catch(()=>{ input.value=''; });
 }
 
@@ -5409,6 +5426,9 @@ function addOppFromDialog(){
                 due:seed.due, notes:seed.notes, message_id:seed.message_id,
                 stage:seed.stage||'open'})
     .then(o=>{
+      /* Read from the contact, not the seed: Undo gives back the date
+         they actually had, which is nothing if they had nothing. */
+      const hadDate=seed.clearFollowUp ? (merged(byId[cid]||{}).follow_up||'') : '';
       if(seed.clearFollowUp){
         patchContact(cid,{follow_up:''});
         if(cid===current) delete draft.follow_up;
@@ -5418,7 +5438,18 @@ function addOppFromDialog(){
       render(); renderReminders();
       if(view==='pipeline') renderPipeline();
       if(view==='settings') renderSettings();
-      notify('On the board', o.title+'\nIn '+stageLabel(o.stage)+'.', {kind:'ok'});
+      notify('On the board', o.title+'\nIn '+stageLabel(o.stage)+'.', {kind:'ok',
+        action:{label:'Undo', fn:t=>{
+          dropToast(t);
+          postOppDelete(o.id).then(()=>{
+            if(hadDate){
+              patchContact(cid,{follow_up:hadDate});
+              if(cid===current) draft.follow_up=hadDate;
+              reindex(); renderCrm(); renderReminders();
+              if(current) drawContact();
+            }
+          }).catch(exc=>notify('Not undone', String(exc.message||exc), {kind:'bad'}));
+        }}});
     })
     .catch(()=>{});
 }
@@ -5544,7 +5575,12 @@ function attachFile(oid,input){
         if(!r.ok||!d.ok) throw new Error(d.error||('HTTP '+r.status));
         OPPS=d.opportunities||OPPS;
         afterPipelineChange();
-        notify('Attached', f.name+'\n'+fileSize(f.size), {kind:'ok'});
+        const aid=(d.attachment||{}).id;
+        notify('Attached', f.name+'\n'+fileSize(f.size), {kind:'ok',
+          action:aid&&{label:'Undo', fn:t=>{
+            dropToast(t);
+            postDetach(aid).catch(exc=>notify('Not removed', String(exc.message||exc), {kind:'bad'}));
+          }}});
       }))
       .catch(exc=>notify('Not attached', String(exc.message||exc), {kind:'bad'}));
   };
@@ -5558,16 +5594,22 @@ function detachFile(aid,name){
      that it was here, but the file itself is not kept.`,
     [{label:'Keep it', safe:true},
      {label:'Remove', cls:'danger', fn:()=>{
-       fetch(PIPELINE_DETACH_URL,{method:'POST', cache:'no-store',
-           headers:{'Content-Type':'application/json'},
-           body:JSON.stringify({id:aid})})
-         .then(r=>r.json().catch(()=>({})).then(d=>{
-           if(!r.ok||!d.ok) throw new Error(d.error||('HTTP '+r.status));
-           OPPS=d.opportunities||OPPS;
-           afterPipelineChange();
-         }))
+       postDetach(aid)
          .catch(exc=>notify('Not removed', String(exc.message||exc), {kind:'bad'}));
      }}]);
+}
+
+/* The detach call, for the dialog above and for Undo on Attached. */
+function postDetach(aid){
+  return fetch(PIPELINE_DETACH_URL,{method:'POST', cache:'no-store',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({id:aid})})
+    .then(r=>r.json().catch(()=>({})).then(d=>{
+      if(!r.ok||!d.ok) throw new Error(d.error||('HTTP '+r.status));
+      OPPS=d.opportunities||OPPS;
+      afterPipelineChange();
+      return d;
+    }));
 }
 
 /* The one removal of a whole opportunity (asked for 2026-09-12). Closed
@@ -5587,22 +5629,30 @@ function deleteOpp(id){
      If it is simply over, <b>Closed</b> with an outcome keeps it readable.`,
     [{label:'Keep it', safe:true},
      {label:'Delete', cls:'danger', fn:()=>{
-       fetch(PIPELINE_DELETE_URL,{method:'POST', cache:'no-store',
-           headers:{'Content-Type':'application/json'},
-           body:JSON.stringify({id:id, confirm:true})})
-         .then(r=>r.json().catch(()=>({})).then(d=>{
-           if(!r.ok||!d.ok) throw new Error(d.error||('HTTP '+r.status));
-           OPPS=d.opportunities||[];
-           if(OPP_FOCUS===id) OPP_FOCUS=null;
-           afterPipelineChange();
-           /* Sticky, with Undo: the one report that something went is
-              not allowed to vanish before you have read it. */
-           notify('Deleted', (o.title||'(unnamed)')+'\nIt is off the board.',
-             {kind:'ok', sticky:true,
-              action:{label:'Undo', fn:tid=>{ dropToast(tid); restoreOpp(id); }}});
-         }))
-         .catch(exc=>notify('Not deleted', String(exc.message||exc), {kind:'bad'}));
+       postOppDelete(id).then(()=>{
+         /* Sticky, with Undo: the one report that something went is
+            not allowed to vanish before you have read it. */
+         notify('Deleted', (o.title||'(unnamed)')+'\nIt is off the board.',
+           {kind:'ok', sticky:true,
+            action:{label:'Undo', fn:tid=>{ dropToast(tid); restoreOpp(id); }}});
+       }).catch(exc=>notify('Not deleted', String(exc.message||exc), {kind:'bad'}));
      }}]);
+}
+
+/* The one call that deletes, for the dialog above and for Undo on the
+   toast that reports an opp was just made. The route still wants
+   `confirm: true`; both of those are a deliberate press. */
+function postOppDelete(id){
+  return fetch(PIPELINE_DELETE_URL,{method:'POST', cache:'no-store',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({id:id, confirm:true})})
+    .then(r=>r.json().catch(()=>({})).then(d=>{
+      if(!r.ok||!d.ok) throw new Error(d.error||('HTTP '+r.status));
+      OPPS=d.opportunities||[];
+      if(OPP_FOCUS===id) OPP_FOCUS=null;
+      afterPipelineChange();
+      return d;
+    }));
 }
 
 /* Undo on the Deleted toast (asked for 2026-09-12). The store reads the
@@ -5621,7 +5671,14 @@ function restoreOpp(id){
       const lost=(back.lost_files||[]);
       notify('Restored', (back.title||'(unnamed)')+'\nBack on the board'
         +(lost.length?', without '+lost.join(', '):'')+'.',
-        {kind:lost.length?'warn':'ok'});
+        {kind:lost.length?'warn':'ok', action:{label:'Undo', fn:t=>{
+          dropToast(t);
+          postOppDelete(back.id).then(()=>{
+            notify('Deleted', (back.title||'(unnamed)')+'\nIt is off the board.',
+              {kind:'ok', sticky:true,
+               action:{label:'Undo', fn:tid=>{ dropToast(tid); restoreOpp(back.id); }}});
+          }).catch(exc=>notify('Not deleted', String(exc.message||exc), {kind:'bad'}));
+        }}});
       if(byId[back.contact_id]) openOpp(back.id);
     }))
     .catch(exc=>notify('Not restored', String(exc.message||exc), {kind:'bad', sticky:true}));

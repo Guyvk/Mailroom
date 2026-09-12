@@ -785,13 +785,14 @@ a Settings list somewhere else.
   `/pipeline/restore`, Put off → drop the reminder, Moved → the previous
   bucket, Candidate removed → the list as it was. The page never fakes it
   locally.
-- **A toast that reports a change that cannot be reversed says so
-  instead**, in words, and there are only a few of those: a mail sent
-  (`Sent`, after the undo window has passed), a mailbox marked read
-  (marking *unread* is not one of the three permitted writes), an event
-  put into Calendar.app (`calendar_app.py` can only create). Do not add
-  an Undo that widens a write module to make it possible; say what
-  cannot be taken back.
+- **A toast for a change that cannot be reversed simply has no
+  button.** Not the words "cannot be taken back" — Guy asked for those
+  to be left out (2026-09-12); the absence of the button is the message.
+  There are only a few: a mail sent (`Sent`, after the undo window), a
+  mailbox marked read (marking *unread* is not one of the three
+  permitted writes), an event put into Calendar.app (`calendar_app.py`
+  can only create). Do not add an Undo that widens a write module to
+  make it possible.
 - **A toast that carries Undo is sticky, or its timeout is the undo
   window and it says so** (the send countdown). One that vanishes in
   five seconds with the only way back on it is the mark-read toast bug
@@ -799,8 +800,10 @@ a Settings list somewhere else.
 - Error toasts (`kind:'bad'`) report that nothing changed and need no
   Undo; the Undo belongs on the success.
 
-Audited 2026-09-12; the ones still without Undo are listed in the
-session's memory note as the retrofit.
+Audited and retrofitted 2026-09-12. Still without one, each a decision
+rather than an edit: *Applied* (undo is a backup restore), *Mailbox
+added* (`roster.py` has no remove), *Renamed* discipline (the contact
+half goes through pending).
 
 ## Settings is a list and thirteen folded sections
 
