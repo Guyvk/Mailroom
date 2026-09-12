@@ -248,6 +248,9 @@ check(all(o["id"] != gone["id"] for o in store.load_opportunities(db))
 check(store.get_attachment(db, gatt["id"]) is None and not os.path.exists(gpath)
       and not os.path.exists(os.path.dirname(gpath)),
       "its files go with it, rows and bytes and folder")
+aside = os.path.join(os.environ["MAILROOM_ATTACH"], ".deleted", gone["id"],
+                     os.path.basename(gpath))
+check(os.path.isfile(aside), "but the bytes are set aside, not unlinked")
 hist = [json.loads(r["payload"]) for r in
         db.execute("SELECT payload FROM history WHERE action = 'opportunity:delete'")]
 check(len(hist) == 1 and hist[0]["opportunity"]["title"] == "Made by mistake"
@@ -258,6 +261,33 @@ try:
     check(False, "deleting a row that is not there is a KeyError")
 except KeyError:
     check(True, "deleting a row that is not there is a KeyError")
+
+print("restoring")
+back = store.restore_opportunity(db, gone["id"])
+check(back["id"] == gone["id"] and back["title"] == "Made by mistake"
+      and back["contact_id"] == "c-9" and back["stage"] == "open",
+      "restore puts the row back under its own id, every column intact")
+check(len(store.load_opportunities(db)) == before + 1, "and it is on the board")
+check(len(back["attachments"]) == 1 and back["attachments"][0]["name"] == "wrong.pdf"
+      and os.path.isfile(gpath) and not os.path.exists(aside)
+      and back["lost_files"] == [],
+      "the file row and the bytes come back with it")
+check(store.get_attachment(db, gatt["id"])["opp_id"] == gone["id"],
+      "under the same attachment id")
+try:
+    store.restore_opportunity(db, gone["id"])
+    check(False, "restoring one that is on the board already is refused")
+except ValueError:
+    check(True, "restoring one that is on the board already is refused")
+try:
+    store.restore_opportunity(db, "opp-never-deleted")
+    check(False, "restoring an id never deleted is a KeyError")
+except KeyError:
+    check(True, "restoring an id never deleted is a KeyError")
+check(any(r["action"] == "opportunity:restore" for r in
+          db.execute("SELECT action FROM history")),
+      "and the restore is in the history too")
+store.delete_opportunity(db, gone["id"])
 
 print("it is kept apart from the tables it must not join")
 store.save_pending(db, "edit", "contact-1", {"company": "Somewhere"})
@@ -382,6 +412,15 @@ try:
           "with it, the row goes and the answer is the board without it")
     status, data = call("POST", "/pipeline/delete", {"id": del_id, "confirm": True})
     check(status == 404, "a second press is a 404, not a second delete")
+    status, data = call("POST", "/pipeline/restore", {"id": del_id})
+    check(status == 200 and data.get("restored", {}).get("id") == del_id
+          and any(o["id"] == del_id for o in data.get("opportunities", [])),
+          "the restore route puts it back and answers with the board")
+    status, data = call("POST", "/pipeline/restore", {"id": del_id})
+    check(status == 400, "restoring it again is a 400")
+    status, data = call("POST", "/pipeline/restore", {"id": "opp-nope"})
+    check(status == 404, "restoring an id never deleted is a 404")
+    status, data = call("POST", "/pipeline/delete", {"id": del_id, "confirm": True})
 
     status, data = call("POST", "/settings/disciplines",
                         {"disciplines": [{"name": "web3", "color": "#a855f7"}]})

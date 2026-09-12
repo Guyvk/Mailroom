@@ -476,6 +476,7 @@ PIPELINE_ORDER_ROUTE = "/pipeline/order"
 PIPELINE_ATTACH_ROUTE = "/pipeline/attach"
 PIPELINE_DETACH_ROUTE = "/pipeline/detach"
 PIPELINE_DELETE_ROUTE = "/pipeline/delete"
+PIPELINE_RESTORE_ROUTE = "/pipeline/restore"
 PIPELINE_FILE_ROUTE = "/pipeline/file"
 DISCIPLINES_ROUTE = "/settings/disciplines"
 DISCIPLINE_RENAME_ROUTE = "/settings/disciplines/rename"
@@ -1496,7 +1497,8 @@ class Handler(BaseHTTPRequestHandler):
                                CALENDAR_SKIP_ROUTE, REMIND_ROUTE,
                                PIPELINE_SAVE_ROUTE, PIPELINE_ORDER_ROUTE,
                                PIPELINE_ATTACH_ROUTE, PIPELINE_DETACH_ROUTE,
-                               PIPELINE_DELETE_ROUTE, DISCIPLINES_ROUTE, DISCIPLINE_RENAME_ROUTE):
+                               PIPELINE_DELETE_ROUTE, PIPELINE_RESTORE_ROUTE,
+                               DISCIPLINES_ROUTE, DISCIPLINE_RENAME_ROUTE):
             self._send(404, {"error": "not found"}, origin)
             return
         try:
@@ -1543,6 +1545,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == PIPELINE_DELETE_ROUTE:
             self._pipeline_delete(body, origin)
+            return
+        if parsed.path == PIPELINE_RESTORE_ROUTE:
+            self._pipeline_restore(body, origin)
             return
         if parsed.path == DISCIPLINES_ROUTE:
             self._disciplines_save(body, origin)
@@ -2223,6 +2228,27 @@ class Handler(BaseHTTPRequestHandler):
                        origin)
         except KeyError:
             self._send(404, {"error": "no such opportunity"}, origin)
+        finally:
+            db.close()
+
+    def _pipeline_restore(self, body, origin):
+        """Put a deleted opportunity back: {"id": ...}. Undo on the toast.
+        No confirm — restoring is the safe direction — and the store
+        refuses one that is on the board already."""
+        try:
+            db = store.open_db()
+        except (OSError, sqlite3.Error) as exc:
+            self._send(503, {"error": f"cannot open the store: {exc}"}, origin)
+            return
+        try:
+            row = store.restore_opportunity(db, str(body.get("id") or ""))
+            self._send(200, {"ok": True, "restored": row,
+                             "opportunities": store.load_opportunities(db)},
+                       origin)
+        except KeyError:
+            self._send(404, {"error": "nothing deleted under that id"}, origin)
+        except ValueError as exc:
+            self._send(400, {"error": str(exc)}, origin)
         finally:
             db.close()
 

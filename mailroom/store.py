@@ -39,6 +39,7 @@ consistent even while the database is being written.
 
 import json
 import os
+import shutil
 import secrets
 import sqlite3
 from datetime import datetime
@@ -957,9 +958,10 @@ def delete_opportunity(db, oid, actor="page"):
     """Remove one opportunity outright (asked for 2026-09-12). Closed with
     an outcome is still the way a lost one is put away; this is for a row
     that should never have been made — the wrong contact, a duplicate, a
-    test. The whole row and the list of files on it go into history
-    first, so a wrong press is recoverable from the database; then the
-    attachment rows, the row, and the files on disk."""
+    test. The whole row and every attachment row go into history first,
+    and the files are set aside under ATTACH_DIR/.deleted rather than
+    unlinked, so restore_opportunity can put all of it back — Undo on the
+    toast is only honest if it brings back the files too."""
     oid = str(oid or "").strip()
     got = db.execute("SELECT * FROM opportunities WHERE id = ?",
                      (oid,)).fetchone()
@@ -970,23 +972,68 @@ def delete_opportunity(db, oid, actor="page"):
         "SELECT * FROM attachments WHERE opp_id = ?", (oid,))]
     with db:
         log(db, actor, "opportunity:delete", oid,
-            {"opportunity": row,
-             "attachments": [{k: f[k] for k in ("id", "name", "size", "kind")}
-                             for f in files]})
+            {"opportunity": row, "attachments": files})
         db.execute("DELETE FROM attachments WHERE opp_id = ?", (oid,))
         db.execute("DELETE FROM opportunities WHERE id = ?", (oid,))
-    for f in files:
-        try:
-            os.unlink(attachment_path(f))
-        except FileNotFoundError:
-            pass
-    try:
-        os.rmdir(os.path.join(ATTACH_DIR, oid))
-    except OSError:
-        pass
+    folder = os.path.join(ATTACH_DIR, oid)
+    if os.path.isdir(folder):
+        aside = os.path.join(ATTACH_DIR, ".deleted", oid)
+        os.makedirs(os.path.dirname(aside), exist_ok=True)
+        if os.path.isdir(aside):
+            shutil.rmtree(aside)
+        os.replace(folder, aside)
     row["attachments"] = [{k: f[k] for k in ("id", "name", "size", "kind")}
                           for f in files]
     return row
+
+
+def restore_opportunity(db, oid, actor="page"):
+    """Put a deleted opportunity back, from the history row its delete
+    wrote (Undo on the toast, asked for 2026-09-12). The row comes back
+    under its own id with every column it had; the attachment rows come
+    back for every file still set aside on disk. Refused if the id is on
+    the board already — restoring twice would be a second delete's worth
+    of confusion."""
+    oid = str(oid or "").strip()
+    if db.execute("SELECT 1 FROM opportunities WHERE id = ?", (oid,)).fetchone():
+        raise ValueError("that opportunity is on the board already")
+    got = db.execute(
+        "SELECT payload FROM history WHERE action = 'opportunity:delete' "
+        "AND key = ? ORDER BY at DESC, rowid DESC LIMIT 1", (oid,)).fetchone()
+    if not got:
+        raise KeyError(oid)
+    payload = json.loads(got["payload"])
+    row = payload.get("opportunity") or {}
+    files = payload.get("attachments") or []
+    cols = [r[1] for r in db.execute("PRAGMA table_info(opportunities)")]
+    fields = {k: row.get(k) for k in cols if k in row}
+    if fields.get("id") != oid:
+        raise KeyError(oid)
+    aside = os.path.join(ATTACH_DIR, ".deleted", oid)
+    folder = os.path.join(ATTACH_DIR, oid)
+    if os.path.isdir(aside) and not os.path.isdir(folder):
+        os.replace(aside, folder)
+    kept = [f for f in files
+            if os.path.isfile(os.path.join(folder, f.get("stored") or ""))]
+    acols = [r[1] for r in db.execute("PRAGMA table_info(attachments)")]
+    with db:
+        log(db, actor, "opportunity:restore", oid,
+            {"attachments": [f.get("name") for f in kept],
+             "lost": [f.get("name") for f in files if f not in kept]})
+        db.execute(
+            f"INSERT INTO opportunities ({', '.join(fields)}) "
+            f"VALUES ({', '.join('?' for _ in fields)})",
+            tuple(fields.values()))
+        for f in kept:
+            af = {k: f.get(k) for k in acols if k in f}
+            db.execute(
+                f"INSERT INTO attachments ({', '.join(af)}) "
+                f"VALUES ({', '.join('?' for _ in af)})", tuple(af.values()))
+    back = dict(db.execute("SELECT * FROM opportunities WHERE id = ?",
+                           (oid,)).fetchone())
+    back["attachments"] = load_attachments(db, oid)
+    back["lost_files"] = [f.get("name") for f in files if f not in kept]
+    return back
 
 
 def load_attachments(db, opp_id=None):

@@ -4659,6 +4659,7 @@ const PIPELINE_ORDER_URL='http://127.0.0.1:8765/pipeline/order';
 const PIPELINE_ATTACH_URL='http://127.0.0.1:8765/pipeline/attach';
 const PIPELINE_DETACH_URL='http://127.0.0.1:8765/pipeline/detach';
 const PIPELINE_DELETE_URL='http://127.0.0.1:8765/pipeline/delete';
+const PIPELINE_RESTORE_URL='http://127.0.0.1:8765/pipeline/restore';
 const PIPELINE_FILE_URL='http://127.0.0.1:8765/pipeline/file';
 const MAX_ATTACH_MB=25;      /* mirrors store.MAX_ATTACH_BYTES */
 
@@ -5594,10 +5595,36 @@ function deleteOpp(id){
            OPPS=d.opportunities||[];
            if(OPP_FOCUS===id) OPP_FOCUS=null;
            afterPipelineChange();
-           notify('Deleted', (o.title||'(unnamed)')+'\nIt is off the board.', {kind:'ok'});
+           /* Sticky, with Undo: the one report that something went is
+              not allowed to vanish before you have read it. */
+           notify('Deleted', (o.title||'(unnamed)')+'\nIt is off the board.',
+             {kind:'ok', sticky:true,
+              action:{label:'Undo', fn:tid=>{ dropToast(tid); restoreOpp(id); }}});
          }))
          .catch(exc=>notify('Not deleted', String(exc.message||exc), {kind:'bad'}));
      }}]);
+}
+
+/* Undo on the Deleted toast (asked for 2026-09-12). The store reads the
+   row back out of the history entry its delete wrote, files included
+   where they were set aside; the card is reopened so you can see it is
+   whole. */
+function restoreOpp(id){
+  fetch(PIPELINE_RESTORE_URL,{method:'POST', cache:'no-store',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({id:id})})
+    .then(r=>r.json().catch(()=>({})).then(d=>{
+      if(!r.ok||!d.ok) throw new Error(d.error||('HTTP '+r.status));
+      OPPS=d.opportunities||OPPS;
+      afterPipelineChange();
+      const back=d.restored||{};
+      const lost=(back.lost_files||[]);
+      notify('Restored', (back.title||'(unnamed)')+'\nBack on the board'
+        +(lost.length?', without '+lost.join(', '):'')+'.',
+        {kind:lost.length?'warn':'ok'});
+      if(byId[back.contact_id]) openOpp(back.id);
+    }))
+    .catch(exc=>notify('Not restored', String(exc.message||exc), {kind:'bad', sticky:true}));
 }
 
 /* One field, one write. Closing is the exception: the stage is held on

@@ -590,15 +590,26 @@ page by `build_app.load_opportunities()` the way reminders are.
 - **Deleting is one call and one route** (asked for 2026-09-12; there
   was none before). It is for a row that should never have been made —
   the wrong contact, a duplicate — not for one that is over, which the
-  dialog says. `store.delete_opportunity` writes the **whole row and the
-  list of its files** to `history` first, then removes the attachment
-  rows, the row and the bytes on disk, so a wrong press is recoverable
-  from the database. `POST /pipeline/delete` refuses anything without
-  `confirm: true`, the same gate as sending, so the page's dialog is the
-  only way in. The button is the wide red-outlined **Delete opportunity**
-  at the bottom of the card, in the opp panel and in the contact card's
-  Pipeline section alike, because `oppEditor` draws both. `--error-rgb`
-  was added for its outline — the triple, not one token per alpha.
+  dialog says. `store.delete_opportunity` writes the **whole row and
+  every attachment row** to `history` first, then removes the rows and
+  **sets the files aside** under `data/attachments/.deleted/<opp id>/`
+  rather than unlinking them. `POST /pipeline/delete` refuses anything
+  without `confirm: true`, the same gate as sending, so the page's dialog
+  is the only way in. The button is the wide red-outlined **Delete
+  opportunity** at the bottom of the card, in the opp panel and in the
+  contact card's Pipeline section alike, because `oppEditor` draws both.
+  `--error-rgb` was added for its outline — the triple, not one token
+  per alpha.
+- **The Deleted toast is sticky and carries Undo** (asked for 2026-09-12,
+  minutes after the first real delete). `store.restore_opportunity`
+  reads the row back out of the `opportunity:delete` history entry —
+  same id, every column — moves the set-aside folder back and re-inserts
+  the attachment rows for every file still there; `lost_files` names any
+  that are not, and the toast says so. `POST /pipeline/restore` needs no
+  confirm, because putting something back is the safe direction, and the
+  store refuses an id already on the board. **Nothing prunes `.deleted`**:
+  it is the reason Undo can be honest about files, and it is the size of
+  what you have deleted. The backup walks it like the rest of the folder.
 - **`PIPELINE_STAGES` and `OUTCOMES` are closed lists in `store.py`,
   mirrored in `build_app.py`** with the words the board uses. Not the
   sheet's old words (JOB OPPS, LEADS, PROBABLY NOT): Guy said those had a
