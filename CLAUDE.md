@@ -772,6 +772,36 @@ page by `build_app.load_opportunities()` the way reminders are.
 - **The search box in the header filters every column**, reminders
   included, on name, title, next step, notes, company and address.
 
+## A toast after something you did carries Undo
+
+Guy's rule, stated 2026-09-12 after the first delete needed one: **when
+a press produces a toast, the toast has an Undo button.** `notify()`
+takes `action:{label:'Undo', fn}`, and that is the shape — the same
+press that reports the change offers the way back, on the toast, not in
+a Settings list somewhere else.
+
+- **Undo means the store goes back to what it was**, through the same
+  route or an inverse one that exists for the purpose: Deleted →
+  `/pipeline/restore`, Put off → drop the reminder, Moved → the previous
+  bucket, Candidate removed → the list as it was. The page never fakes it
+  locally.
+- **A toast that reports a change that cannot be reversed says so
+  instead**, in words, and there are only a few of those: a mail sent
+  (`Sent`, after the undo window has passed), a mailbox marked read
+  (marking *unread* is not one of the three permitted writes), an event
+  put into Calendar.app (`calendar_app.py` can only create). Do not add
+  an Undo that widens a write module to make it possible; say what
+  cannot be taken back.
+- **A toast that carries Undo is sticky, or its timeout is the undo
+  window and it says so** (the send countdown). One that vanishes in
+  five seconds with the only way back on it is the mark-read toast bug
+  again.
+- Error toasts (`kind:'bad'`) report that nothing changed and need no
+  Undo; the Undo belongs on the success.
+
+Audited 2026-09-12; the ones still without Undo are listed in the
+session's memory note as the retrofit.
+
 ## Settings is a list and thirteen folded sections
 
 `renderSettings()` renders `settingsSections()` — `{id, title, badge,
