@@ -674,12 +674,14 @@ page by `build_app.load_opportunities()` the way reminders are.
 - **A card opens as itself** (asked for 2026-09-11, "the contact card
   shows up, not the opp"): `panelMode='opp'` is a third drawer mode
   beside view and edit. `drawOppPanel()` is the opp's own editor and
-  nothing else: **the contact is one line under the title** — *With*,
-  the name as a link that opens the contact card, and **Change** —
-  and **Delete opportunity** is the last thing in the card (asked for
-  2026-09-13; the contact's details had been a block *under* Delete,
-  and "first what the opp is, then the contact" is the order). No
-  company, email or phone on the opp: that is what the link is for.
+  nothing else: **the contact is a field under the title** — *With*,
+  the name in a read-only input like the fields around it, with
+  **Change** and **Contact** beside it — and **Delete opportunity** is
+  the last thing in the card (asked for 2026-09-13; the contact's
+  details had been a block *under* Delete, and "first what the opp is,
+  then the contact" is the order). No company, email or phone on the
+  opp: **Contact** is the way to those. It was a name link with Change
+  for an hour; Guy asked for a field with two buttons the same day.
   The name link on a card still opens the contact. `OPP_FOCUS` names
   the opp; `closeContact` clears it.
 - **From the contact card**: **+ New** in the panel's Pipeline section
@@ -721,10 +723,12 @@ page by `build_app.load_opportunities()` the way reminders are.
   spelling. **The list is fetched on load**, because the page is only
   rebuilt when a source file changes and a rename in the store is not
   one — the first rename showed up in the route and not on the page.
-- **The contact on an opp can be changed** — **Change** on the *With*
-  line swaps the name for a picker over the same labels as the dialog,
-  in place — because the first real opp went onto the wrong person
-  (asked for 2026-09-11). The picker matches what is typed against the name **as saved**: a contact
+- **The contact on an opp can be changed** — **Change** beside the
+  *With* field turns that same input into a picker over the same
+  labels as the dialog, filled at the press so a contact added a
+  moment ago is in it; left empty, it goes back to the name on blur —
+  because the first real opp went onto the wrong person (asked for
+  2026-09-11). The picker matches what is typed against the name **as saved**: a contact
   saved as "Fipa" is not found by typing "Fil", which is how that
   happened. `contactPickLabels()` builds the list fresh each time, so a
   contact added a moment ago is in it.
