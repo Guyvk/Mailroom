@@ -2453,7 +2453,6 @@ body.boardwide.docked .board{padding-right:min(480px,92vw)}
 /* The opp panel: the card's own fields first, the contact a link away. */
 .opp .oppwho{display:flex;gap:8px;align-items:stretch}
 .opp .oppwho input{flex:1;width:auto;min-width:0}
-.opp .oppwho input[readonly]{cursor:default}
 .opp .oppwho .btn{font-size:12px;padding:6px 12px;white-space:nowrap}
 .fsec.row{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .fsec.row .fixb{text-transform:none;letter-spacing:0;font-size:12px}
@@ -5334,37 +5333,40 @@ function changeOppContact(oid,input){
 /* The With field under the title is the way to the contact (asked for
    2026-09-13: "first what the opp is, then the contact" — and the
    details are one press away rather than a block under Delete). It
-   reads as a field like the others, with Change and Contact beside it
-   (the second shape asked for the same day). From the board the contact
-   is already `current`, so Contact only switches the drawer's mode;
-   from anywhere else it opens them. */
+   reads as a field like the others, and it *is* the picker: click in,
+   start typing another name, pick one, and the opp moves (the third
+   shape that day — a link, then a field with Change, then this). From
+   the board the contact is already `current`, so Contact only switches
+   the drawer's mode; from anywhere else it opens them. */
 function openOppContact(cid){
   if(cid===current) showContactCard(); else openContact(cid);
 }
-/* Change turns the same input into the picker: the list is filled now
-   rather than at draw time, so a contact added a moment ago is in it.
-   Leaving it empty puts the name back (oppWhoBlur); choosing one goes
-   through changeOppContact like the dialog's picker. */
-function oppChangeWho(oid,btn){
-  const line=btn.closest('.oppwho');
-  const input=line&&line.querySelector('input');
-  if(!input) return;
+/* The list is filled on focus rather than at draw time, so a contact
+   added a moment ago is in it; the name is selected so typing replaces
+   it. A pick that names a contact goes through changeOppContact, the
+   same call the dialog's picker uses; anything else — a half-typed
+   name, a stranger, nothing — is put back to who it was on blur,
+   quietly, because a field you clicked into and left is not a mistake
+   worth a toast. */
+function oppWhoFocus(oid,input){
   const list=document.getElementById('oppContacts-'+oid);
   if(list) list.innerHTML=contactPickLabels().map(l=>
     `<option value="${esc(l)}"></option>`).join('');
-  input.readOnly=false;
-  input.setAttribute('list','oppContacts-'+oid);
-  input.value='';
-  input.placeholder="Type another contact's name to move this to them";
-  input.focus();
+  input.select();
+}
+function oppWhoPick(oid,input){
+  const who=String(input.value||'').trim();
+  const cid=OPP_PICK[who];
+  if(!cid) return;
+  const o=oppById(oid);
+  if(!o || cid===o.contact_id){ input.blur(); return; }
+  if(input.dataset.moving) return;   /* a pick fires input and change both */
+  input.dataset.moving='1';
+  changeOppContact(oid,input);
 }
 function oppWhoBlur(input){
-  if(input.readOnly) return;
-  if(String(input.value||'').trim()) return;   /* onchange has it */
+  if(OPP_PICK[String(input.value||'').trim()]) return;   /* a pick; on its way */
   input.value=input.dataset.name||'';
-  input.readOnly=true;
-  input.removeAttribute('list');
-  input.placeholder='';
 }
 
 function oppDialog(seed){
@@ -5578,13 +5580,13 @@ function oppEditor(o,c){
     <input value="${esc(o.title)}" onchange="editOpp('${id}','title',this.value)">
     <label class="ol">With</label>
     <div class="oppwho">
-      <input value="${esc(contactLabel(c))}" readonly autocomplete="off"
-        data-name="${esc(contactLabel(c))}" title="Who this is with"
-        onchange="changeOppContact('${id}',this)"
+      <input value="${esc(contactLabel(c))}" autocomplete="off" spellcheck="false"
+        data-name="${esc(contactLabel(c))}" list="oppContacts-${id}"
+        title="Who this is with. Start typing another name to move it to them."
+        onfocus="oppWhoFocus('${id}',this)"
+        oninput="oppWhoPick('${id}',this)" onchange="oppWhoPick('${id}',this)"
         onblur="oppWhoBlur(this)">
       <datalist id="oppContacts-${id}"></datalist>
-      <button class="btn" onclick="oppChangeWho('${id}',this)"
-        title="Move this opportunity to another contact">Change</button>
       <button class="btn" onclick="openOppContact('${esc(c.id)}')"
         title="The whole contact: address, notes, profile">Contact</button>
     </div>
