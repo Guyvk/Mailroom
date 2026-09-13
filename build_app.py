@@ -2098,6 +2098,15 @@ details.cred[open] summary{border-bottom:1px solid var(--border);
 .cf input:focus{outline:none;border-color:var(--primary);
   box-shadow:0 0 0 3px var(--focus-ring)}
 .cf .cd{color:var(--muted);font-size:12px;margin-top:5px;line-height:1.45}
+.cf .cd a{color:var(--accent);text-decoration:none}
+.cf .cd a:hover{text-decoration:underline}
+/* The dialog's With field, the face that adds a contact: a fieldset
+   inside the form, its own fields nested one level. */
+.cf.oppnc{padding:12px 14px;border:1px solid var(--border);border-radius:var(--r);
+  background:var(--bg)}
+.cf.oppnc>label{margin-bottom:8px}
+.modal .cf.oppnc .cf{margin:0}
+.modal .cf.oppnc>.cf{margin-top:12px}
 .cf .cset{color:var(--accent);font-family:var(--font-mono);font-size:11px;
   letter-spacing:.06em;text-transform:uppercase}
 .cf .cmiss{color:var(--warn);font-family:var(--font-mono);font-size:11px;
@@ -2442,11 +2451,12 @@ body.boardwide.docked .board{padding-right:min(480px,92vw)}
 .pcard .porg{font-size:12.5px;color:var(--muted);margin-top:3px;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* The opp panel: the card's own fields first, the contact a link away. */
-.oppwith{margin-top:32px}
-.oppwith .vrow{padding:10px 0}
-.oppwith .fsec.row{margin-bottom:6px}
-.oppwith .vrow dd a{color:var(--accent);text-decoration:none}
-.oppwith .vrow dd a:hover{text-decoration:underline}
+.opp .oppwho{display:flex;gap:8px;align-items:center;margin:8px 0 2px;
+  font-size:12px;color:var(--muted)}
+.opp .oppwho a{color:var(--accent);text-decoration:none;font-size:13px;font-weight:600}
+.opp .oppwho a:hover{text-decoration:underline}
+.opp .oppwho input{flex:1;width:auto;font-size:12px;padding:5px 8px}
+.opp .oppwho .fixb{margin-left:auto}
 .fsec.row{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .fsec.row .fixb{text-transform:none;letter-spacing:0;font-size:12px}
 .pcard .pwho.pwith .pname{flex:1 1 auto;min-width:0;overflow:hidden;
@@ -5208,30 +5218,7 @@ function drawOppPanel(){
   if(!o||!base){ showContactCard(); return; }
   const c=merged(base);
   document.getElementById('dTitle').textContent=o.title||'(unnamed)';
-  const sent=c.last_sent;
-  let h=`<div class="fsec">Opportunity</div>`+oppEditor(o,c);
-  h+=`<div class="oppwith"><div class="fsec row">With
-      <button class="fixb" onclick="showContactCard()"
-        title="The whole contact: address, notes, profile">Contact card</button>
-    </div><dl style="margin:0">
-    <div class="vrow"><dt>Contact</dt><dd><a href="#"
-      onclick="showContactCard();return false;">${esc(contactLabel(c))}</a>${
-      c.job_title?` <span class="at">· ${esc(c.job_title)}</span>`:''}</dd></div>
-    ${c.company?`<div class="vrow"><dt>Company</dt><dd>${esc(c.company)}</dd></div>`:''}
-    ${c.email?`<div class="vrow"><dt>Email</dt><dd><a href="mailto:${esc(c.email)}">${
-      esc(c.email)}</a></dd></div>`:''}
-    ${c.phone?`<div class="vrow"><dt>Phone</dt><dd>${esc(c.phone)}</dd></div>`:''}
-    ${sent&&sent.id?`<div class="vrow"><dt>Last sent</dt><dd><a href="#"
-      onclick="openLastMail('${esc(c.id)}');return false;">${esc(sentWhen(sent.date))}${
-      sent.subject?' · '+esc(sent.subject):''}</a></dd></div>`:''}
-    <div class="vrow multi"><dt>Change</dt><dd>
-      <input class="mlink" list="oppContactsPanel" autocomplete="off"
-        placeholder="Type another contact's name to move this to them"
-        onchange="changeOppContact('${esc(o.id)}',this)">
-      <datalist id="oppContactsPanel">${contactPickLabels().map(l=>
-        `<option value="${esc(l)}"></option>`).join('')}</datalist>
-    </dd></div>
-    </dl></div>`;
+  const h=`<div class="fsec">Opportunity</div>`+oppEditor(o,c);
   document.getElementById('dBody').innerHTML=h;
   document.getElementById('dEdit').style.display='none';
   document.getElementById('dSave').style.display='none';
@@ -5346,26 +5333,69 @@ function changeOppContact(oid,input){
   }).catch(()=>{ input.value=''; });
 }
 
+/* The name under the title is the way to the contact (asked for
+   2026-09-13: "first what the opp is, then the contact" — and the
+   details are one press away rather than a block under Delete). From
+   the board the contact is already `current`, so this only switches the
+   drawer's mode; from anywhere else it opens them. */
+function openOppContact(cid){
+  if(cid===current) showContactCard(); else openContact(cid);
+}
+/* Change swaps the name line for the picker in place: the field is
+   rarely wanted and always was a whole block of its own. */
+function oppChangeWho(oid,btn){
+  const line=btn.closest('.oppwho');
+  if(!line) return;
+  line.innerHTML=`With
+    <input class="mlink" list="oppContacts-${esc(oid)}" autocomplete="off"
+      placeholder="Type another contact's name to move this to them"
+      onchange="changeOppContact('${esc(oid)}',this)">
+    <datalist id="oppContacts-${esc(oid)}">${contactPickLabels().map(l=>
+      `<option value="${esc(l)}"></option>`).join('')}</datalist>`;
+  const input=line.querySelector('input'); if(input) input.focus();
+}
+
 function oppDialog(seed){
   OPP_SEED=Object.assign({contact_id:'', title:'', next_step:'', due:'',
                           notes:'', message_id:'', stage:'open',
                           organisation:'', discipline:'',
+                          new_contact:null, who:'',
                           clearFollowUp:false}, seed||{});
   const opts=contactPickLabels();
   const seedC=OPP_SEED.contact_id ? merged(byId[OPP_SEED.contact_id]||{}) : null;
-  const who=seedC&&byId[OPP_SEED.contact_id] ? oppContactLabel(seedC) : '';
+  const who=seedC&&byId[OPP_SEED.contact_id] ? oppContactLabel(seedC)
+            : (OPP_SEED.who||'');
+  const nc=OPP_SEED.new_contact;
   const stage=stageLabel(OPP_SEED.stage);
+  /* Two faces of the same field: pick someone in the CRM, or add them
+     here (asked for 2026-09-13, so "add them first" stops being a trip
+     to another tab). The contact is made when the opportunity is. */
+  const withBlock = nc
+    ? `<div class="cf oppnc">
+         <label>With — a new contact</label>
+         <div class="calrow">
+           ${calendarField('opp_nc_name','Name',nc.display_name,'Their name')}
+           ${calendarField('opp_nc_email','Email',nc.email,'Their address')}
+         </div>
+         ${calendarField('opp_nc_company','Company',nc.company,'Optional')}
+         <div class="cd">Goes into the CRM as a hand-added contact, waiting on
+           Apply like any other. <a href="#" onclick="oppToggleNewContact(false);return false;"
+           >Pick someone already in the CRM instead.</a></div>
+       </div>`
+    : `<div class="cf">
+         <label for="opp_who">With</label>
+         <input id="opp_who" class="mlink" type="text" autocomplete="off"
+           spellcheck="false" list="oppContacts" value="${esc(who)}"
+           placeholder="Start typing a contact's name">
+         <datalist id="oppContacts">${opts.map(l=>
+           `<option value="${esc(l)}"></option>`).join('')}</datalist>
+         <div class="cd">Someone in the CRM. Not there yet?
+           <a href="#" onclick="oppToggleNewContact(true);return false;"
+           >Add a new contact.</a></div>
+       </div>`;
   askModal('New opportunity',
     `${calendarField('opp_title','Title',OPP_SEED.title,'What it is, in one line')}
-     <div class="cf">
-       <label for="opp_who">With</label>
-       <input id="opp_who" class="mlink" type="text" autocomplete="off"
-         spellcheck="false" list="oppContacts" value="${esc(who)}"
-         placeholder="Start typing a contact's name">
-       <datalist id="oppContacts">${opts.map(l=>
-         `<option value="${esc(l)}"></option>`).join('')}</datalist>
-       <div class="cd">Someone in the CRM. Not there yet? Add them first.</div>
-     </div>
+     ${withBlock}
      <div class="calrow">
        ${calendarField('opp_org','Organisation',OPP_SEED.organisation,
           seedC&&seedC.company ? seedC.company : 'Empty means the contact\'s company')}
@@ -5394,33 +5424,73 @@ function oppDialog(seed){
          ? ', with <b>Open mail</b> pointing at the message it came from':''}.</p>`,
     [{label:'Cancel', safe:true},
      {label:'Add', cls:'primary', fn:addOppFromDialog}], null, {roomy:true});
-  const el=document.getElementById(who?'opp_title':'opp_who');
+  const el=document.getElementById(nc ? (nc.display_name?'opp_title':'opp_nc_name')
+                                       : (who?'opp_title':'opp_who'));
   if(el) el.focus();
 }
 
-/* modalPick closes the dialog before calling this, so the values are read
-   first, then judged; a refusal reopens the dialog with them still in. */
-function addOppFromDialog(){
+/* Everything typed in the dialog, as a seed that reopens it unchanged.
+   `who` is the picker's text even when it names nobody yet, so a switch
+   between the two faces, or a refusal, never loses a half-typed name. */
+function readOppDialog(){
   const v=id=>{ const el=document.getElementById(id); return el?el.value:''; };
   const seed=Object.assign({}, OPP_SEED, {
     title:v('opp_title').trim(), next_step:v('opp_next').trim(),
     organisation:v('opp_org').trim(),
     discipline:v('opp_disc').trim(),
     due:v('opp_due'), notes:v('opp_notes')});
-  const who=v('opp_who').trim();
-  const cid=OPP_PICK[who] || (who && byId[who] ? who : '');
-  seed.contact_id=cid;
+  if(OPP_SEED.new_contact){
+    seed.new_contact={display_name:v('opp_nc_name').trim(),
+                      email:v('opp_nc_email').trim(),
+                      company:v('opp_nc_company').trim()};
+    seed.contact_id=''; seed.who='';
+  }else{
+    const who=v('opp_who').trim();
+    seed.who=who;
+    seed.contact_id=OPP_PICK[who] || (who && byId[who] ? who : '');
+  }
+  return seed;
+}
+
+function oppToggleNewContact(on){
+  const seed=readOppDialog();
+  seed.new_contact=on ? {display_name:'', email:'', company:''} : null;
+  closeModal();
+  oppDialog(seed);
+}
+
+/* modalPick closes the dialog before calling this, so the values are read
+   first, then judged; a refusal reopens the dialog with them still in. */
+function addOppFromDialog(){
+  const seed=readOppDialog();
+  const nc=seed.new_contact, who=seed.who;
+  let cid=seed.contact_id;
   const complain=(title,text,focus)=>{
     notify(title,text,{kind:'bad'});
     oppDialog(seed);
-    if(!cid && who) { const el=document.getElementById('opp_who'); if(el) el.value=who; }
     const el=document.getElementById(focus); if(el) el.focus();
   };
   if(!seed.title) return complain('Say what it is',
     'An opportunity needs a title before it goes on the board.','opp_title');
-  if(!cid) return complain('Who is it with?',
-    who ? who+'\nis not a contact in the CRM. Pick one from the list.'
-        : 'Pick a contact from the list.', 'opp_who');
+  if(nc && !nc.display_name && !nc.email) return complain('Who is it with?',
+    'A new contact needs a name or an address — one is enough.','opp_nc_name');
+  if(!nc && !cid) return complain('Who is it with?',
+    who ? who+'\nis not a contact in the CRM. Pick one from the list, or add them.'
+        : 'Pick a contact from the list, or add a new one.', 'opp_who');
+  /* The contact first, because the store wants an id. It is a proposal in
+     ADDED like one made in the CRM tab, so a refused opportunity leaves a
+     contact you can still see; Undo on either toast withdraws it. */
+  const made = nc ? makeContact(Object.assign({}, nc,
+    {match_evidence:['added with a new opportunity']})).c : null;
+  if(made) cid=made.id;
+  const withdraw=()=>{
+    if(!made) return;
+    if(oppsFor(made.id).length) return;   /* something else took them since */
+    ADDED=ADDED.filter(c=>c.id!==made.id);
+    saveJson(ADD_KEY,ADDED);
+    if(current===made.id) closeContact();
+    reindex(); renderCrm(); renderReminders();
+  };
   savePipeline({contact_id:cid, title:seed.title, next_step:seed.next_step,
                 organisation:seed.organisation, discipline:seed.discipline,
                 due:seed.due, notes:seed.notes, message_id:seed.message_id,
@@ -5438,10 +5508,12 @@ function addOppFromDialog(){
       render(); renderReminders();
       if(view==='pipeline') renderPipeline();
       if(view==='settings') renderSettings();
-      notify('On the board', o.title+'\nIn '+stageLabel(o.stage)+'.', {kind:'ok',
-        action:{label:'Undo', fn:t=>{
+      notify('On the board', o.title+'\nIn '+stageLabel(o.stage)+'.'
+        +(made ? '\n'+contactLabel(merged(made))+' was added to the CRM.' : ''),
+        {kind:'ok', action:{label:'Undo', fn:t=>{
           dropToast(t);
           postOppDelete(o.id).then(()=>{
+            withdraw();
             if(hadDate){
               patchContact(cid,{follow_up:hadDate});
               if(cid===current) draft.follow_up=hadDate;
@@ -5451,7 +5523,12 @@ function addOppFromDialog(){
           }).catch(exc=>notify('Not undone', String(exc.message||exc), {kind:'bad'}));
         }}});
     })
-    .catch(()=>{});
+    .catch(()=>{
+      if(!made) return;
+      notify('Contact added', contactLabel(merged(made))
+        +'\nis in the CRM; the opportunity was not saved.', {kind:'ok',
+        action:{label:'Undo', fn:t=>{ dropToast(t); withdraw(); }}});
+    });
 }
 
 /* ---- the panel side ---- */
@@ -5487,6 +5564,12 @@ function oppEditor(o,c){
   return `<div class="opp${!closed&&isDue(o.due)?' due':''}" id="opp-${id}">
     <label class="ol">Title</label>
     <input value="${esc(o.title)}" onchange="editOpp('${id}','title',this.value)">
+    <div class="oppwho">With
+      <a href="#" onclick="openOppContact('${esc(c.id)}');return false;"
+        title="The whole contact: address, notes, profile">${esc(contactLabel(c))}</a>
+      <button class="fixb" onclick="oppChangeWho('${id}',this)"
+        title="Move this opportunity to another contact">Change</button>
+    </div>
     <div class="orow">
       <div><label class="ol">Organisation</label>
         <input value="${esc(o.organisation||'')}" placeholder="${esc(c.company||'None on the contact')}"
@@ -8770,14 +8853,12 @@ function slugify(text){
     .replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'') || 'contact';
 }
 
-function createContact(){
-  const c=Object.assign(blankContact(), draft);
-  if(!String(c.display_name||'').trim() && !String(c.email||'').trim()){
-    askModal('Needs a name or an address',
-      'A contact with neither cannot be told apart from any other. Fill in '
-      + 'at least one.',[{label:'OK', safe:true}]);
-    return;
-  }
+/* A hand-added contact from a set of fields: an id, a place in ADDED,
+   and the index brought up to date. The panel's form and the new
+   opportunity dialog both make one this way. The caller has checked
+   there is a name or an address. */
+function makeContact(fields){
+  const c=Object.assign(blankContact(), fields);
   const label=String(c.display_name||'').trim()
     || String(c.email||'').split('@')[0];
   c.id='hand-'+slugify(label)+'-'
@@ -8786,6 +8867,18 @@ function createContact(){
   ADDED.push(c);
   const ok=saveJson(ADD_KEY,ADDED);
   reindex();
+  return {c, ok};
+}
+
+function createContact(){
+  const fields=Object.assign({}, draft);
+  if(!String(fields.display_name||'').trim() && !String(fields.email||'').trim()){
+    askModal('Needs a name or an address',
+      'A contact with neither cannot be told apart from any other. Fill in '
+      + 'at least one.',[{label:'OK', safe:true}]);
+    return;
+  }
+  const {c, ok}=makeContact(fields);
   delete byId[NEW_ID];
   current=c.id; draft={};
   panelMode='view';        /* there is something to read now */

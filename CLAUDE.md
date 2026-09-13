@@ -634,9 +634,20 @@ page by `build_app.load_opportunities()` the way reminders are.
   date. The contact is picked by name from a datalist over the CRM and
   the store gets an id, never a typed name — an opportunity cannot be
   with someone who is not a contact, and a sender not in the CRM is
-  pointed at **+ CRM** first. `modalPick` closes the dialog before the
-  handler runs, so the values are read first and a refusal reopens it
-  with them still in. The panel lists a contact's opportunities and
+  pointed at **+ CRM** first. **Or added in the dialog** (asked for
+  2026-09-13): *Add a new contact* under the picker swaps the *With*
+  field for name, email and company, and `addOppFromDialog` makes the
+  contact through `makeContact()` — the same call the CRM tab's form
+  uses, so it is a hand-added contact in `ADDED`, waiting on Apply like
+  any other — and then saves the opp against its id. Name or address,
+  one is enough, the same rule as the form. The contact is made first
+  because the store wants an id, so a refused opp leaves a contact you
+  can see; the toast says so either way and **Undo withdraws it** along
+  with the opp, unless another opp has taken them since.
+  `readOppDialog()` carries everything typed across the switch between
+  the two faces and across a refusal. `modalPick` closes the dialog
+  before the handler runs, so the values are read first and a refusal
+  reopens it with them still in. The panel lists a contact's opportunities and
   edits them; it does not have its own draft form any more.
 - **A card leads with what it is**, the contact under it, smaller, with
   the due tag on that line, and the organisation under that. A reminder
@@ -662,9 +673,13 @@ page by `build_app.load_opportunities()` the way reminders are.
   `organisation` and `rank` to a store from before them.
 - **A card opens as itself** (asked for 2026-09-11, "the contact card
   shows up, not the opp"): `panelMode='opp'` is a third drawer mode
-  beside view and edit. `drawOppPanel()` leads with the opp's own
-  editor and puts the contact under it — name, company, email, phone,
-  last sent — with **Contact card** to switch to the full contact view.
+  beside view and edit. `drawOppPanel()` is the opp's own editor and
+  nothing else: **the contact is one line under the title** — *With*,
+  the name as a link that opens the contact card, and **Change** —
+  and **Delete opportunity** is the last thing in the card (asked for
+  2026-09-13; the contact's details had been a block *under* Delete,
+  and "first what the opp is, then the contact" is the order). No
+  company, email or phone on the opp: that is what the link is for.
   The name link on a card still opens the contact. `OPP_FOCUS` names
   the opp; `closeContact` clears it.
 - **From the contact card**: **+ New** in the panel's Pipeline section
@@ -706,10 +721,10 @@ page by `build_app.load_opportunities()` the way reminders are.
   spelling. **The list is fetched on load**, because the page is only
   rebuilt when a source file changes and a rename in the store is not
   one — the first rename showed up in the route and not on the page.
-- **The contact on an opp can be changed** from the opp panel's *With*
-  block — a picker over the same labels as the dialog — because the
-  first real opp went onto the wrong person (asked for 2026-09-11). The
-  picker matches what is typed against the name **as saved**: a contact
+- **The contact on an opp can be changed** — **Change** on the *With*
+  line swaps the name for a picker over the same labels as the dialog,
+  in place — because the first real opp went onto the wrong person
+  (asked for 2026-09-11). The picker matches what is typed against the name **as saved**: a contact
   saved as "Fipa" is not found by typing "Fil", which is how that
   happened. `contactPickLabels()` builds the list fresh each time, so a
   contact added a moment ago is in it.
