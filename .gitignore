@@ -50,3 +50,5 @@ update.sh
 whatsapp_contacts_review.md
 .claude/settings.local.json
 .claude/worktrees/
+# The intake form is a source file, not a generated page.
+!intake/index.html

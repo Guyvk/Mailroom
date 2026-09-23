@@ -177,6 +177,13 @@ def main():
             else:
                 ok = False
 
+        # People who filled in the phone form. Before the build and the
+        # backup, so both see them. It exits 0 when not set up, so only a
+        # real failure counts against the run — and a failure deletes
+        # nothing, so the entries are simply collected next time.
+        pulled, _ = run("intake form", ["pull_intake.py"], 120)
+        ok = pulled and ok
+
         built, _ = run("build page", ["build_app.py"], 600)
         ok = built and ok
 

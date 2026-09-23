@@ -361,6 +361,53 @@ store holding confirmed or annotated contacts unless `--force`).
 - Tests use `MAILROOM_DB` and `MAILROOM_CONTACTS` for scratch files. **Any
   test touching the store must set both**, or it writes into real contacts.
 
+## The intake form (people adding themselves from a phone)
+
+`intake/index.html` is a one-page form a person fills in on Guy's iPhone,
+on any network (asked for 2026-09-23). It cannot reach this machine —
+`serve.py` binds 127.0.0.1 and keeps doing so — so it inserts one row into
+a **Supabase** table, `intake` (project `ncannxpmlcanpoqpsfmk`), and
+`pull_intake.py` (run by `refresh.py`, before the build) moves the rows into
+`pending` and deletes them there. Supabase is Mailroom's first cloud
+service; it holds form entries for hours, never anything from Mailroom.
+
+- **An entry is a proposal, never a contact.** It lands as kind `added`,
+  shaped like `blankContact()` with `_added`, and waits on Apply like one
+  typed by hand. A stranger's typing must not become a confirmed contact.
+- **The publishable key is public and can only insert.**
+  `supabase/intake.sql` is the whole policy: RLS on, one insert policy, and
+  every table privilege revoked from `anon` before INSERT is granted back on
+  the six typed columns. No select policy, so the form cannot read a row —
+  not even its own. Do not add one; "is this email already in your list?"
+  is a CRM lookup open to anyone holding the link.
+- **The secret key is in `.env` only** (`MAILROOM_SUPABASE_SECRET_KEY`). It
+  bypasses RLS. Never in the page, the repo or a log line.
+- **Store first, delete second.** A failure between leaves a row in both
+  places, never in neither; the contact id comes from the Supabase row id,
+  so the next pull skips it (`waiting on Apply` / `in the CRM`) rather than
+  proposing it twice — an id already in the store would jam Apply.
+- **Nothing flows out.** The only thing this machine sends Supabase is the
+  ids it is clearing. It is not an outbound path in the redaction sense.
+- The field list lives in three places — `LIMITS` in `mailroom/intake.py`,
+  `FIELDS` and the `maxlength`s in the form, the grant in the SQL — and
+  `test_intake.py` checks they agree. A flood guard in the table caps 30
+  entries per ten minutes and 500 uncollected.
+- The page is safe for any open `pending` sync: `syncChanges` only clears
+  keys in its own `SYNCED` baseline, so a row written behind it is picked
+  up on the next load, never cleared.
+- Not set up (no secret key) is a logged skip, exit 0 — the backup rule.
+- **Published from a separate public repo, `Guyvk/mailroom-intake`**, on
+  GitHub Pages at https://guyvk.github.io/mailroom-intake/ — this repo is
+  private, and Supabase will not serve HTML. `intake/index.html` here is the
+  source; after changing it, copy it there and push. It is the one `.html`
+  file `.gitignore` lets through, because it holds no mail.
+- The Supabase MCP server is in `.mcp.json`, limited to `database`, `docs`
+  and `debugging` — not `account`, which can create and delete projects.
+  The SQL went in as migration `intake` on 2026-09-23 and was probed
+  end to end: the publishable key gets 401 on read, return, update,
+  delete and a forged id; 400 on a missing contact route or an overlong
+  field.
+
 ## Bucket corrections
 
 `mailroom/classify.py` is rules, so mail lands in the wrong bucket sometimes.
