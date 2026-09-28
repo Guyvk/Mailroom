@@ -2355,6 +2355,11 @@ ul.pbul li{margin-bottom:5px}
 .wmgrid input,.wmgrid select,.wmgrid textarea{width:100%;font:inherit;
   color:var(--ink);background:var(--surface-lowest,var(--surface));
   border:1px solid var(--border);border-radius:var(--r,4px);padding:7px 9px}
+.wmgrid .wmmet{display:flex;gap:10px;align-items:flex-start;margin:0 0 10px;
+  padding:0;font:inherit;font-size:13px;letter-spacing:0;text-transform:none;
+  color:var(--muted-bright);cursor:pointer}
+.wmgrid .wmmet input{width:auto;flex:none;margin:3px 0 0;padding:0}
+.wmgrid .wmmet b{color:var(--ink);font-weight:600}
 .wmlink{display:grid;grid-template-columns:130px 1fr auto;gap:6px;margin:0 0 6px}
 .wmprev{margin-top:14px}
 .wmprev pre,.wmpre{white-space:pre-wrap;font:13px/1.5 var(--font-mono);
@@ -10626,13 +10631,11 @@ function drawWelcome(){
         oninput="welcomePreview()">${esc(w.body)}</textarea>
       <span class="wmlbl">Links</span>
       <div id="wm_links">
-        <label class="opt" style="margin:0 0 8px">
+        <label class="wmmet">
           <input type="checkbox" id="wm_met" ${w.met_link!==false?'checked':''}
-            onchange="welcomePreview()">
-          <span class="t">Where we met, first
-            <span class="d">A map pin of where the form was filled in, from
-              your phone's location. Left out for an entry with no place.</span>
-          </span>
+            onchange="welcomeLinksSave()">
+          <span><b>Where we met</b>, first — a map pin of where the form was
+            filled in. Left out for an entry with no place.</span>
         </label>${(w.links||[]).map(welcomeLinkRow).join('')}
         <button class="fixb" onclick="welcomeAddLink()">+ Add a link</button>
       </div>
@@ -10666,12 +10669,14 @@ function welcomeCloudLine(c){
 function welcomeLinkRow(l){
   return `<div class="wmlink">
     <input class="wml_label" maxlength="40" placeholder="LinkedIn"
-      value="${esc(l.label||'')}" oninput="welcomePreview()">
+      value="${esc(l.label||'')}" oninput="welcomePreview()"
+      onchange="welcomeLinksSave()">
     <input class="wml_url" maxlength="500" placeholder="https://…"
       inputmode="url" autocapitalize="off" spellcheck="false"
-      value="${esc(l.url||'')}" oninput="welcomePreview()">
+      value="${esc(l.url||'')}" oninput="welcomePreview()"
+      onchange="welcomeLinksSave()">
     <button class="fixb" title="Take this link off"
-      onclick="this.closest('.wmlink').remove();welcomePreview()">×</button>
+      onclick="this.closest('.wmlink').remove();welcomeLinksSave()">×</button>
   </div>`;
 }
 function welcomeAddLink(){
@@ -10740,6 +10745,34 @@ function welcomeSave(next, what){
     /* A switch that did not take goes back to what is stored. */
     const box=document.getElementById('wm_on');
     if(box) box.checked=WELCOME.settings.enabled;
+  });
+}
+/* Links save themselves (asked for 2026-09-28: a SoundCloud link was
+   added and never saved — Save sits under the preview, out of sight).
+   Like the switch, only the links and Where we met are sent; text
+   half-edited in the boxes above waits for Save. A link is saved once it
+   has an address; one typed without https:// gets it. A row still being
+   typed (a label, no address yet) waits. */
+function welcomeLinksSave(){
+  document.querySelectorAll('#wm_links .wml_url').forEach(u=>{
+    const v=u.value.trim();
+    if(v && !/^(https?:|mailto:)/i.test(v) && /^[\w-]+(\.[\w-]+)+/.test(v)) u.value='https://'+v;
+  });
+  welcomePreview();
+  const f=welcomeForm();
+  if(f.links.some(l=>!l.url)) return;
+  const was=WELCOME.settings||{};
+  if(JSON.stringify(was.links||[])===JSON.stringify(f.links)
+     && (was.met_link!==false)===f.met_link) return;
+  /* The save redraws the section from the store; the subject and text
+     as typed (unsaved) are put back, so they are not lost to it. */
+  const keep={wm_subj:f.subject, wm_body:f.body};
+  welcomeSave(Object.assign({}, was, {links:f.links, met_link:f.met_link}),
+              'Welcome mail links saved').then(()=>{
+    for(const [id,v] of Object.entries(keep)){
+      const el=document.getElementById(id); if(el) el.value=v;
+    }
+    welcomePreview();
   });
 }
 /* The switch acts at once, like every other switch in Settings, and

@@ -529,10 +529,18 @@ token (see **The welcome mail**).
   any failure falls back to the coordinates. Tests stub `place_name`.
 - **Record by voice** (asked for 2026-09-28): a red circle fixed at
   the bottom right, *Record* / *by voice* in two tiny rows under it. It
-  runs the phone's own speech-to-text (`webkitSpeechRecognition`; where
-  that is missing or refused it opens the box for the keyboard's mic),
-  writes what was said into **What you said** (`voice`, 2000 chars, the
-  eleventh granted column), and picks the name, email and phone out of
+  runs the phone's own speech-to-text (`webkitSpeechRecognition`) **in
+  Safari only**: iOS does not give a home-screen web app the recogniser
+  at all — found on the first real test, 2026-09-28, pulsing with no
+  microphone prompt — and Guy always opens the form from the home screen.
+  There (`HOMESCREEN`) the button opens the box with the keyboard up and
+  the keyboard's own 🎙 listens (🌐 for another language). In Safari a
+  failure asks **which language** and retries with it (`askLanguage`);
+  any other failure falls back to the keyboard. Every outcome is said in
+  the box's hint, never swallowed. What was said is also read into the
+  boxes on Add, in case the box was never left. Either way the words land
+  in **What you said** (`voice`, 2000 chars, the eleventh granted
+  column), and the form picks the name, email and phone out of
   it on the phone — into empty boxes only, lit so they are checked. The
   table's rules do not change: a name and an email or number are still
   required. On collection `intake.voice_fill()` sends the transcript to
