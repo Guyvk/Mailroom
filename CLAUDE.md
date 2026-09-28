@@ -559,6 +559,17 @@ token (see **The welcome mail**).
     the recording"), and the Mac claims and sends once it has read one.
   - The `voice` column (typed words) stays in the grant and the form
     keeps a hidden box for it; nothing on the page fills it now.
+  - **No `--prompt` for whisper, ever.** An example sentence was given
+    to steer how addresses are written; the first real recording was
+    nearly silent and whisper wrote the example back as speech — a
+    made-up number and "Luz Studio" on a contact. A mean level under
+    `SILENT_DB` (-45 dB) is refused before whisper runs, and a transcript
+    with no real words is refused after.
+  - **iOS can give a home-screen app a microphone that hears nothing**
+    (that first recording: 46 s, -49 dB, a few clicks). The form shows a
+    live level meter, says so after four seconds of nothing, and will not
+    attach a recording that never passed `HEARD` — *Try again* restarts
+    the microphone from scratch.
   - **The address is read on the Mac, not by the model** (`spoken_email`):
     redaction takes addresses out of every prompt, and here the address
     is the one thing the person meant Guy to have. Found on the first

@@ -14,6 +14,7 @@ failure here never loses what someone said.
 """
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -27,10 +28,14 @@ MODEL_NAME = "ggml-small.bin"
 MODEL_URL = ("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/"
              + MODEL_NAME)
 TIMEOUT = 300
-# Nudges the recogniser towards what people say into this form: it writes
-# addresses and numbers the way they are meant rather than as prose.
-PROMPT = ("My name is Ana Costa, my email is ana.costa@example.com, "
-          "my number is +31 6 1234 5678, and I work at Luz Studio.")
+# No --prompt. There was one — an example sentence to steer how addresses
+# are written — and on the first real recording, which was nearly silent,
+# whisper wrote the example back as if it had been said: a made-up number
+# and "Luz Studio" on a contact (2026-09-28). Nothing it could invent is
+# worth that. Near-silence is caught before whisper runs instead.
+# Mean loudness below this is a recording with nobody speaking in it
+# (the real speech tested here sits around -20 to -30 dB).
+SILENT_DB = -45.0
 
 EXTENSIONS = {"audio/mp4": ".m4a", "audio/x-m4a": ".m4a", "audio/aac": ".aac",
               "audio/webm": ".webm", "audio/ogg": ".ogg", "audio/mpeg": ".mp3",
@@ -85,12 +90,15 @@ def transcribe(data, mime):
         if conv.returncode != 0 or not os.path.exists(wav):
             raise TranscribeError("the recording could not be opened: "
                                   + (conv.stderr or "").strip()[-200:])
+        level = _mean_db(wav)
+        if level is not None and level < SILENT_DB:
+            raise TranscribeError(f"the recording is almost silent "
+                                  f"({level:.0f} dB) — nobody could be heard")
         out = os.path.join(tmp, "out")
         run = subprocess.run(
             [_tool("whisper-cli"), "-m", model_path(), "-f", wav,
              "-l", "auto", "-nt", "-np", "-otxt", "-of", out,
-             "-t", str(max(1, min(8, os.cpu_count() or 4))),
-             "--prompt", PROMPT],
+             "-t", str(max(1, min(8, os.cpu_count() or 4)))],
             capture_output=True, text=True, timeout=TIMEOUT)
         if run.returncode != 0 or not os.path.exists(out + ".txt"):
             raise TranscribeError("whisper.cpp could not read it: "
@@ -99,4 +107,17 @@ def transcribe(data, mime):
             text = " ".join(handle.read().split())
     if not text or text.lower() in ("[blank_audio]", "[silence]"):
         raise TranscribeError("nothing was said in the recording")
+    # What whisper writes for noise: symbols, no words.
+    if sum(ch.isalpha() and ch.isascii() or ch.isdigit() for ch in text) < 6 \
+            or not re.search(r"[A-Za-zÀ-ÿ]{2,}", text):
+        raise TranscribeError("no words could be made out in the recording")
     return text
+
+
+def _mean_db(wav):
+    """The recording's mean loudness in dB, from ffmpeg, or None."""
+    run = subprocess.run(
+        [_tool("ffmpeg"), "-nostdin", "-i", wav, "-af", "volumedetect",
+         "-f", "null", "-"], capture_output=True, text=True, timeout=60)
+    m = re.search(r"mean_volume:\s*(-?[\d.]+) dB", run.stderr or "")
+    return float(m.group(1)) if m else None
