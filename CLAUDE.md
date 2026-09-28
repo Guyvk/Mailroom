@@ -546,7 +546,7 @@ token (see **The welcome mail**).
   without a person confirming it**; never give whisper a `--prompt` (on
   near-silence it wrote the example back as speech); iOS mutes a
   home-screen app's microphone after a change of address or a second
-  getUserMedia. Two recordings from the tests are in `data/voice/`.
+  getUserMedia.
 - **A loose catch-up date lands on the nearest Monday** (asked for
   2026-09-28): the form's Next week / In a month / In 3 months buttons
   go to the closest Monday (`monday()`), never today or earlier; a date
