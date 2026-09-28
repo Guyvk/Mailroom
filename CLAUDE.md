@@ -569,7 +569,24 @@ token (see **The welcome mail**).
     (that first recording: 46 s, -49 dB, a few clicks). The form shows a
     live level meter, says so after four seconds of nothing, and will not
     attach a recording that never passed `HEARD` — *Try again* restarts
-    the microphone from scratch.
+    the microphone from scratch. Then, from WebKit's bug list: a
+    home-screen app's microphone goes mute after **a change of address**
+    (bug 212040 — the self-update used to reload into `?v=`, so it now
+    refreshes the cache entry and reloads in place) and after **a second
+    getUserMedia** (so one stream, `MIC`, is kept while the page is in
+    front and released when it goes to the background). The form also
+    sets `navigator.audioSession.type = 'play-and-record'` where Safari
+    has it. If the home-screen app still gives silence, the form says to
+    record in Safari, where it was confirmed working on 2026-09-28.
+  - **A spoken address is never welcomed.** The welcome goes to a typed
+    address only — the rule it was agreed on. On 2026-09-28 a recording
+    of "spacekadettinspace at gmail dot com" was heard as "basically in
+    space@gmail.com" and the Mac mailed that stranger; spoken-only entries
+    are now recorded as skipped ("the address was spoken, not typed") and
+    kept for Guy to welcome by hand. `test_welcome.py`.
+  - The meter is in dB (-60 empty, -20 full; -45 counts as heard); at
+    first it read raw amplitude and needed shouting. A white square sits
+    in the pulsing button while recording.
   - **The address is read on the Mac, not by the model** (`spoken_email`):
     redaction takes addresses out of every prompt, and here the address
     is the one thing the person meant Guy to have. Found on the first

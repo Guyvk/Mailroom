@@ -624,6 +624,18 @@ def pull(db=None, http=requests):
                 if entry:
                     entry["welcome"] = got
                 continue
+            elif status is None and entry and welcome_on \
+                    and not str(row.get("email") or "").strip():
+                # Only a typed address is ever welcomed — the rule the
+                # welcome was agreed on. One heard in a recording is a
+                # reading, and on 2026-09-28 a misheard one ("basically in
+                # space@gmail.com" for spacekadettinspace@) was mailed.
+                # The entry is kept; Guy welcomes them by hand if at all.
+                got = {"status": "skipped",
+                       "detail": "the address was spoken, not typed"}
+                welcome.record(db, contact.get("email") or "", contact["id"],
+                               welcome.load(db).get("account"), "skipped",
+                               got["detail"])
             elif status is None and entry and welcome_on:
                 claim = claim_row(url, secret, rid, http=http)
                 if claim is False:
