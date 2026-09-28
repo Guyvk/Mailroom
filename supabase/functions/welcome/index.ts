@@ -211,7 +211,9 @@ Deno.serve(async (req) => {
     const met = metUrl(row.latitude, row.longitude);
     const plain = fill(t.body_plain, row.name, false, met);
     const html = t.body_html ? fill(t.body_html, row.name, true, met) : null;
-    const raw = b64(mime(t, email, plain, html))
+    // The subject takes the placeholders too (2026-09-28), plain-filled.
+    const subject = fill(String(t.subject ?? ""), row.name, false, null);
+    const raw = b64(mime({ ...t, subject }, email, plain, html))
       .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
     const r = await fetch(
       "https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {

@@ -10662,7 +10662,7 @@ function drawWelcome(){
   box.innerHTML=`
     <p>When someone adds themselves with the form on your phone, they get
        this back from you: thanks for connecting, your words, and where
-       else to find you. <code>{first_name}</code> is replaced with theirs.</p>
+       else to find you. <code>{first_name}</code> is replaced with theirs, in the subject too — the first word of the name they typed.</p>
     <div class="opt">
       <input type="checkbox" id="wm_on" ${w.enabled?'checked':''}
         onchange="welcomeSwitch(this.checked)">
@@ -10822,7 +10822,8 @@ function welcomePreview(){
   if(!pre) return;
   const w=welcomeForm();
   const acct=(WELCOME.accounts||[]).find(a=>a.key===w.account)||{};
-  pre.textContent='From: '+(acct.address||w.account)+'\nSubject: '+w.subject
+  pre.textContent='From: '+(acct.address||w.account)+'\nSubject: '
+    +String(w.subject||'').split('{first_name}').join('Ana').split('{name}').join('Ana Sousa')
     +'\n\n'+welcomeText(w,'Ana Sousa',
       'https://www.google.com/maps/search/?api=1&query=38.00313,-8.55946');
 }

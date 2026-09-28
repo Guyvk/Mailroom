@@ -409,6 +409,15 @@ pl, _ht = welcome.rendered(mid)
 check(pl.splitlines().index("{where_we_met}") > 0,
       "and the cloud's marker sits in the same place")
 
+subj, _b = welcome.compose(dict(welcome.validate(SETTINGS, ROSTER),
+                                 subject="{first_name}, good to meet you"),
+                            "Rosanna  Lopes [x](y)")
+check(subj == "Rosanna, good to meet you",
+      "the subject can start with their first name: the first word they typed")
+fnsrc = open(os.path.join(ROOT, "supabase", "functions", "welcome", "index.ts")).read()
+check('fill(String(t.subject ?? ""), row.name, false, null)' in fnsrc,
+      "and the cloud fills the subject the same way")
+
 if failures:
     print(f"\n{len(failures)} failure(s)")
     sys.exit(1)

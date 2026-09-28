@@ -96,6 +96,12 @@ was quietly incomplete: see **Filing the sent copy** below.
     address is ever linked. **Deploy the function before pushing a
     template that carries a new marker**, or the old function sends it
     literally. Send me a test carries a sample pin (Dam Square).
+  - **The subject takes `{first_name}` too** (2026-09-28: Guy's answer
+    to "[Test]" on test mails was no — start with the first name
+    instead). It is "{first_name}, good to meet you"; the first word of
+    the typed name, cleaned by `safe_name`, filled by `compose()` and by
+    the function's `fill()`. Deploy the function before pushing a subject
+    with a placeholder, as with Where we met.
   - **The sender has a name** (2026-09-28): `MAILROOM_FROM_NAME` in
     `.env` ("Guy van Koolwijk"), pushed into `welcome_template.from_name`
     with the template. It was unset until then, so every welcome *and

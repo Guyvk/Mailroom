@@ -220,7 +220,12 @@ def compose(settings, name, met_url=None):
     lines = _link_lines(settings, met_url)
     if lines:
         body += "\n\n" + "\n".join(lines)
-    return settings["subject"], body
+    # The subject takes the same two placeholders (2026-09-28: "can start
+    # with the first name"). safe_name is one line, so it cannot break
+    # the header.
+    subject = (settings["subject"].replace("{first_name}", first)
+               .replace("{name}", safe_name(name) or first))
+    return subject, body
 
 
 def build(settings, account, to_address, name, met_url=None):
