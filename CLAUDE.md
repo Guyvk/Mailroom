@@ -602,6 +602,12 @@ token (see **The welcome mail**).
   private, and Supabase will not serve HTML. `intake/index.html` here is the
   source; after changing it, copy it there and push. It is the one `.html`
   file `.gitignore` lets through, because it holds no mail.
+  **Bump `VERSION` in the form on every publish.** A home-screen app
+  keeps the last copy it loaded, so the form fetches itself past the
+  cache on opening and reloads into a newer `VERSION` (never over typing
+  or a recording) — 2026-09-28, after the red button went on opening the
+  keyboard an hour after that code was gone. `connect-src 'self'` is
+  there for that one fetch.
 - The Supabase MCP server is in `.mcp.json`, limited to `database`, `docs`
   and `debugging` — not `account`, which can create and delete projects.
   The SQL went in as migration `intake` on 2026-09-23 and was probed
