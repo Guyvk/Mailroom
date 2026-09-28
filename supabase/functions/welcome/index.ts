@@ -59,14 +59,16 @@ const escapeHtml = (s: string) =>
 
 // "Where we met" (2026-09-28): the Mac leaves MET_MARK on its own line
 // where the pin goes. With a position on the row it becomes the link —
-// the same address intake.maps_link writes into the contact's notes —
+// the same point intake.maps_link writes into the contact's links —
 // and without one the line goes, so no label ever points nowhere.
 export const MET_MARK = "{where_we_met}";
 export function metUrl(lat: unknown, lon: unknown): string | null {
   const a = Number(lat), o = Number(lon);
   if (lat == null || lon == null || !Number.isFinite(a) || !Number.isFinite(o)) return null;
   if (Math.abs(a) > 90 || Math.abs(o) > 180) return null;
-  return `https://maps.apple.com/?ll=${a.toFixed(5)},${o.toFixed(5)}&q=Where%20we%20met`;
+  // Google Maps (2026-09-28): opens on any phone; the contact's own
+  // notes keep the Apple pin, and the card's button also goes to Google.
+  return `https://www.google.com/maps/search/?api=1&query=${a.toFixed(5)},${o.toFixed(5)}`;
 }
 
 export function fill(template: string, name: unknown, html: boolean,

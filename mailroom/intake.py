@@ -55,6 +55,7 @@ LOCATION = ("latitude", "longitude", "accuracy_m")
 AUDIO = ("audio", "audio_type")
 # Every column the form may write, in the order the grant names them.
 FIELDS = tuple(LIMITS) + ("follow_up",) + LOCATION + AUDIO
+NOTE_URL = re.compile(r"\b(?:https?://|www\.)[^\s<>\"'()]+[^\s<>\"'().,;:!?]", re.I)
 EMAIL_SHAPE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 # How far ahead a catch-up date may be; the table's trigger says the same.
 MAX_AHEAD_DAYS = 1095
@@ -237,6 +238,14 @@ def to_contact(row, place=None):
         links.append(maps_link(lat, lon))
     note += "."
     if f["note"]:
+        # A web address in the note goes to Links, the way the page moves
+        # one typed into notes (2026-09-28); the words stay.
+        for url in NOTE_URL.findall(f["note"]):
+            full = url if url.lower().startswith("http") else "https://" + url
+            if full not in links:
+                links.append(full)
+        f["note"] = re.sub(r"[ \t]{2,}", " ", NOTE_URL.sub("", f["note"])).strip()
+    if f["note"]:
         note += "\n\n" + f["note"]
     if f["voice"]:
         # Kept word for word: what the model makes of it below is a
@@ -289,10 +298,13 @@ Reply with ONLY a JSON object, no prose and no code fence:
   "company": "the company or organisation they work for or run",
   "job_title": "what they do, in a few words",
   "follow_up": "YYYY-MM-DD if they said when to catch up, else empty",
+  "follow_up_exact": true if they named a specific day, false if it was loose ("next month"),
   "note": "anything else they said that is worth remembering, in one or two plain lines"}}
 
 Rules:
 - Use only what they said. Leave a field empty rather than guess.
+- A time to catch up said in words ("next month", "in two weeks", "after
+  the summer") becomes a date counted from today.
 - Speech-to-text writes addresses as words: "ana at gmail dot com" is
   ana@gmail.com. Put it back together.
 - Some text may read [REDACTED:something]. Never repeat those markers.
@@ -311,6 +323,32 @@ def build_voice_prompt(transcript, today=None):
                                transcript=text)
 
 
+def spoken_email(text):
+    """The address in what was said, read here rather than by the model:
+    redaction takes addresses out of the prompt (it exists for secrets in
+    mail), and this is the one thing the person wanted Guy to have.
+    whisper usually writes it properly; "ana at luz dot pt" is put back."""
+    t = " " + str(text or "").lower() + " "
+    t = re.sub(r"\s+(?:at|apenstaartje|arroba)\s+", "@", t)
+    t = re.sub(r"\s+(?:dot|punt|ponto|punto)\s+", ".", t)
+    m = re.search(r"[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}", t)
+    email = m.group(0).rstrip(".") if m else ""
+    return email if EMAIL_SHAPE.match(email) else ""
+
+
+def nearest_monday(day, today=None):
+    """A loosely said date, moved to the closest Monday (asked for
+    2026-09-28: "next month", "in a few weeks" all land on a Monday, the
+    day Guy works through who to follow up). Never today or earlier."""
+    today = today or dt.date.today()
+    back = day.weekday()                       # Monday is 0
+    day = day - dt.timedelta(days=back) if back <= 3 \
+        else day + dt.timedelta(days=7 - back)
+    while day <= today:
+        day += dt.timedelta(days=7)
+    return day
+
+
 def voice_fill(contact, transcript, call=None, today=None):
     """Fill the empty fields of `contact` from what the person said.
 
@@ -320,6 +358,12 @@ def voice_fill(contact, transcript, call=None, today=None):
     """
     if not str(transcript or "").strip():
         return []
+    early = []
+    if not contact.get("email"):
+        found = spoken_email(transcript)
+        if found:
+            contact["email"] = found
+            early.append("email")
     if call is None:
         def call(prompt):
             sys.path.insert(0, ROOT)
@@ -330,13 +374,13 @@ def voice_fill(contact, transcript, call=None, today=None):
     try:
         answer = call(build_voice_prompt(transcript, today=today))
     except Exception:                            # noqa: BLE001 — see above
-        return []
+        return early
     if not isinstance(answer, dict):
-        return []
+        return early
     got = {k: str(answer.get(k) or "").replace("[REDACTED:", "")
            for k in ("name", "email", "phone", "company", "job_title",
                      "follow_up", "note")}
-    filled = []
+    filled = list(early)
 
     def put(key, value):
         if value and not contact.get(key):
@@ -352,7 +396,11 @@ def voice_fill(contact, transcript, call=None, today=None):
         filled.append("phone")
     put("company", _clean(got["company"], LIMITS["company"]))
     put("job_title", _clean(got["job_title"], LIMITS["job_title"]))
-    put("follow_up", clean_date(got["follow_up"], today=today))
+    when = clean_date(got["follow_up"], today=today)
+    if when and answer.get("follow_up_exact") is not True:
+        when = clean_date(nearest_monday(dt.date.fromisoformat(when), today)
+                          .isoformat(), today=today)
+    put("follow_up", when)
     extra = _clean(got["note"], 400)
     if extra:
         contact["notes"] = (contact.get("notes") or "") + \

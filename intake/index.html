@@ -134,7 +134,7 @@
     box-shadow:0 2px 10px var(--rec-ring); display:flex; align-items:center; justify-content:center}
   .rec .rl{font:600 10px/1.15 var(--font-body); letter-spacing:.02em; text-align:center;
     color:var(--muted-bright)}
-  .rec.on .dot{animation:pulse 1.2s ease-in-out infinite}
+  .rec.on .dot{animation:pulse 2.4s ease-in-out infinite}
   @keyframes pulse{0%,100%{box-shadow:0 0 0 0 var(--rec-ring)} 50%{box-shadow:0 0 0 14px transparent}}
   @media (prefers-reduced-motion: reduce){ .rec.on .dot{animation:none; box-shadow:0 0 0 6px var(--rec-ring)} }
   .said{border:1px solid var(--rec); border-radius:var(--r); padding:12px; margin:0 0 16px}
@@ -316,6 +316,15 @@ phone.addEventListener('input', showSaved);
 const today = () => { const t = new Date(); t.setHours(12,0,0,0); return t; };
 const iso = d => d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0')
   + '-' + String(d.getDate()).padStart(2,'0');
+/* A loose "next week" or "in a month" lands on the nearest Monday
+   (2026-09-28), the same rule the Mac applies to a spoken one
+   (intake.nearest_monday). A date picked in the calendar is kept. */
+function monday(d){
+  const back = (d.getDay() + 6) % 7;          // Monday is 0
+  const out = new Date(d.getTime() + (back <= 3 ? -back : 7 - back)*864e5);
+  while(out <= today()) out.setDate(out.getDate() + 7);
+  return out;
+}
 const when = $('follow_up');
 when.min = iso(today());
 when.max = iso(new Date(today().getTime() + MAX_AHEAD_DAYS*864e5));
@@ -336,7 +345,7 @@ function showPick(fromCalendar){
 document.querySelectorAll('.chip').forEach(b => b.addEventListener('click', () => {
   const on = b.getAttribute('aria-pressed') === 'true';
   document.querySelectorAll('.chip').forEach(x => x.setAttribute('aria-pressed','false'));
-  when.value = on ? '' : iso(new Date(today().getTime() + Number(b.dataset.days)*864e5));
+  when.value = on ? '' : iso(monday(new Date(today().getTime() + Number(b.dataset.days)*864e5)));
   if(!on) b.setAttribute('aria-pressed','true');
   showPick(false);
 }));

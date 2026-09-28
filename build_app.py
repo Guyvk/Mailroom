@@ -9048,7 +9048,7 @@ function viewFields(c){
       onclick="setContactReminder('')">Clear</button>`:''}
     <span class="at">${esc(reminderHint(c.follow_up))}</span>
   </div>`, 'multi');
-  if(c.notes) row('Notes', esc(c.notes).replace(/\n/g,'<br>'),'multi');
+  if(c.notes) row('Notes', linkifyNotes(c.notes),'multi');
 
   h += rows.length ? `<dl style="margin:0">${rows.join('')}</dl>`
     : '<div class="vempty">Nothing recorded yet beyond the name. '
@@ -9397,6 +9397,7 @@ function makeContact(fields){
 
 function createContact(){
   const fields=Object.assign({}, draft);
+  notesToLinks(fields, {});
   if(!String(fields.display_name||'').trim() && !String(fields.email||'').trim()){
     askModal('Needs a name or an address',
       'A contact with neither cannot be told apart from any other. Fill in '
@@ -9413,9 +9414,35 @@ function createContact(){
     + 'in memory only and will be lost on reload.',[{label:'OK', safe:true}]);
 }
 
+/* A web address typed into the notes belongs in Links (asked for
+   2026-09-28: "URLs added to the notes should become clickable and
+   cut/pasted to links"). On save, each one moves: out of the notes, onto
+   the end of the links, once. The rest of the note stays as typed. */
+const NOTE_URL=/\b(?:https?:\/\/|www\.)[^\s<>"'()]+[^\s<>"'().,;:!?]/gi;
+function notesToLinks(fields, base){
+  if(typeof fields.notes!=='string') return;
+  const found=fields.notes.match(NOTE_URL);
+  if(!found) return;
+  const urls=found.map(u=>/^www\./i.test(u)?'https://'+u:u);
+  const had=Array.isArray(fields.links)?fields.links
+    :(Array.isArray(base&&base.links)?base.links:[]);
+  fields.links=uniq(had.concat(urls));
+  fields.notes=fields.notes.replace(NOTE_URL,'')
+    .replace(/[ \t]+\n/g,'\n').replace(/\n{3,}/g,'\n\n')
+    .replace(/[ \t]{2,}/g,' ').trim();
+}
+/* Notes as shown: any address still in them (from before the move on
+   save existed) is a link you can press. */
+function linkifyNotes(text){
+  return esc(text).replace(/\b(?:https?:\/\/|www\.)[^\s<>"'()]+[^\s<>"'().,;:!?]/gi,
+    u=>`<a href="${/^www\./i.test(u)?'https://'+u:u}" target="_blank" rel="noopener">${u}</a>`)
+    .replace(/\n/g,'<br>');
+}
+
 function saveContact(){
   if(current===NEW_ID){ createContact(); return; }
   if(!Object.keys(draft).length) return;
+  notesToLinks(draft, merged(byId[current]));
   /* An added contact is stored whole, not as a diff against a build-time
      record that does not exist. */
   const existing=ADDED.find(c=>c.id===current);
@@ -10797,7 +10824,7 @@ function welcomePreview(){
   const acct=(WELCOME.accounts||[]).find(a=>a.key===w.account)||{};
   pre.textContent='From: '+(acct.address||w.account)+'\nSubject: '+w.subject
     +'\n\n'+welcomeText(w,'Ana Sousa',
-      'https://maps.apple.com/?ll=38.00313,-8.55946&q=Where%20we%20met');
+      'https://www.google.com/maps/search/?api=1&query=38.00313,-8.55946');
 }
 
 function welcomePost(settings){

@@ -173,6 +173,16 @@ def first_name(name):
 MET_MARK = "{where_we_met}"
 MET_LABEL = "Where we met"
 MAPS_PREFIX = "https://maps.apple.com/?ll="
+# What the mail links to: Google Maps at the same point (2026-09-28),
+# which opens on any phone. Built from the two numbers only.
+GOOGLE_MAPS = "https://www.google.com/maps/search/?api=1&query="
+
+
+def google_pin(url):
+    """The Google Maps address for an intake pin, or None."""
+    m = re.match(r"^https://maps\.apple\.com/\?ll=(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)",
+                 str(url or ""))
+    return f"{GOOGLE_MAPS}{m.group(1)},{m.group(2)}" if m else None
 
 
 def _link_lines(settings, met_url=None, keep_mark=False):
@@ -182,8 +192,8 @@ def _link_lines(settings, met_url=None, keep_mark=False):
     if settings.get("met_link", True):
         if keep_mark:
             met = MET_MARK
-        elif met_url and met_url.startswith(MAPS_PREFIX):
-            met = f"[{MET_LABEL}]({met_url})"
+        elif google_pin(met_url):
+            met = f"[{MET_LABEL}]({google_pin(met_url)})"
     if met:
         lines.insert(_met_index(settings.get("met_index"), len(lines)), met)
     return lines

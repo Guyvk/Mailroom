@@ -85,7 +85,9 @@ was quietly incomplete: see **Filing the sent copy** below.
     Where we met among them: its place is `met_index`, and a drop saves
     at once like any link change.
   - **Where we met** (asked for 2026-09-28) is the first of the links: an
-    Apple Maps pin of where the form was filled in, `[Where we met](…)`,
+    Google Maps pin of where the form was filled in (`google_pin`, from
+    the Apple pin's two numbers; Google since 2026-09-28, so it opens on
+    any phone), `[Where we met](…)`,
     only when the entry has a position (`met_link` in the template, on
     unless switched off in Settings). The Mac pushes the template with
     `{where_we_met}` on its own line; the function reads the row's
@@ -557,6 +559,22 @@ token (see **The welcome mail**).
     the recording"), and the Mac claims and sends once it has read one.
   - The `voice` column (typed words) stays in the grant and the form
     keeps a hidden box for it; nothing on the page fills it now.
+  - **The address is read on the Mac, not by the model** (`spoken_email`):
+    redaction takes addresses out of every prompt, and here the address
+    is the one thing the person meant Guy to have. Found on the first
+    end-to-end run: name, phone, company all came back, email empty.
+  - **A loose catch-up date lands on the nearest Monday**
+    (`nearest_monday`, asked for 2026-09-28): the model says whether the
+    day was named exactly (`follow_up_exact`); "next month" moves to the
+    closest Monday, "the 30th of October" stays. The form's Next week /
+    In a month / In 3 months buttons follow the same rule (`monday()`);
+    a date picked in the calendar is kept. Never today or earlier.
+  - The button pulses slowly (2.4 s) while recording.
+- **A web address in the notes moves to Links** (asked for 2026-09-28):
+  on Save on the page (`notesToLinks`, new contacts too) and on
+  collection from the form's note (`NOTE_URL` in intake.py) — out of the
+  notes, onto the end of the links, once. An address still in older
+  notes is drawn as a link (`linkifyNotes`).
 - **`source.at`** is when the entry was made (2026-09-28); entries from
   before carry the date only in their note, and the page's `phoneAt()`
   reads either. It drives the CRM filter **From your phone · 30 days**,
@@ -566,7 +584,7 @@ token (see **The welcome mail**).
   `phoneAt()` reads that note on any contact, latest date winning.
 - **Where we met on the contact card is a button** that opens Google
   Maps at the pin (`metPoint()`); the Apple Maps address stays in
-  `links`, and in the welcome mail.
+  `links` as the stored form of the point.
 - **A possible duplicate asks in the middle of the screen**
   (`checkDuplicates`, 2026-09-28): after the pending set loads and after
   a pull brings new entries, one dialog per entry — **Merge into them**,

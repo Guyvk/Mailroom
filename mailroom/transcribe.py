@@ -89,6 +89,7 @@ def transcribe(data, mime):
         run = subprocess.run(
             [_tool("whisper-cli"), "-m", model_path(), "-f", wav,
              "-l", "auto", "-nt", "-np", "-otxt", "-of", out,
+             "-t", str(max(1, min(8, os.cpu_count() or 4))),
              "--prompt", PROMPT],
             capture_output=True, text=True, timeout=TIMEOUT)
         if run.returncode != 0 or not os.path.exists(out + ".txt"):

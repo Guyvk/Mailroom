@@ -371,7 +371,8 @@ check(v["met_link"] is True, "Where we met is on unless switched off")
 _s, b = welcome.compose(v, "Mel", PIN)
 lines = b.splitlines()
 first_link = next(l for l in lines if l.startswith("["))
-check(first_link == f"[Where we met]({PIN})", "and it is the first of the links")
+check(first_link == "[Where we met](https://www.google.com/maps/search/?api=1&query=38.00313,-8.55946)",
+      "and it is the first of the links, to Google Maps at the same point")
 _s, b = welcome.compose(v, "Mel", None)
 check("Where we met" not in b, "no place, no line — a label never points nowhere")
 _s, b = welcome.compose(v, "Mel", "https://evil.example/?ll=1,2")
@@ -389,7 +390,9 @@ check(welcome.met_url_of({"links": ["https://x.nl", PIN]}) == PIN
       "the pin is found on the contact the intake form made")
 fn = open(os.path.join(ROOT, "supabase", "functions", "welcome", "index.ts")).read()
 check(f'MET_MARK = "{welcome.MET_MARK}"' in fn
-      and "latitude, longitude" in fn and "q=Where%20we%20met" in fn,
+      and "latitude, longitude" in fn
+      and "https://www.google.com/maps/search/?api=1&query=" in fn
+      and welcome.GOOGLE_MAPS == "https://www.google.com/maps/search/?api=1&query=",
       "the function knows the same marker, reads the row's position and "
       "builds the same address as intake.maps_link")
 

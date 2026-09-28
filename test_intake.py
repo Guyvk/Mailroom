@@ -380,6 +380,7 @@ def fake(prompt):
     return {"name": "Somebody Else", "email": "not an email",
             "phone": "+351 912 345 678", "company": "Luz",
             "job_title": "Runs a sound studio", "follow_up": "2026-10-28",
+            "follow_up_exact": True,
             "note": "Lisbon, wants to [REDACTED:password] collaborate"}
 got = intake.voice_fill(v, said, call=fake, today=_dt.date(2026, 9, 28))
 check(v["display_name"] == "Ana" and v["email"] == "ana@luz.pt"
@@ -440,6 +441,29 @@ check(blank["display_name"].startswith("Voice entry "),
       "an entry nobody could read still has a label to find it by")
 check(tuple(intake.FIELDS[-2:]) == ("audio", "audio_type"),
       "the audio columns are among the form's fields")
+sp = {"display_name": "", "email": "", "phone": [], "notes": "", "match_evidence": []}
+got = intake.voice_fill(sp, "my email is ana.costa@luzstudio.pt, thanks", call=boom)
+check(sp["email"] == "ana.costa@luzstudio.pt" and got == ["email"],
+      "the spoken address is read here, not by the model — redaction "
+      "hides addresses from it — so it lands even when the model fails")
+
+m = {"display_name": "x", "email": "x@y.nl", "phone": [], "follow_up": "", "notes": "", "match_evidence": []}
+intake.voice_fill(m, "let's talk next month", call=lambda p: {"follow_up": "2026-10-28"},
+                  today=_dt.date(2026, 9, 28))
+check(m["follow_up"] == "2026-10-26",
+      "a loose 'next month' lands on the nearest Monday (Wed 28 Oct -> Mon 26)")
+m["follow_up"] = ""
+intake.voice_fill(m, "the 30th of October", call=lambda p: {"follow_up": "2026-10-30",
+                                                            "follow_up_exact": True},
+                  today=_dt.date(2026, 9, 28))
+check(m["follow_up"] == "2026-10-30", "a day they named exactly stays that day")
+nu = intake.to_contact(row(C, name="Bo", email="bo@x.nl",
+                           note="my music: https://soundcloud.com/bo, and www.bo.nl"))
+check(nu["links"] == ["https://soundcloud.com/bo", "https://www.bo.nl"]
+      and "soundcloud" not in nu["notes"] and "my music" in nu["notes"],
+      "a web address in the note moves to Links; the words stay")
+check(intake.nearest_monday(_dt.date(2026, 9, 29), _dt.date(2026, 9, 28))
+      == _dt.date(2026, 10, 5), "never today or earlier: a week on instead")
 
 if failures:
     print(f"\n{len(failures)} failure(s)")
