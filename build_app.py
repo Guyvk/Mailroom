@@ -8183,6 +8183,9 @@ document.addEventListener('visibilitychange',()=>{
    deleted is not a hint any more. */
 function dupsOf(c){
   if(!c || !c._added) return [];
+  /* Already merged into someone, or deleted: the question is answered
+     (2026-09-28: Jono, merged, was asked about on every load). */
+  if(DELETED.has(c.id) || absorbed().has(c.id)) return [];
   return (c._duplicates||[]).filter(d=>d && byId[d.id] && !DELETED.has(d.id)
     && !absorbed().has(d.id));
 }

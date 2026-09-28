@@ -558,6 +558,8 @@ token (see **The welcome mail**).
   a pull brings new entries, one dialog per entry — **Merge into them**,
   **Not the same person**, **Open both**, **Later** (until the next
   load). Same `mergeIntoDup` / `notDup` as the panel's block, with Undo.
+  An entry already merged into someone or deleted is not asked about —
+  `dupsOf` checks the entry itself, not only its match.
 - The form wears the app's tokens (copied, not linked — it is a separate
   site), so a change of palette in `build_app.py` wants copying there.
 - The contact id is the **whole** Supabase row id. A 12-character prefix
