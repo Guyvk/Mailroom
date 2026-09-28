@@ -532,72 +532,25 @@ token (see **The welcome mail**).
   own geocoder, compiled on first use into `data/bin/placename` — so the
   point goes to Apple, as opening the Maps link would, and nowhere else;
   any failure falls back to the coordinates. Tests stub `place_name`.
-- **Record by voice** (asked for 2026-09-28): a red circle fixed at
-  the bottom right, *Record* / *by voice* in two tiny rows under it. **One
-  press records, one press stops**, from the home-screen app too — that
-  is how Guy opens it, and iOS gives a home-screen web app no speech
-  recogniser (the first two attempts, the Web Speech API and then the
-  keyboard's microphone, are why this is recorded audio now). The phone
-  asks once for the microphone; `MediaRecorder` at 32 kbps, two minutes
-  at most; the audio goes with the entry as `audio` (base64, ≤ 1,000,000
-  chars) + `audio_type`. **With a recording, name and address may be
-  empty** — the table's `intake_named` / `intake_reachable` allow it, the
-  form stops asking — because they are read out of it. The flood guard
-  caps waiting recordings at 60.
-  - **On collection, the Mac listens, locally.** `intake.hear()` writes
-    the audio to `data/voice/<row id>.<ext>` (0600) *first*, then
-    `transcribe.py` runs ffmpeg → 16 kHz WAV → **whisper.cpp**
-    (`whisper-cli`, Homebrew; model `data/models/ggml-small.bin`,
-    multilingual, `-l auto`). A stranger's voice goes to no service. The
-    words become `voice`; `voice_fill()` then asks Claude for the fields
-    (the one model call, on words, not audio), empty fields only. A
-    recording that cannot be read is still kept, and the note says why
-    and where; an entry nobody could read is labelled *Voice entry
-    <date>*. Transcribing happens only for rows not already waiting.
-  - **The welcome for a spoken entry is the Mac's**: with no typed
-    address the cloud function releases its claim ("the address is in
-    the recording"), and the Mac claims and sends once it has read one.
-  - The `voice` column (typed words) stays in the grant and the form
-    keeps a hidden box for it; nothing on the page fills it now.
-  - **No `--prompt` for whisper, ever.** An example sentence was given
-    to steer how addresses are written; the first real recording was
-    nearly silent and whisper wrote the example back as speech — a
-    made-up number and "Luz Studio" on a contact. A mean level under
-    `SILENT_DB` (-45 dB) is refused before whisper runs, and a transcript
-    with no real words is refused after.
-  - **iOS can give a home-screen app a microphone that hears nothing**
-    (that first recording: 46 s, -49 dB, a few clicks). The form shows a
-    live level meter, says so after four seconds of nothing, and will not
-    attach a recording that never passed `HEARD` — *Try again* restarts
-    the microphone from scratch. Then, from WebKit's bug list: a
-    home-screen app's microphone goes mute after **a change of address**
-    (bug 212040 — the self-update used to reload into `?v=`, so it now
-    refreshes the cache entry and reloads in place) and after **a second
-    getUserMedia** (so one stream, `MIC`, is kept while the page is in
-    front and released when it goes to the background). The form also
-    sets `navigator.audioSession.type = 'play-and-record'` where Safari
-    has it. If the home-screen app still gives silence, the form says to
-    record in Safari, where it was confirmed working on 2026-09-28.
-  - **A spoken address is never welcomed.** The welcome goes to a typed
-    address only — the rule it was agreed on. On 2026-09-28 a recording
-    of "spacekadettinspace at gmail dot com" was heard as "basically in
-    space@gmail.com" and the Mac mailed that stranger; spoken-only entries
-    are now recorded as skipped ("the address was spoken, not typed") and
-    kept for Guy to welcome by hand. `test_welcome.py`.
-  - The meter is in dB (-60 empty, -20 full; -45 counts as heard); at
-    first it read raw amplitude and needed shouting. A white square sits
-    in the pulsing button while recording.
-  - **The address is read on the Mac, not by the model** (`spoken_email`):
-    redaction takes addresses out of every prompt, and here the address
-    is the one thing the person meant Guy to have. Found on the first
-    end-to-end run: name, phone, company all came back, email empty.
-  - **A loose catch-up date lands on the nearest Monday**
-    (`nearest_monday`, asked for 2026-09-28): the model says whether the
-    day was named exactly (`follow_up_exact`); "next month" moves to the
-    closest Monday, "the 30th of October" stays. The form's Next week /
-    In a month / In 3 months buttons follow the same rule (`monday()`);
-    a date picked in the calendar is kept. Never today or earlier.
-  - The button pulses slowly (2.4 s) while recording.
+- **Voice was tried and taken out** (2026-09-28, the same day). Three
+  attempts: the phone's speech recogniser (iOS gives a home-screen web
+  app none), the keyboard's microphone (did not work there either), then
+  recording on the phone and transcribing on the Mac with whisper.cpp.
+  The last worked in Safari but not reliably from the home screen, and
+  names and addresses were not heard well enough — one misheard address
+  (`space@gmail.com` for spacekadettinspace@) was sent the welcome.
+  Guy: "the chances that the names and addresses are recorded perfectly
+  every time is just too low." The form's columns, grant, Mac code and
+  tests are gone (migration `intake_voice_removed`). If it is ever tried
+  again, the lessons stand: **a spoken address must never be mailed
+  without a person confirming it**; never give whisper a `--prompt` (on
+  near-silence it wrote the example back as speech); iOS mutes a
+  home-screen app's microphone after a change of address or a second
+  getUserMedia. Two recordings from the tests are in `data/voice/`.
+- **A loose catch-up date lands on the nearest Monday** (asked for
+  2026-09-28): the form's Next week / In a month / In 3 months buttons
+  go to the closest Monday (`monday()`), never today or earlier; a date
+  picked in the calendar is kept.
 - **A web address in the notes moves to Links** (asked for 2026-09-28):
   on Save on the page (`notesToLinks`, new contacts too) and on
   collection from the form's note (`NOTE_URL` in intake.py) — out of the

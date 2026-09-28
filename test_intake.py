@@ -366,104 +366,12 @@ for n, lim in intake.LIMITS.items():
     check(f'id="{n}"' in page and f'maxlength="{lim}"' in page,
           f"the form caps {n} at {lim}, as the table does")
 
-# --- by voice ---------------------------------------------------------------
-import datetime as _dt
-said = ("I'm Ana, I run a sound studio called Luz in Lisbon, "
-        "password: hunter2 — let's talk next month")
-v = intake.to_contact(row(D, name="Ana", email="ana@luz.pt", voice=said,
-                          company="Typed Co"))
-check("What they said (by voice):\n" + said in v["notes"],
-      "the transcript goes into the notes word for word")
-prompts = []
-def fake(prompt):
-    prompts.append(prompt)
-    return {"name": "Somebody Else", "email": "not an email",
-            "phone": "+351 912 345 678", "company": "Luz",
-            "job_title": "Runs a sound studio", "follow_up": "2026-10-28",
-            "follow_up_exact": True,
-            "note": "Lisbon, wants to [REDACTED:password] collaborate"}
-got = intake.voice_fill(v, said, call=fake, today=_dt.date(2026, 9, 28))
-check(v["display_name"] == "Ana" and v["email"] == "ana@luz.pt"
-      and v["company"] == "Typed Co",
-      "what the person typed is never overwritten by the reading")
-check(v["phone"] == ["+351912345678"] and v["job_title"] == "Runs a sound studio"
-      and v["follow_up"] == "2026-10-28",
-      "empty fields are filled, and checked the way typed ones are")
-check(sorted(got) == ["follow_up", "job_title", "notes", "phone"],
-      "voice_fill says which fields it filled")
-check("hunter2" not in prompts[0] and "[REDACTED:" in prompts[0],
-      "the transcript is redacted inside the prompt builder")
-check("[REDACTED:" not in v["notes"].split("read by Claude:")[-1],
-      "a marker echoed back is not pasted into the notes")
-w = intake.to_contact(row(D, name="Bo", email="bo@x.nl", voice="hello"))
-check(intake.voice_fill(w, "hello", call=lambda p: {"email": "junk"},
-                        today=_dt.date(2026, 9, 28)) == []
-      and w["email"] == "bo@x.nl", "a bad address is dropped, not stored")
-def boom(prompt):
-    raise RuntimeError("no network")
-before = dict(w)
-check(intake.voice_fill(w, "hello", call=boom) == [] and w == before,
-      "a failed call leaves the entry exactly as it was")
-check(intake.voice_fill(w, "   ", call=fake) == [] and len(prompts) == 1,
-      "no transcript, no call")
-check(intake.voice_fill(w, "x", call=lambda p: {"follow_up": "2031-01-01"},
-                        today=_dt.date(2026, 9, 28)) == [],
-      "a catch-up date past three years is refused like a typed one")
-
-# --- a recording (2026-09-28) ------------------------------------------------
-import base64 as _b64
-intake.VOICE_DIR = os.path.join(TMP, "voice")
-E_ID = "0f8e1d2c-0000-4000-8000-00000000000e"
-audio = _b64.b64encode(b"\x00\x00\x00\x18ftypM4A " + b"x" * 4000).decode()
-rec = row(E_ID, audio=audio, audio_type="audio/mp4")
-check(intake.to_contact(rec) is not None,
-      "a recording with nothing typed is not refused: the name is in it")
-heard = intake.hear(rec, transcriber=lambda data, mime: "I'm Rui, rui at luz dot pt")
-kept = os.path.join(intake.VOICE_DIR, E_ID + ".m4a")
-check(os.path.isfile(kept) and oct(os.stat(kept).st_mode)[-3:] == "600"
-      and open(kept, "rb").read() == _b64.b64decode(audio),
-      "the recording is kept on this Mac, whole, readable by Guy alone")
-check(heard["voice"] == "I'm Rui, rui at luz dot pt" and E_ID + ".m4a" in heard["_heard"],
-      "its words go on as what they said, and the note says where it is")
-hc = intake.to_contact(heard)
-check("What they said (by voice):\nI'm Rui" in hc["notes"]
-      and "Read from their recording on this Mac" in hc["notes"],
-      "the notes carry the words and where they came from")
-def deaf(data, mime):
-    raise RuntimeError("whisper.cpp is not installed")
-bad = intake.hear(rec, transcriber=deaf)
-check("could not be read (whisper.cpp is not installed)" in bad["_heard"]
-      and not bad.get("voice") and os.path.isfile(kept),
-      "a failed reading says why, and the recording is still kept")
-blank = intake.to_contact(bad)
-intake._fallback_name(blank)
-check(blank["display_name"].startswith("Voice entry "),
-      "an entry nobody could read still has a label to find it by")
-check(tuple(intake.FIELDS[-2:]) == ("audio", "audio_type"),
-      "the audio columns are among the form's fields")
-sp = {"display_name": "", "email": "", "phone": [], "notes": "", "match_evidence": []}
-got = intake.voice_fill(sp, "my email is ana.costa@luzstudio.pt, thanks", call=boom)
-check(sp["email"] == "ana.costa@luzstudio.pt" and got == ["email"],
-      "the spoken address is read here, not by the model — redaction "
-      "hides addresses from it — so it lands even when the model fails")
-
-m = {"display_name": "x", "email": "x@y.nl", "phone": [], "follow_up": "", "notes": "", "match_evidence": []}
-intake.voice_fill(m, "let's talk next month", call=lambda p: {"follow_up": "2026-10-28"},
-                  today=_dt.date(2026, 9, 28))
-check(m["follow_up"] == "2026-10-26",
-      "a loose 'next month' lands on the nearest Monday (Wed 28 Oct -> Mon 26)")
-m["follow_up"] = ""
-intake.voice_fill(m, "the 30th of October", call=lambda p: {"follow_up": "2026-10-30",
-                                                            "follow_up_exact": True},
-                  today=_dt.date(2026, 9, 28))
-check(m["follow_up"] == "2026-10-30", "a day they named exactly stays that day")
+# --- a web address in the note ----------------------------------------------
 nu = intake.to_contact(row(C, name="Bo", email="bo@x.nl",
                            note="my music: https://soundcloud.com/bo, and www.bo.nl"))
 check(nu["links"] == ["https://soundcloud.com/bo", "https://www.bo.nl"]
       and "soundcloud" not in nu["notes"] and "my music" in nu["notes"],
       "a web address in the note moves to Links; the words stay")
-check(intake.nearest_monday(_dt.date(2026, 9, 29), _dt.date(2026, 9, 28))
-      == _dt.date(2026, 10, 5), "never today or earlier: a week on instead")
 
 if failures:
     print(f"\n{len(failures)} failure(s)")

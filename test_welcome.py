@@ -315,28 +315,6 @@ check(res["added"] == ["Cas Fail"] and fake.rows == []
       and res["unwelcomed"][0]["why"] == "down",
       "a welcome that fails leaves the collection whole, and says so")
 
-import base64 as _b64                                        # noqa: E402
-intake.VOICE_DIR = os.path.join(tempfile.mkdtemp(), "voice")
-sent = []
-intake.welcome_sender = lambda db, c: (sent.append(c.get("email"))
-                                       or {"status": "sent"})
-real_hear = intake.hear
-intake.hear = lambda row, transcriber=None: real_hear(
-    row, transcriber=lambda d, m: "I'm Dee Voice, my email is dee@heard.nl")
-real_fill = intake.voice_fill
-intake.voice_fill = lambda c, t, call=None, today=None: real_fill(
-    c, t, call=lambda p: {}, today=today)
-fake = FakeSupabase([{"id": "0f8e1d2c-0000-4000-8000-0000000000a3",
-                      "created_at": "2026-09-28T10:00:00+00:00",
-                      "audio": _b64.b64encode(b"x" * 3000).decode(),
-                      "audio_type": "audio/mp4"}])
-res = intake.pull(db, http=fake)
-check(res["added"] and sent == [] and "PATCH" not in fake.calls
-      and res["entries"][0]["welcome"]["detail"] == "the address was spoken, not typed",
-      "an address only heard in a recording is never mailed — only a typed "
-      "one is (a misheard space@gmail.com was, once)")
-intake.hear, intake.voice_fill = real_hear, real_fill
-
 # --- the cloud's outcomes arrive with the row ----------------------------
 print("what the function did, collected")
 
