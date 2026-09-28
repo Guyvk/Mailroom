@@ -158,7 +158,7 @@ Deno.serve(async (req) => {
   const { data: claimed, error: claimError } = await db.from("intake")
     .update({ welcome_status: "sending", welcome_at: new Date().toISOString() })
     .eq("id", id).is("welcome_status", null)
-    .select("id, name, email, latitude, longitude");
+    .select("id, name, email, latitude, longitude, audio_type");
   if (claimError) return reply(500, { error: claimError.message });
   if (!claimed?.length) return reply(200, { status: "not ours" });
   const row = claimed[0];
@@ -188,6 +188,12 @@ Deno.serve(async (req) => {
     }
 
     const email = String(row.email ?? "").trim().toLowerCase();
+    if (!email && row.audio_type) {
+      // Said, not typed (2026-09-28): the address is in the recording,
+      // which only the Mac reads. Hand it back; the Mac welcomes them
+      // once it has the address, by the same claim.
+      return await finish(null, "the address is in the recording");
+    }
     if (!email || !EMAIL.test(email)) {
       return await finish("skipped", "no email address");
     }

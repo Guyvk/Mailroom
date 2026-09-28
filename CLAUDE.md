@@ -81,6 +81,9 @@ was quietly incomplete: see **Filing the sent copy** below.
     from a deleted 0600 file, and keeps `token_welcome_<key>.json` here
     only for `--revoke`. Never hand the function `token_write_*` or
     widen this one: the Mac's tokens stay on the Mac.
+  - **The links are dragged into order** in Settings (⠿, 2026-09-28),
+    Where we met among them: its place is `met_index`, and a drop saves
+    at once like any link change.
   - **Where we met** (asked for 2026-09-28) is the first of the links: an
     Apple Maps pin of where the form was filled in, `[Where we met](…)`,
     only when the entry has a position (`met_link` in the template, on
@@ -528,31 +531,42 @@ token (see **The welcome mail**).
   point goes to Apple, as opening the Maps link would, and nowhere else;
   any failure falls back to the coordinates. Tests stub `place_name`.
 - **Record by voice** (asked for 2026-09-28): a red circle fixed at
-  the bottom right, *Record* / *by voice* in two tiny rows under it. It
-  runs the phone's own speech-to-text (`webkitSpeechRecognition`) **in
-  Safari only**: iOS does not give a home-screen web app the recogniser
-  at all — found on the first real test, 2026-09-28, pulsing with no
-  microphone prompt — and Guy always opens the form from the home screen.
-  There (`HOMESCREEN`) the button opens the box with the keyboard up and
-  the keyboard's own 🎙 listens (🌐 for another language). In Safari a
-  failure asks **which language** and retries with it (`askLanguage`);
-  any other failure falls back to the keyboard. Every outcome is said in
-  the box's hint, never swallowed. What was said is also read into the
-  boxes on Add, in case the box was never left. Either way the words land
-  in **What you said** (`voice`, 2000 chars, the eleventh granted
-  column), and the form picks the name, email and phone out of
-  it on the phone — into empty boxes only, lit so they are checked. The
-  table's rules do not change: a name and an email or number are still
-  required. On collection `intake.voice_fill()` sends the transcript to
-  Claude once (`VOICE_MODEL`, redacted inside `build_voice_prompt`) and
-  fills **empty fields only**, each checked like a typed value; the
-  transcript itself goes into the notes word for word. **This is a model
-  call on the guest's words, not on mail** — one per voice entry, only
-  then, and a failure leaves the entry as it was. `test_intake.py`.
+  the bottom right, *Record* / *by voice* in two tiny rows under it. **One
+  press records, one press stops**, from the home-screen app too — that
+  is how Guy opens it, and iOS gives a home-screen web app no speech
+  recogniser (the first two attempts, the Web Speech API and then the
+  keyboard's microphone, are why this is recorded audio now). The phone
+  asks once for the microphone; `MediaRecorder` at 32 kbps, two minutes
+  at most; the audio goes with the entry as `audio` (base64, ≤ 1,000,000
+  chars) + `audio_type`. **With a recording, name and address may be
+  empty** — the table's `intake_named` / `intake_reachable` allow it, the
+  form stops asking — because they are read out of it. The flood guard
+  caps waiting recordings at 60.
+  - **On collection, the Mac listens, locally.** `intake.hear()` writes
+    the audio to `data/voice/<row id>.<ext>` (0600) *first*, then
+    `transcribe.py` runs ffmpeg → 16 kHz WAV → **whisper.cpp**
+    (`whisper-cli`, Homebrew; model `data/models/ggml-small.bin`,
+    multilingual, `-l auto`). A stranger's voice goes to no service. The
+    words become `voice`; `voice_fill()` then asks Claude for the fields
+    (the one model call, on words, not audio), empty fields only. A
+    recording that cannot be read is still kept, and the note says why
+    and where; an entry nobody could read is labelled *Voice entry
+    <date>*. Transcribing happens only for rows not already waiting.
+  - **The welcome for a spoken entry is the Mac's**: with no typed
+    address the cloud function releases its claim ("the address is in
+    the recording"), and the Mac claims and sends once it has read one.
+  - The `voice` column (typed words) stays in the grant and the form
+    keeps a hidden box for it; nothing on the page fills it now.
 - **`source.at`** is when the entry was made (2026-09-28); entries from
   before carry the date only in their note, and the page's `phoneAt()`
   reads either. It drives the CRM filter **From your phone · 30 days**,
-  newest first, with the date as a tag.
+  newest first, with the date as a tag. **Merged entries stay in it**
+  (2026-09-28: it is the list of who to follow up after an event): a
+  merge keeps the entry's *…through the intake form on <date>* note, so
+  `phoneAt()` reads that note on any contact, latest date winning.
+- **Where we met on the contact card is a button** that opens Google
+  Maps at the pin (`metPoint()`); the Apple Maps address stays in
+  `links`, and in the welcome mail.
 - **A possible duplicate asks in the middle of the screen**
   (`checkDuplicates`, 2026-09-28): after the pending set loads and after
   a pull brings new entries, one dialog per entry — **Merge into them**,

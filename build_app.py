@@ -2356,11 +2356,19 @@ ul.pbul li{margin-bottom:5px}
   color:var(--ink);background:var(--surface-lowest,var(--surface));
   border:1px solid var(--border);border-radius:var(--r,4px);padding:7px 9px}
 .wmgrid .wmmet{display:flex;gap:10px;align-items:flex-start;margin:0 0 10px;
-  padding:0;font:inherit;font-size:13px;letter-spacing:0;text-transform:none;
+  padding:0;font:inherit;font-family:var(--font-body);font-size:13px;letter-spacing:0;text-transform:none;
   color:var(--muted-bright);cursor:pointer}
 .wmgrid .wmmet input{width:auto;flex:none;margin:3px 0 0;padding:0}
 .wmgrid .wmmet b{color:var(--ink);font-weight:600}
-.wmlink{display:grid;grid-template-columns:130px 1fr auto;gap:6px;margin:0 0 6px}
+.wmlink{display:grid;grid-template-columns:auto 130px 1fr auto;gap:6px;margin:0 0 6px;
+  align-items:center}
+.wmlink.met{grid-template-columns:auto 1fr;border:1px dashed var(--border);
+  border-radius:var(--r,4px);padding:6px 8px}
+.wmlink.met .wmmet{margin:0}
+.wmlink.dragging{opacity:.45}
+.wmgrip{cursor:grab;color:var(--muted);font-size:16px;line-height:1;padding:0 2px;
+  user-select:none}
+.metbtn{display:inline-block;text-decoration:none;font-size:12.5px;padding:6px 12px}
 .wmprev{margin-top:14px}
 .wmprev pre,.wmpre{white-space:pre-wrap;font:13px/1.5 var(--font-mono);
   background:var(--surface-lowest,var(--surface));border:1px solid var(--border);
@@ -7637,12 +7645,20 @@ function matchesQuery(c,q){
    from before that carry it only in the note's words, so that is read
    as a fallback. */
 const PHONE_DAYS=30;
+/* Merged entries count too (asked for 2026-09-28: the filter is the
+   list of who to follow up after an event, and merging someone into an
+   existing contact does not make them met any less). A merge keeps the
+   entry's note, pending or applied, so the note is read on any contact,
+   and the latest date wins. */
 function phoneAt(c){
-  const src=c&&c.source;
-  if(!src || src.import!=='intake-form') return '';
-  if(src.at) return String(src.at);
-  const m=/intake form on (\d{4}-\d{2}-\d{2})/.exec(c.notes||'');
-  return m ? m[1]+'T12:00:00' : '';
+  if(!c) return '';
+  const src=c.source;
+  let best=(src && src.import==='intake-form' && src.at) ? String(src.at) : '';
+  for(const m of String(c.notes||'').matchAll(/through the intake form on (\d{4}-\d{2}-\d{2})/g)){
+    const at=m[1]+'T12:00:00';
+    if(at.slice(0,10)>best.slice(0,10)) best=at;
+  }
+  return best;
 }
 function passesFilter(c,f){
   if(f==='addressed')   return !!c.email;
@@ -8966,6 +8982,11 @@ function makePrimary(i){
 /* Reading. Empty fields are left out entirely rather than shown as blanks
    — a column of dashes is noise, and the Edit button is where you go to
    fill one in. */
+/* "lat,lon" from an intake map pin, or '' for any other link. */
+function metPoint(v){
+  const m=/^https:\/\/maps\.apple\.com\/\?ll=(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/.exec(String(v||''));
+  return m ? m[1]+','+m[2] : '';
+}
 function viewFields(c){
   const rows=[];
   const row=(label,value,cls)=>rows.push(
@@ -8992,8 +9013,16 @@ function viewFields(c){
   if(phones.length) row('Phone', phones.map(v=>
     `<div><a href="tel:${esc(String(v).replace(/[^\d+]/g,''))}">${
       esc(v)}</a></div>`).join(''),'multi');
+  /* The intake form's map pin is a button, not an address (asked for
+     2026-09-28), and it opens Google Maps at the same point. */
   const links=list(c.links);
-  if(links.length) row('Links', links.map(v=>
+  const pins=links.map(metPoint).filter(Boolean);
+  const rest=links.filter(v=>!metPoint(v));
+  if(pins.length) row('Met', pins.map(p=>
+    `<div><a class="btn metbtn" href="https://www.google.com/maps/search/?api=1&query=${
+      encodeURIComponent(p)}" target="_blank" rel="noopener"
+      title="Where the form was filled in, in Google Maps">Where we met</a></div>`).join(''),'multi');
+  if(rest.length) row('Links', rest.map(v=>
     `<div><a href="${esc(v)}" target="_blank" rel="noopener">${
       esc(String(v).replace(/^https?:\/\//,''))}</a></div>`).join(''),'multi');
 
@@ -10633,14 +10662,11 @@ function drawWelcome(){
       <textarea id="wm_body" rows="7" maxlength="4000"
         oninput="welcomePreview()">${esc(w.body)}</textarea>
       <span class="wmlbl">Links</span>
-      <div id="wm_links">
-        <label class="wmmet">
-          <input type="checkbox" id="wm_met" ${w.met_link!==false?'checked':''}
-            onchange="welcomeLinksSave()">
-          <span><b>Where we met</b>, first — a map pin of where the form was
-            filled in. Left out for an entry with no place.</span>
-        </label>${(w.links||[]).map(welcomeLinkRow).join('')}
+      <div id="wm_links" ondragover="wmDragOver(event)" ondrop="wmDrop(event)">${
+        welcomeLinkRows(w)}
         <button class="fixb" onclick="welcomeAddLink()">+ Add a link</button>
+        <p class="hint" style="display:block;margin:4px 0 0">Drag ⠿ to put
+          them in the order you want them in the mail.</p>
       </div>
     </div>
     <div class="wmprev"><span class="wmlbl">What Ana would get</span>
@@ -10669,8 +10695,56 @@ function welcomeCloudLine(c){
         collection.</p>`;
 }
 
+/* The links in the order they go out, Where we met among them at
+   `met_index` (asked for 2026-09-28: drag them into order). */
+function welcomeLinkRows(w){
+  const rows=(w.links||[]).map(welcomeLinkRow);
+  const at=Math.max(0, Math.min(rows.length, Number(w.met_index)||0));
+  rows.splice(at, 0, `<div class="wmlink met" draggable="true"
+      ondragstart="wmDragStart(event)" ondragend="wmDragEnd(event)">
+    <span class="wmgrip" title="Drag to move">⠿</span>
+    <label class="wmmet">
+      <input type="checkbox" id="wm_met" ${w.met_link!==false?'checked':''}
+        onchange="welcomeLinksSave()">
+      <span><b>Where we met</b> — a map pin of where the form was filled
+        in. Left out for an entry with no place.</span>
+    </label>
+  </div>`);
+  return rows.join('');
+}
+let WM_DRAG=null;
+function wmDragStart(ev){
+  /* Only from the grip, so text in the boxes can still be selected. */
+  if(!ev.target.closest || (ev.target.closest('input,label') && !ev.target.closest('.wmgrip'))){
+    if(ev.target.tagName==='INPUT'){ ev.preventDefault(); return; }
+  }
+  WM_DRAG=ev.target.closest('.wmlink');
+  WM_DRAG.classList.add('dragging');
+  ev.dataTransfer.effectAllowed='move';
+  try{ ev.dataTransfer.setData('text/plain','link'); }catch(e){}
+}
+function wmDragOver(ev){
+  if(!WM_DRAG) return;
+  ev.preventDefault();
+  const box=document.getElementById('wm_links');
+  const rows=[...box.querySelectorAll('.wmlink')].filter(r=>r!==WM_DRAG);
+  const after=rows.find(r=>{ const b=r.getBoundingClientRect();
+                             return ev.clientY < b.top+b.height/2; });
+  if(after) box.insertBefore(WM_DRAG, after);
+  else box.insertBefore(WM_DRAG, box.querySelector(':scope > .fixb'));
+}
+function wmDrop(ev){ if(WM_DRAG){ ev.preventDefault(); } }
+function wmDragEnd(){
+  if(!WM_DRAG) return;
+  WM_DRAG.classList.remove('dragging');
+  WM_DRAG=null;
+  welcomeLinksSave();
+}
+
 function welcomeLinkRow(l){
-  return `<div class="wmlink">
+  return `<div class="wmlink" draggable="true"
+      ondragstart="wmDragStart(event)" ondragend="wmDragEnd(event)">
+    <span class="wmgrip" title="Drag to move">⠿</span>
     <input class="wml_label" maxlength="40" placeholder="LinkedIn"
       value="${esc(l.label||'')}" oninput="welcomePreview()"
       onchange="welcomeLinksSave()">
@@ -10694,7 +10768,11 @@ function welcomeForm(){
   return {enabled:document.getElementById('wm_on').checked,
           account:v('wm_acct'), subject:v('wm_subj'), body:v('wm_body'),
           met_link:document.getElementById('wm_met').checked,
-          links:[...document.querySelectorAll('#wm_links .wmlink')].map(r=>({
+          met_index:Math.max(0,[...document.querySelectorAll('#wm_links .wmlink')]
+            .filter(r=>r.classList.contains('met')||r.querySelector('.wml_url').value.trim()
+                       ||r.querySelector('.wml_label').value.trim())
+            .findIndex(r=>r.classList.contains('met'))),
+          links:[...document.querySelectorAll('#wm_links .wmlink:not(.met)')].map(r=>({
             label:r.querySelector('.wml_label').value.trim(),
             url:r.querySelector('.wml_url').value.trim()}))
             .filter(l=>l.label||l.url)};
@@ -10706,8 +10784,9 @@ function welcomeForm(){
 function welcomeText(w, name, metUrl){
   const first=(name||'').split(/\s+/)[0]||'there';
   let body=(w.body||'').split('{first_name}').join(first).split('{name}').join(name||first);
-  const lines=(w.met_link!==false && metUrl ? ['[Where we met]('+metUrl+')'] : [])
-    .concat((w.links||[]).filter(l=>l.url).map(l=>'['+(l.label||l.url)+']('+l.url+')'));
+  const lines=(w.links||[]).filter(l=>l.url).map(l=>'['+(l.label||l.url)+']('+l.url+')');
+  if(w.met_link!==false && metUrl)
+    lines.splice(Math.min(lines.length, Number(w.met_index)||0), 0, '[Where we met]('+metUrl+')');
   if(lines.length) body+='\n\n'+lines.join('\n');
   return renderPlain(body);
 }
@@ -10766,11 +10845,13 @@ function welcomeLinksSave(){
   if(f.links.some(l=>!l.url)) return;
   const was=WELCOME.settings||{};
   if(JSON.stringify(was.links||[])===JSON.stringify(f.links)
-     && (was.met_link!==false)===f.met_link) return;
+     && (was.met_link!==false)===f.met_link
+     && (Number(was.met_index)||0)===f.met_index) return;
   /* The save redraws the section from the store; the subject and text
      as typed (unsaved) are put back, so they are not lost to it. */
   const keep={wm_subj:f.subject, wm_body:f.body};
-  welcomeSave(Object.assign({}, was, {links:f.links, met_link:f.met_link}),
+  welcomeSave(Object.assign({}, was, {links:f.links, met_link:f.met_link,
+                                    met_index:f.met_index}),
               'Welcome mail links saved').then(()=>{
     for(const [id,v] of Object.entries(keep)){
       const el=document.getElementById(id); if(el) el.value=v;

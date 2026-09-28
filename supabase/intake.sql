@@ -9,7 +9,7 @@
 --
 -- The publishable key is in the form's page source, so assume anyone has it.
 -- What it can do is therefore exactly this, and nothing else:
---   * INSERT one row, into the eleven columns below, within the length limits;
+--   * INSERT one row, into the thirteen columns below, within the length limits;
 --   * not SELECT, UPDATE or DELETE anything — not even its own row back.
 -- The secret key (on the Mac only, in .env) is what reads and deletes.
 
@@ -58,6 +58,29 @@ alter table public.intake drop constraint if exists intake_voice;
 alter table public.intake add constraint intake_voice check (
   voice is null or char_length(voice) <= 2000);
 
+-- Added 2026-09-28, the same day: the recording itself. A web app opened
+-- from the iPhone home screen gets no speech recogniser from iOS, but it
+-- can record — so the red button records, the audio travels here with the
+-- entry (base64, capped), and the Mac turns it into words on collection
+-- with whisper.cpp, locally. With a recording, name and address may be
+-- empty: they are read out of it. The Mac deletes the row, audio and all,
+-- once it holds the entry.
+alter table public.intake add column if not exists audio text;
+alter table public.intake add column if not exists audio_type text;
+alter table public.intake drop constraint if exists intake_audio;
+alter table public.intake add constraint intake_audio check (
+  (audio is null and audio_type is null)
+  or (char_length(audio) between 100 and 1000000
+      and audio_type ~ '^audio/[a-z0-9.+-]{1,30}(;[ a-z0-9=.,"-]{0,60})?$'));
+alter table public.intake alter column name drop not null;
+alter table public.intake drop constraint if exists intake_named;
+alter table public.intake add constraint intake_named check (
+  coalesce(btrim(name), '') <> '' or audio is not null);
+alter table public.intake drop constraint if exists intake_reachable;
+alter table public.intake add constraint intake_reachable check (
+  coalesce(btrim(email), '') <> '' or coalesce(btrim(phone), '') <> ''
+  or audio is not null);
+
 -- Row level security on, and one policy: the public may insert. With no
 -- select policy, nothing the public key sends can read a row.
 alter table public.intake enable row level security;
@@ -67,12 +90,12 @@ create policy "the form may add a row" on public.intake
   for insert to anon with check (true);
 
 -- Belt and braces under the policy: take every table privilege away from the
--- public roles, then give back INSERT on the eleven typed columns only. So `id`
+-- public roles, then give back INSERT on the thirteen form columns only. So `id`
 -- and `created_at` cannot be forged, and a new column added later is not
 -- writable by the form until someone grants it on purpose.
 revoke all on public.intake from anon, authenticated;
 grant insert (name, email, phone, company, job_title, note, voice,
-              follow_up, latitude, longitude, accuracy_m)
+              follow_up, latitude, longitude, accuracy_m, audio, audio_type)
   on public.intake to anon;
 
 -- A flood guard. The form link is public, so something could fill the table
@@ -89,6 +112,11 @@ begin
   if (select count(*) from public.intake
         where created_at > now() - interval '10 minutes') >= 30 then
     raise exception 'too many entries just now, try again in a few minutes';
+  end if;
+  -- Recordings are the heavy rows: at most 60 waiting.
+  if new.audio is not null and (select count(*) from public.intake
+        where audio is not null) >= 60 then
+    raise exception 'too many recordings waiting, try again later';
   end if;
   -- Rows are deleted as the Mac collects them, so a full table means the
   -- Mac has not checked in for a long while — not a reason to keep taking.

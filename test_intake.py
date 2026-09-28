@@ -409,6 +409,38 @@ check(intake.voice_fill(w, "x", call=lambda p: {"follow_up": "2031-01-01"},
                         today=_dt.date(2026, 9, 28)) == [],
       "a catch-up date past three years is refused like a typed one")
 
+# --- a recording (2026-09-28) ------------------------------------------------
+import base64 as _b64
+intake.VOICE_DIR = os.path.join(TMP, "voice")
+E_ID = "0f8e1d2c-0000-4000-8000-00000000000e"
+audio = _b64.b64encode(b"\x00\x00\x00\x18ftypM4A " + b"x" * 4000).decode()
+rec = row(E_ID, audio=audio, audio_type="audio/mp4")
+check(intake.to_contact(rec) is not None,
+      "a recording with nothing typed is not refused: the name is in it")
+heard = intake.hear(rec, transcriber=lambda data, mime: "I'm Rui, rui at luz dot pt")
+kept = os.path.join(intake.VOICE_DIR, E_ID + ".m4a")
+check(os.path.isfile(kept) and oct(os.stat(kept).st_mode)[-3:] == "600"
+      and open(kept, "rb").read() == _b64.b64decode(audio),
+      "the recording is kept on this Mac, whole, readable by Guy alone")
+check(heard["voice"] == "I'm Rui, rui at luz dot pt" and E_ID + ".m4a" in heard["_heard"],
+      "its words go on as what they said, and the note says where it is")
+hc = intake.to_contact(heard)
+check("What they said (by voice):\nI'm Rui" in hc["notes"]
+      and "Read from their recording on this Mac" in hc["notes"],
+      "the notes carry the words and where they came from")
+def deaf(data, mime):
+    raise RuntimeError("whisper.cpp is not installed")
+bad = intake.hear(rec, transcriber=deaf)
+check("could not be read (whisper.cpp is not installed)" in bad["_heard"]
+      and not bad.get("voice") and os.path.isfile(kept),
+      "a failed reading says why, and the recording is still kept")
+blank = intake.to_contact(bad)
+intake._fallback_name(blank)
+check(blank["display_name"].startswith("Voice entry "),
+      "an entry nobody could read still has a label to find it by")
+check(tuple(intake.FIELDS[-2:]) == ("audio", "audio_type"),
+      "the audio columns are among the form's fields")
+
 if failures:
     print(f"\n{len(failures)} failure(s)")
     sys.exit(1)

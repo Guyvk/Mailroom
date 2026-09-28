@@ -393,6 +393,19 @@ check(f'MET_MARK = "{welcome.MET_MARK}"' in fn
       "the function knows the same marker, reads the row's position and "
       "builds the same address as intake.maps_link")
 
+mid = welcome.validate(dict(SETTINGS, met_index=1), ROSTER)
+_s, b = welcome.compose(mid, "Mel", PIN)
+order = [l.split("]")[0][1:] for l in b.splitlines() if l.startswith("[")]
+check(order[1] == "Where we met" and len(order) == sum(1 for l in mid["links"] if l["url"]) + 1,
+      "dragged to second, Where we met goes out second")
+check(welcome.validate(dict(SETTINGS, met_index=99), ROSTER)["met_index"]
+      == len(welcome.validate(SETTINGS, ROSTER)["links"])
+      and welcome.validate(dict(SETTINGS, met_index="x"), ROSTER)["met_index"] == 0,
+      "a place past the end is the end; nonsense is first")
+pl, _ht = welcome.rendered(mid)
+check(pl.splitlines().index("{where_we_met}") > 0,
+      "and the cloud's marker sits in the same place")
+
 if failures:
     print(f"\n{len(failures)} failure(s)")
     sys.exit(1)

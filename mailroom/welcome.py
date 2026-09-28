@@ -125,7 +125,17 @@ def validate(settings, roster=None):
             "body": body, "links": links,
             # Off only when switched off: a template saved before the
             # switch existed gets the link (asked for 2026-09-28).
-            "met_link": settings.get("met_link") is not False}
+            "met_link": settings.get("met_link") is not False,
+            # Where among the links it goes, 0 = first (dragged into
+            # place in Settings, 2026-09-28).
+            "met_index": _met_index(settings.get("met_index"), len(links))}
+
+
+def _met_index(value, count):
+    try:
+        return max(0, min(count, int(value or 0)))
+    except (TypeError, ValueError):
+        return 0
 
 
 def save(db, settings, roster=None, actor="page", push=None):
@@ -166,14 +176,16 @@ MAPS_PREFIX = "https://maps.apple.com/?ll="
 
 
 def _link_lines(settings, met_url=None, keep_mark=False):
-    lines = []
+    lines = [f"[{l['label'] or l['url']}]({l['url']})"
+             for l in settings.get("links") or [] if l.get("url")]
+    met = None
     if settings.get("met_link", True):
         if keep_mark:
-            lines.append(MET_MARK)
+            met = MET_MARK
         elif met_url and met_url.startswith(MAPS_PREFIX):
-            lines.append(f"[{MET_LABEL}]({met_url})")
-    lines += [f"[{l['label'] or l['url']}]({l['url']})"
-              for l in settings.get("links") or [] if l.get("url")]
+            met = f"[{MET_LABEL}]({met_url})"
+    if met:
+        lines.insert(_met_index(settings.get("met_index"), len(lines)), met)
     return lines
 
 

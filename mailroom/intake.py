@@ -50,8 +50,11 @@ LIMITS = {"name": 120, "email": 200, "phone": 40, "company": 120,
 MULTILINE = ("note", "voice")
 # Where the form was filled in, from the iPhone's location (2026-09-25).
 LOCATION = ("latitude", "longitude", "accuracy_m")
+# The recording itself (2026-09-28): base64 audio and its type. Read on
+# this Mac by transcribe.py, kept under VOICE_DIR, never shown as text.
+AUDIO = ("audio", "audio_type")
 # Every column the form may write, in the order the grant names them.
-FIELDS = tuple(LIMITS) + ("follow_up",) + LOCATION
+FIELDS = tuple(LIMITS) + ("follow_up",) + LOCATION + AUDIO
 EMAIL_SHAPE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 # How far ahead a catch-up date may be; the table's trigger says the same.
 MAX_AHEAD_DAYS = 1095
@@ -59,6 +62,7 @@ MAX_AHEAD_DAYS = 1095
 MAX_ACCURACY_M = 100_000
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+VOICE_DIR = os.path.join(ROOT, "data", "voice")
 PLACENAME_SRC = os.path.join(ROOT, "mailroom", "placename.swift")
 PLACENAME_BIN = os.path.join(ROOT, "data", "bin", "placename")
 
@@ -215,7 +219,11 @@ def to_contact(row, place=None):
     email = f["email"].lower()
     if email and not EMAIL_SHAPE.match(email):
         email = ""
-    if not f["name"] or not (email or f["phone"]):
+    # Said rather than typed: the name and address are in the recording,
+    # and are read out of it after this (voice_fill), so their absence
+    # here is not a reason to refuse.
+    spoken = bool(f["voice"] or row.get("audio") or row.get("_heard"))
+    if not spoken and (not f["name"] or not (email or f["phone"])):
         return None
 
     when = str(row.get("created_at") or "")[:10] or dt.date.today().isoformat()
@@ -234,6 +242,8 @@ def to_contact(row, place=None):
         # Kept word for word: what the model makes of it below is a
         # reading, and this is what it was read from.
         note += "\n\nWhat they said (by voice):\n" + f["voice"]
+    if row.get("_heard"):
+        note += "\n\n" + row["_heard"]
     return {
         "id": contact_id(row), "_added": True,
         "display_name": f["name"], "job_title": f["job_title"],
@@ -352,6 +362,52 @@ def voice_fill(contact, transcript, call=None, today=None):
         contact["match_evidence"] = list(contact.get("match_evidence") or []) \
             + ["filled in from what they said, read by Claude"]
     return filled
+
+
+def hear(row, transcriber=None):
+    """A row with a recording, with the recording kept and its words read.
+
+    The audio is written under VOICE_DIR first (0600), so whatever happens
+    next it is not lost; then transcribed locally. Returns a new row with
+    the words appended to `voice` and a line for the notes in `_heard`
+    saying where the recording is — or why it could not be read.
+    """
+    import base64
+    from . import transcribe
+    row = dict(row)
+    try:
+        data = base64.b64decode(str(row.get("audio") or ""), validate=False)
+    except ValueError:
+        data = b""
+    rid = re.sub(r"[^0-9a-f-]", "", str(row.get("id") or "").lower())
+    if not data or not rid:
+        row["_heard"] = "A recording came with this entry but it was empty."
+        return row
+    os.makedirs(VOICE_DIR, exist_ok=True)
+    path = os.path.join(VOICE_DIR, rid + transcribe.extension(row.get("audio_type")))
+    tmp = path + ".part"
+    with open(tmp, "wb") as handle:
+        handle.write(data)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+    rel = os.path.relpath(path, ROOT)
+    try:
+        words = (transcriber or transcribe.transcribe)(data, row.get("audio_type"))
+    except Exception as exc:                        # noqa: BLE001
+        row["_heard"] = (f"They recorded a message; it could not be read "
+                         f"({exc}). The recording is kept at {rel}.")
+        return row
+    row["voice"] = " ".join(x for x in (str(row.get("voice") or "").strip(),
+                                        words) if x)[:LIMITS["voice"]]
+    row["_heard"] = f"Read from their recording on this Mac; kept at {rel}."
+    return row
+
+
+def _fallback_name(contact):
+    """A spoken entry whose name could not be read still needs a label."""
+    if not contact.get("display_name") and not contact.get("email"):
+        when = str((contact.get("source") or {}).get("at") or "")[:10]
+        contact["display_name"] = "Voice entry " + (when or dt.date.today().isoformat())
 
 
 def _headers(secret):
@@ -478,6 +534,8 @@ def pull(db=None, http=requests):
             rid = row.get("id")
             if not rid:
                 continue
+            if row.get("audio") and not _already_have(db, contact_id(row)):
+                row = hear(row)
             contact = to_contact(row, place=place_name)
             if contact is None:
                 # Junk that got past the table's checks: nothing to propose,
@@ -495,6 +553,7 @@ def pull(db=None, http=requests):
             else:
                 if row.get("voice"):
                     voice_fill(contact, row.get("voice"))
+                _fallback_name(contact)
                 # Underscored, so apply_edits.py strips it: a hint for the
                 # page, not a field on the contact.
                 contact["_duplicates"] = possible_duplicates(contact, others)
