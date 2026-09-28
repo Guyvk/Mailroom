@@ -65,7 +65,7 @@ print("what it refuses — the whole point")
 refuses(["attacker@evil.com"], "an address not on the message is refused")
 refuses(["guyvk@hotmail.com", "attacker@evil.com"],
         "one bad address refuses the send rather than silently dropping it")
-refuses(["acsupportcase@apple.com"],
+refuses(["acsupportcase@apple.com"],  # From is not To or Cc
         "even the sender cannot be added as a cc through this route")
 check(send_mail.reply_cc({"cc": []}, []) == [],
       "a message with no cc and nothing ticked is fine")
@@ -75,6 +75,34 @@ try:
     check(False, "a message with no cc refuses every address")
 except send_mail.SendError:
     check(True, "a message with no cc refuses every address")
+
+print("Reply All: the To line counts too (2026-09-25)")
+NELSON = {
+    "subject": "Re: Vervolggesprek en kennismaking met Guy",
+    "from": [{"name": "Nelson da Silva", "email": "nelson@pr.co"}],
+    "to": [{"name": "Rieko | JetConsult", "email": "rieko@jetconsult.com"}],
+    "cc": [{"name": "Guy van Koolwijk", "email": "guy@pr.co"}],
+}
+check(send_mail.reply_cc(NELSON, ["rieko@jetconsult.com"])
+      == ["rieko@jetconsult.com"],
+      "someone the original was addressed to can be kept on the reply")
+try:
+    send_mail.reply_cc(NELSON, ["rieko@jetconsult.com", "new@stranger.nl"])
+    check(False, "the To line widens nothing beyond the original's headers")
+except send_mail.SendError:
+    check(True, "the To line widens nothing beyond the original's headers")
+m = send_mail.build_reply(NELSON, "hi", from_name="Guy", from_address="guy@pr.co",
+                          cc=send_mail.reply_cc(NELSON, ["rieko@jetconsult.com"]))
+check(m["To"] == "nelson@pr.co" and m["Cc"] == "rieko@jetconsult.com",
+      "the sender is To and the rest of the thread is Cc")
+
+import build_app                                        # noqa: E402
+others = build_app.reply_others(
+    dict(NELSON, to=NELSON["to"] + [{"name": "N", "email": "Nelson@pr.co"}],
+         cc=NELSON["cc"] + [{"name": "R", "email": "RIEKO@jetconsult.com"}]),
+    "nelson@pr.co", "guy@pr.co")
+check([p["email"] for p in others] == ["rieko@jetconsult.com"],
+      "the page offers the thread minus you and the sender, each once")
 
 print("the built message carries it")
 message = send_mail.build_reply(

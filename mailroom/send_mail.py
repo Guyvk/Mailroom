@@ -50,7 +50,7 @@ from email.utils import (formataddr, formatdate, make_msgid, parseaddr,
 
 from googleapiclient.errors import HttpError
 
-from . import mark_read
+from . import config, mark_read
 
 SMTP_TIMEOUT = 30
 
@@ -196,15 +196,19 @@ def reply_cc(original, wanted):
     is: recipients come from the archived original and nowhere else. A
     caller may *narrow* that list — the tick boxes in the page do exactly
     that — and may not add to it. Nothing here accepts an address that is
-    not already in the original's own Cc header, so no caller, heuristic
-    or model can put a new person on a reply.
+    not already in the original's own To or Cc header, so no caller,
+    heuristic or model can put a new person on a reply.
+
+    To as well as Cc since 2026-09-25, the way Reply All works: Nelson
+    wrote to Rieko and cc'd Guy, and a reply that could keep only the Cc
+    line went to Nelson alone. The others on To go out as Cc.
 
     An address that is not on the message is refused rather than dropped:
     sending to fewer people than the page just showed you is its own bad
     surprise, and a silent drop is how you find out weeks later.
     """
     allowed = {}
-    for person in original.get("cc") or []:
+    for person in (original.get("to") or []) + (original.get("cc") or []):
         email = (person.get("email") or "").strip()
         if email:
             allowed.setdefault(email.lower(), email)
@@ -270,6 +274,69 @@ def build_reply(original, body, from_name, from_address, to=None, cc=None,
     if html and LINK_RE.search(body):
         message.add_alternative(render_html(body), subtype="html")
     return message
+
+
+def build_welcome(to_address, subject, body, from_name, from_address):
+    """A welcome mail to someone who filled in the intake form.
+
+    The one message here that is not a reply, so it gets its own builder
+    and its own narrowness: exactly one recipient, no Cc, no Bcc, and no
+    threading headers to borrow. Who that recipient is was decided by the
+    person typing their own address into the form — welcome.py passes it
+    and nothing else — and never by a caller, a model or the page. The
+    body is Guy's template with the person's first name in it, rendered
+    through the same render_plain / render_html pair as a reply, so the
+    links follow the same rules (allowlisted schemes, escape first).
+    """
+    to_address = str(to_address or "").strip()
+    if (not re.fullmatch(r"[^@\s,;<>\"]+@[^@\s,;<>\"]+\.[^@\s,;<>\"]+",
+                         to_address)):
+        raise SendError(f"not a single usable address: {to_address!r}")
+    message = EmailMessage()
+    message["From"] = (formataddr((from_name, from_address)) if from_name
+                       else from_address)
+    message["To"] = to_address
+    message["Subject"] = " ".join(str(subject or "").split()) or "Hello"
+    message["Date"] = formatdate(localtime=True)
+    domain = from_address.split("@")[-1] if "@" in from_address else None
+    message["Message-ID"] = make_msgid(domain=domain)
+    message.set_content(render_plain(body))
+    if LINK_RE.search(body):
+        message.add_alternative(render_html(body), subtype="html")
+    return message
+
+
+def dispatch(account, message, env):
+    """Send a built message from `account`, and file the copy where SMTP
+    leaves none. Returns (sent_id, filed, filed_to, filing_error).
+
+    The one delivery path for a reply and a welcome alike, so the rule
+    below lives in one place.
+    """
+    if account.get("route") == "gmail":
+        sent_id = send_gmail(account, message)
+        # Gmail's own send files the copy into SENT. Nothing to append.
+        return sent_id, True, "SENT", None
+
+    creds = config.imap_credentials(account)
+    settings = smtp_settings(account, env)
+    sent_id = send_smtp(account, creds, settings, message)
+
+    # THE MAIL HAS GONE. Nothing from here on may raise out of this
+    # function: a message that was delivered and then failed to be filed
+    # is a send that succeeded, and reporting it as a failure would be the
+    # worse of the two lies. Hence the bare except as well as FilingError
+    # — an unforeseen fault filing the copy must not rewrite what we say
+    # about the delivery.
+    try:
+        filed_to = file_to_sent(account, creds, message,
+                                env.get(config.env_prefix(account["key"])
+                                        + "_SENT"))
+        return sent_id, True, filed_to, None
+    except FilingError as exc:
+        return sent_id, False, None, str(exc)
+    except Exception as exc:                    # noqa: BLE001 — see above
+        return sent_id, False, None, f"unexpected error filing the copy: {exc}"
 
 
 def send_gmail(account, message, interactive=False):

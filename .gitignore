@@ -52,3 +52,6 @@ whatsapp_contacts_review.md
 .claude/worktrees/
 # The intake form is a source file, not a generated page.
 !intake/index.html
+
+# Supabase CLI state (the linked project ref); not source.
+supabase/.temp/

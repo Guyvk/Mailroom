@@ -422,9 +422,9 @@ import summarise_chat
 from google_auth_oauthlib.flow import InstalledAppFlow
 from mailroom import (calendar_app, calendar_event, classify, config,
                       crm_lookup,
-                      envfile, gmail_route,
+                      envfile, gmail_route, intake,
                       imap_route, mark_read, redact, roster, send_mail, store,
-                      whatsapp)
+                      welcome, whatsapp)
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -436,6 +436,7 @@ DROP_ROUTE = "/crm/drop-chat"
 SAVE_ROUTE = "/crm/save"
 APPLY_ROUTE = "/crm/apply-edits"
 PENDING_ROUTE = "/crm/pending"
+INTAKE_ROUTE = "/crm/intake"
 DRAFT_ROUTE = "/mail/draft-reply"
 OPENINGS_ROUTE = "/mail/openings"
 MARK_ROUTE = "/mail/mark-read"
@@ -454,6 +455,7 @@ AUTH_TIMEOUT = 300
 # One at a time. Two flows would race for the same token file and, worse,
 # put two consent windows on screen with nothing saying which is which.
 _AUTH_LOCK = threading.Lock()
+_INTAKE_LOCK = threading.Lock()
 TEST_CREDENTIALS_ROUTE = "/settings/test-credentials"
 SEND_ROUTE = "/mail/send"
 CANCEL_ROUTE = "/mail/cancel-send"
@@ -477,9 +479,14 @@ PIPELINE_ATTACH_ROUTE = "/pipeline/attach"
 PIPELINE_DETACH_ROUTE = "/pipeline/detach"
 PIPELINE_DELETE_ROUTE = "/pipeline/delete"
 PIPELINE_RESTORE_ROUTE = "/pipeline/restore"
+PIPELINE_ARCHIVE_ROUTE = "/pipeline/archive"
+PIPELINE_UNARCHIVE_ROUTE = "/pipeline/unarchive"
 PIPELINE_FILE_ROUTE = "/pipeline/file"
 DISCIPLINES_ROUTE = "/settings/disciplines"
 DISCIPLINE_RENAME_ROUTE = "/settings/disciplines/rename"
+# The welcome mail to people who fill in the intake form (welcome.py).
+WELCOME_ROUTE = "/settings/welcome"
+WELCOME_TEST_ROUTE = "/settings/welcome/test"
 SENT_ROUTE = "/mail/sent"
 SENT_HIDE_ROUTE = "/mail/sent/hide"
 # How far back the Sent list in Settings looks. A window on the journal,
@@ -929,31 +936,8 @@ def deliver(original, account, text, cc=None, html=False):
         from_name=os.environ.get("MAILROOM_FROM_NAME") or "",
         from_address=from_address, cc=cc or None, html=html)
 
-    if account.get("route") == "gmail":
-        sent_id = send_mail.send_gmail(account, message)
-        # Gmail's own send files the copy into SENT. Nothing to append.
-        filed, filed_to, filing_error = True, "SENT", None
-    else:
-        creds = config.imap_credentials(account)
-        settings = send_mail.smtp_settings(account, os.environ)
-        sent_id = send_mail.send_smtp(account, creds, settings, message)
-
-        # THE MAIL HAS GONE. Nothing from here on may raise out of this
-        # function: a reply that was delivered and then failed to be filed
-        # is a send that succeeded, and journalling it as a failure would
-        # be the worse of the two lies. Hence the bare except as well as
-        # FilingError — an unforeseen fault filing the copy must not
-        # rewrite what we say about the delivery.
-        filed, filed_to, filing_error = False, None, None
-        try:
-            filed_to = send_mail.file_to_sent(
-                account, creds, message,
-                os.environ.get(config.env_prefix(account["key"]) + "_SENT"))
-            filed = True
-        except send_mail.FilingError as exc:
-            filing_error = str(exc)
-        except Exception as exc:                # noqa: BLE001 — see above
-            filing_error = f"unexpected error filing the copy: {exc}"
+    sent_id, filed, filed_to, filing_error = send_mail.dispatch(
+        account, message, os.environ)
 
     return {
         "sent_id": sent_id,
@@ -1498,7 +1482,11 @@ class Handler(BaseHTTPRequestHandler):
                                PIPELINE_SAVE_ROUTE, PIPELINE_ORDER_ROUTE,
                                PIPELINE_ATTACH_ROUTE, PIPELINE_DETACH_ROUTE,
                                PIPELINE_DELETE_ROUTE, PIPELINE_RESTORE_ROUTE,
-                               DISCIPLINES_ROUTE, DISCIPLINE_RENAME_ROUTE):
+                               PIPELINE_ARCHIVE_ROUTE,
+                               PIPELINE_UNARCHIVE_ROUTE,
+                               DISCIPLINES_ROUTE, DISCIPLINE_RENAME_ROUTE,
+                               INTAKE_ROUTE, WELCOME_ROUTE,
+                               WELCOME_TEST_ROUTE):
             self._send(404, {"error": "not found"}, origin)
             return
         try:
@@ -1549,11 +1537,24 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == PIPELINE_RESTORE_ROUTE:
             self._pipeline_restore(body, origin)
             return
+        if parsed.path in (PIPELINE_ARCHIVE_ROUTE, PIPELINE_UNARCHIVE_ROUTE):
+            self._pipeline_archive(body, origin,
+                                   back=parsed.path == PIPELINE_UNARCHIVE_ROUTE)
+            return
         if parsed.path == DISCIPLINES_ROUTE:
             self._disciplines_save(body, origin)
             return
         if parsed.path == DISCIPLINE_RENAME_ROUTE:
             self._discipline_rename(body, origin)
+            return
+        if parsed.path == WELCOME_ROUTE:
+            self._welcome_save(body, origin)
+            return
+        if parsed.path == WELCOME_TEST_ROUTE:
+            self._welcome_test(body, origin)
+            return
+        if parsed.path == INTAKE_ROUTE:
+            self._intake(origin)
             return
         if parsed.path == CALENDAR_SKIP_ROUTE:
             self._calendar_skip(body, origin)
@@ -1794,6 +1795,41 @@ class Handler(BaseHTTPRequestHandler):
             db.close()
 
         self._send(200, {"ok": True, "saved": saved, "stored": stored}, origin)
+
+    def _intake(self, origin):
+        """Collect the phone form's entries now, rather than at the next
+        refresh (asked for 2026-09-23: an entry made at 16:51 waited for the
+        20:00 run). The page calls it on load and when the tab comes back.
+
+        Takes no input: it moves Supabase rows into `pending` and nothing
+        else, exactly as pull_intake.py does. Not set up is a quiet 200 —
+        a machine without the key has not opted in, and the page asks on
+        every load.
+        """
+        _, secret = intake.settings()
+        if not secret:
+            self._send(200, {"ok": True, "set_up": False, "entries": []},
+                       origin)
+            return
+        # One at a time: two tabs, or a tab and a focus event, would each
+        # read the same rows. The ids make that harmless; the lock makes it
+        # not happen.
+        if not _INTAKE_LOCK.acquire(blocking=False):
+            self._send(200, {"ok": True, "set_up": True, "busy": True,
+                             "entries": []}, origin)
+            return
+        try:
+            result = intake.pull()
+        except Exception as exc:     # network, Supabase, the store
+            self._send(502, {"error": f"{type(exc).__name__}: {exc}"}, origin)
+            return
+        finally:
+            _INTAKE_LOCK.release()
+        self._send(200, {"ok": True, "set_up": True,
+                         "entries": result["entries"],
+                         "skipped": len(result["skipped"]),
+                         "refused": len(result["refused"]),
+                         "more": result["more"]}, origin)
 
     def _pending(self, origin):
         """Hand back everything the store is holding.
@@ -2252,6 +2288,29 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             db.close()
 
+    def _pipeline_archive(self, body, origin, back=False):
+        """Put one opportunity away, or bring it back: {"id": ...}. No
+        confirm either way — nothing is removed, and the contact card
+        lists what is archived with the way back beside it."""
+        try:
+            db = store.open_db()
+        except (OSError, sqlite3.Error) as exc:
+            self._send(503, {"error": f"cannot open the store: {exc}"}, origin)
+            return
+        try:
+            oid = str(body.get("id") or "")
+            row = (store.unarchive_opportunity(db, oid) if back
+                   else store.archive_opportunity(db, oid))
+            self._send(200, {"ok": True, "opportunity": row,
+                             "opportunities": store.load_opportunities(db)},
+                       origin)
+        except KeyError:
+            self._send(404, {"error": "no such opportunity"}, origin)
+        except ValueError as exc:
+            self._send(400, {"error": str(exc)}, origin)
+        finally:
+            db.close()
+
     def _pipeline_file(self, query, origin):
         """The bytes of one attachment, by its id.
 
@@ -2324,6 +2383,74 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"ok": True, "disciplines": clean}, origin)
         except ValueError as exc:
             self._send(400, {"error": str(exc)}, origin)
+        finally:
+            db.close()
+
+    def _welcome_state(self, db):
+        """What Settings → Welcome mail draws: the template, who can send
+        it, and the last welcomes with what became of them."""
+        try:
+            roster = config.load_roster()
+        except Exception:                           # noqa: BLE001
+            roster = []
+        accounts = [{"key": a["key"], "address": a.get("address"),
+                     "route": a.get("route"),
+                     "can_send": (mark_read.has_write_token(a["key"])
+                                  if a.get("route") == "gmail" else True)}
+                    for a in roster]
+        return {"ok": True, "settings": welcome.load(db),
+                "accounts": accounts, "recent": welcome.recent(db),
+                "cloud": welcome.cloud_state(db),
+                "sent_today": welcome.sent_today(db),
+                "daily_cap": welcome.DAILY_CAP}
+
+    def _welcome(self, origin):
+        try:
+            db = store.open_db()
+        except (OSError, sqlite3.Error) as exc:
+            self._send(503, {"error": f"cannot open the store: {exc}"}, origin)
+            return
+        try:
+            self._send(200, self._welcome_state(db), origin)
+        finally:
+            db.close()
+
+    def _welcome_save(self, body, origin):
+        """Replace the template: {"settings": {...}}. Sends nothing."""
+        try:
+            db = store.open_db()
+        except (OSError, sqlite3.Error) as exc:
+            self._send(503, {"error": f"cannot open the store: {exc}"}, origin)
+            return
+        try:
+            welcome.save(db, body.get("settings"))
+            self._send(200, self._welcome_state(db), origin)
+        except welcome.WelcomeError as exc:
+            self._send(400, {"error": str(exc)}, origin)
+        finally:
+            db.close()
+
+    def _welcome_test(self, body, origin):
+        """Send the template to the sending mailbox's own address.
+
+        The recipient is not in the body and cannot be: it is the
+        account's own address. confirm:true, like every send."""
+        if body.get("confirm") is not True:
+            self._send(400, {"error": "refusing to send without confirm:true"},
+                       origin)
+            return
+        try:
+            db = store.open_db()
+        except (OSError, sqlite3.Error) as exc:
+            self._send(503, {"error": f"cannot open the store: {exc}"}, origin)
+            return
+        try:
+            to = welcome.send_test(db, body.get("settings") or {})
+            self._send(200, {"ok": True, "to": to}, origin)
+        except welcome.WelcomeError as exc:
+            self._send(400, {"error": str(exc)}, origin)
+        except Exception as exc:                    # noqa: BLE001
+            self._send(502, {"error": str(exc)}, origin)
         finally:
             db.close()
 
@@ -2946,6 +3073,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == DISCIPLINES_ROUTE:
             self._disciplines(origin)
+            return
+        if parsed.path == WELCOME_ROUTE:
+            self._welcome(origin)
             return
         if parsed.path == UNMARKED_ROUTE:
             self._unmarked(origin)

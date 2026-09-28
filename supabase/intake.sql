@@ -9,7 +9,7 @@
 --
 -- The publishable key is in the form's page source, so assume anyone has it.
 -- What it can do is therefore exactly this, and nothing else:
---   * INSERT one row, into the six columns below, within the length limits;
+--   * INSERT one row, into the eleven columns below, within the length limits;
 --   * not SELECT, UPDATE or DELETE anything — not even its own row back.
 -- The secret key (on the Mac only, in .env) is what reads and deletes.
 
@@ -22,11 +22,41 @@ create table if not exists public.intake (
   company     text check (company is null or char_length(company) <= 120),
   job_title   text check (job_title is null or char_length(job_title) <= 120),
   note        text check (note is null or char_length(note) <= 1000),
+  follow_up   date,
   -- A person is found again by an address or a number; a name alone is not
   -- enough to reach anyone.
   constraint intake_reachable check (
     coalesce(btrim(email), '') <> '' or coalesce(btrim(phone), '') <> '')
 );
+
+-- Added 2026-09-23: when the person would like to catch up. `add column if
+-- not exists` so this file still runs against the table made before it.
+-- Its range is checked in the trigger below, not here: a check on
+-- current_date would fail old rows on a restore.
+alter table public.intake add column if not exists follow_up date;
+
+-- Added 2026-09-25: where the form was filled in, from the iPhone's own
+-- location — so "where did we meet?" has an answer. Guy's phone, not the
+-- person's; the form says it is noted. All three or none: a latitude with
+-- no longitude is not a place.
+alter table public.intake add column if not exists latitude   double precision;
+alter table public.intake add column if not exists longitude  double precision;
+alter table public.intake add column if not exists accuracy_m real;
+alter table public.intake drop constraint if exists intake_location;
+alter table public.intake add constraint intake_location check (
+  num_nonnulls(latitude, longitude, accuracy_m) = 0
+  or (num_nonnulls(latitude, longitude, accuracy_m) = 3
+      and latitude between -90 and 90 and longitude between -180 and 180
+      and accuracy_m between 0 and 100000));
+
+-- Added 2026-09-28: what the person said, when they used "Record by
+-- voice" instead of typing — the phone's own speech-to-text, word for
+-- word. The Mac reads it once on collection; it never leaves the row
+-- otherwise.
+alter table public.intake add column if not exists voice text;
+alter table public.intake drop constraint if exists intake_voice;
+alter table public.intake add constraint intake_voice check (
+  voice is null or char_length(voice) <= 2000);
 
 -- Row level security on, and one policy: the public may insert. With no
 -- select policy, nothing the public key sends can read a row.
@@ -37,11 +67,12 @@ create policy "the form may add a row" on public.intake
   for insert to anon with check (true);
 
 -- Belt and braces under the policy: take every table privilege away from the
--- public roles, then give back INSERT on the six typed columns only. So `id`
+-- public roles, then give back INSERT on the eleven typed columns only. So `id`
 -- and `created_at` cannot be forged, and a new column added later is not
 -- writable by the form until someone grants it on purpose.
 revoke all on public.intake from anon, authenticated;
-grant insert (name, email, phone, company, job_title, note)
+grant insert (name, email, phone, company, job_title, note, voice,
+              follow_up, latitude, longitude, accuracy_m)
   on public.intake to anon;
 
 -- A flood guard. The form link is public, so something could fill the table
@@ -50,6 +81,11 @@ grant insert (name, email, phone, company, job_title, note)
 create or replace function public.intake_flood_guard() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
+  if new.follow_up is not null
+     and (new.follow_up < current_date - 1
+          or new.follow_up > current_date + 1095) then
+    raise exception 'the catch-up date must be from today to three years ahead';
+  end if;
   if (select count(*) from public.intake
         where created_at > now() - interval '10 minutes') >= 30 then
     raise exception 'too many entries just now, try again in a few minutes';

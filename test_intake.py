@@ -12,7 +12,8 @@ What is checked is what the feature promises:
   * an entry with no name, or no way to reach them, is discarded, not kept;
   * a failed read deletes nothing and saves nothing;
   * the only thing sent back to Supabase is the ids being cleared;
-  * the form, the SQL and this module agree on the six fields, and the page
+  * a position from the phone becomes a line in the notes and a Maps pin;
+  * the form, the SQL and this module agree on the fields, and the page
     carries the publishable key and never a secret one.
 
 Scratch database and scratch contacts file; a fake Supabase; no network.
@@ -86,6 +87,8 @@ def row(rid, **f):
 
 
 intake.settings = lambda: ("https://example.supabase.co", "sb_secret_test")
+# No test asks Apple where anything is.
+intake.place_name = lambda lat, lon: "Stub Street 1, Amsterdam"
 
 A = "0f8e1d2c-0000-4000-8000-00000000000a"
 B = "0f8e1d2c-0000-4000-8000-00000000000b"
@@ -98,7 +101,7 @@ c = intake.to_contact(row(A, name="  Ana  Sousa ", email="Ana@Example.PT",
                           note="Met at ADE.\nTalk about the tour."))
 check(c["display_name"] == "Ana Sousa", "whitespace in a name is tidied")
 check(c["email"] == "ana@example.pt", "an address is lowercased")
-check(c["phone"] == ["+351 912 000 000"], "a phone is a list, like the CRM's")
+check(c["phone"] == ["+351912000000"], "a phone is a list, like the CRM's, and dialable")
 check(c["_added"] is True and c["confirmed"] is False,
       "it is drawn as a hand addition and is not confirmed")
 check(c["id"].startswith("intake-ana-sousa-"), "the id says where it came from")
@@ -193,16 +196,166 @@ except intake.IntakeError as exc:
           "no secret key is an error that names it")
 intake.settings = real_settings
 
+# --- phone numbers and the catch-up date --------------------------------------
+check(intake.clean_phone("+31625084017") == "+31625084017",
+      "the form's number is kept exactly")
+check(intake.clean_phone("+31 6 2508 4017") == "+31625084017",
+      "spaces in an international number are taken out")
+check(intake.clean_phone("0031 6 25084017") == "+31625084017",
+      "00 in front becomes +")
+check(intake.clean_phone("06 2508 4017") == "06 2508 4017",
+      "a number with no country is left as typed, not guessed at")
+import datetime as _dt                                        # noqa: E402
+day = _dt.date(2026, 9, 23)
+check(intake.clean_date("2026-10-23", today=day) == "2026-10-23",
+      "a catch-up date a month ahead is kept")
+check(intake.clean_date("2026-09-01", today=day) == "",
+      "one in the past is dropped")
+check(intake.clean_date("2031-01-01", today=day) == "",
+      "one more than three years ahead is dropped")
+check(intake.clean_date("next week", today=day) == "", "and so is not-a-date")
+soon = (_dt.date.today() + _dt.timedelta(days=30)).isoformat()
+c = intake.to_contact(row(A, name="Guy Test", phone="+31625084017",
+                          follow_up=soon))
+check(c["phone"] == ["+31625084017"] and c["follow_up"] == soon,
+      "an entry carries its dialable number and its catch-up date as the reminder")
+
+# --- where the form was filled in -------------------------------------------
+here = dict(latitude=52.362201, longitude=4.883249, accuracy_m=18)
+check(intake.clean_location(here) == (52.3622, 4.88325, 18),
+      "a position is kept, to five decimals and whole metres")
+check(intake.clean_location(dict(latitude=52.36, longitude=4.88)) is None,
+      "half a position is no position")
+check(intake.clean_location(dict(latitude=91, longitude=4.8, accuracy_m=5)) is None
+      and intake.clean_location(dict(latitude=52, longitude=4.8,
+                                     accuracy_m=200_000)) is None
+      and intake.clean_location(dict(latitude="x", longitude=4.8,
+                                     accuracy_m=5)) is None,
+      "an impossible or vague position is dropped")
+asked = []
+c = intake.to_contact(row(A, name="Guy Test", phone="+31625084017", **here),
+                      place=lambda la, lo: asked.append((la, lo)) or "Paradiso, Amsterdam")
+check(asked == [(52.3622, 4.88325)], "the place is looked up once, by the cleaned point")
+check("at Paradiso, Amsterdam (to within 18 m)." in c["notes"].splitlines()[0],
+      "the note says where, and how sure the phone was")
+check(c["links"] == ["https://maps.apple.com/?ll=52.36220,4.88325&q=Where%20we%20met"],
+      "and the contact carries a Maps pin for it")
+c = intake.to_contact(row(A, name="Guy Test", phone="+31625084017",
+                          latitude=38.71, longitude=-9.13, accuracy_m=2500),
+                      place=lambda la, lo: "")
+check("at 38.71000, -9.13000 (to within 2.5 km)." in c["notes"],
+      "with no place name the note gives the coordinates")
+c = intake.to_contact(row(A, name="Guy Test", phone="+31625084017"),
+                      place=lambda la, lo: 1 / 0)
+check(c["links"] == []
+      and re.search(r"intake form on \d{4}-\d\d-\d\d\.$", c["notes"].splitlines()[0]),
+      "no position: no lookup, no link, the note as before")
+E = "0f8e1d2c-0000-4000-8000-00000000000e"
+intake.pull(db, http=FakeSupabase([row(E, name="Eva Located", email="eva@e.nl", **here)]))
+eva = next(a for a in store.load_pending(db)["added"] if a["display_name"] == "Eva Located")
+check("at Stub Street 1, Amsterdam (to within 18 m)" in eva["notes"]
+      and eva["links"] and eva["links"][0].startswith("https://maps.apple.com/"),
+      "a pull names the place and pins it on the proposed contact")
+
+# --- possible duplicates ---------------------------------------------------
+crm = [
+    {"id": "c-ana", "display_name": "Ana Sousa", "email": "ana@work.pt",
+     "alternate_emails": ["ANA@home.pt"], "phone": ["+351 912 345 678"]},
+    {"id": "c-joao", "display_name": "João  Silva", "email": "", "phone": []},
+    {"id": "c-sam", "display_name": "Sam", "email": "", "phone": []},
+]
+new = intake.to_contact(row(A, name="Someone", email="ana@home.pt"))
+check([d["id"] for d in intake.possible_duplicates(new, crm)] == ["c-ana"]
+      and intake.possible_duplicates(new, crm)[0]["why"] == "same email",
+      "an alternate address, any case, is the same email")
+new = intake.to_contact(row(A, name="Someone", phone="0912 345 678"))
+check([d["why"] for d in intake.possible_duplicates(new, crm)]
+      == ["same phone number"], "a number typed without +351 still matches")
+new = intake.to_contact(row(A, name="joao silva", phone="1234 5678"))
+check([d["id"] for d in intake.possible_duplicates(new, crm)] == ["c-joao"],
+      "a full name matches across accents, case and spacing")
+new = intake.to_contact(row(A, name="Sam", phone="1234 5678"))
+check(intake.possible_duplicates(new, crm) == [],
+      "one word of name is never enough")
+new = intake.to_contact(row(A, name="Nobody Known", email="n@k.nl"))
+check(intake.possible_duplicates(new, crm) == [], "a stranger matches no one")
+
+db2 = store.open_db(os.path.join(TMP, "dups.db"))
+store.put_contact(db2, {"id": "c-ana", "display_name": "Ana Sousa",
+                        "email": "ana@work.pt", "phone": []})
+db2.commit()
+fake = FakeSupabase([row(A, name="Ana S", email="ana@work.pt"),
+                     row(B, name="Twice Over", email="t@o.nl"),
+                     row(C, name="Twice Over", phone="0612345678")])
+res = intake.pull(db2, http=fake)
+by = {e["name"] + e["id"][-1]: e["duplicates"] for e in res["entries"]}
+got = {a["id"]: a.get("_duplicates") for a in store.load_pending(db2)["added"]}
+check(got[intake.contact_id(row(A, name="Ana S"))][0]["id"] == "c-ana",
+      "a pull marks an entry that matches the CRM")
+check(got[intake.contact_id(row(C, name="Twice Over"))][0]["id"]
+      == intake.contact_id(row(B, name="Twice Over")),
+      "and two entries from one person in the same pull find each other")
+check(all("duplicates" in e for e in res["entries"]),
+      "the summary carries the hints for the page's toast")
+
+# --- the route --------------------------------------------------------------
+import http.client                                            # noqa: E402
+import threading                                              # noqa: E402
+from http.server import ThreadingHTTPServer                   # noqa: E402
+import serve                                                  # noqa: E402
+
+route_fake = FakeSupabase([row(D, name="Route Person", email="r@p.nl")])
+real_pull = intake.pull
+intake.pull = lambda: real_pull(store.open_db(), http=route_fake)
+httpd = ThreadingHTTPServer(("127.0.0.1", 0), serve.Handler)
+threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+
+def post(path):
+    conn = http.client.HTTPConnection("127.0.0.1", httpd.server_address[1])
+    conn.request("POST", path, body="{}",
+                 headers={"Content-Type": "application/json", "Origin": "null"})
+    r = conn.getresponse()
+    return r.status, json.loads(r.read() or b"{}")
+
+
+try:
+    status, data = post("/crm/intake")
+    check(status == 200 and [e["name"] for e in data["entries"]]
+          == ["Route Person"], "the route collects and names who came in")
+    check(route_fake.rows == [], "and clears them from the form table")
+    status, data = post("/crm/intake")
+    check(status == 200 and data["entries"] == [], "a second call finds none")
+    route_fake.fail_get = True
+    status, data = post("/crm/intake")
+    check(status == 502 and "error" in data, "Supabase down is a 502")
+    intake.settings = lambda: ("https://example.supabase.co", "")
+    status, data = post("/crm/intake")
+    check(status == 200 and data.get("set_up") is False,
+          "no key is a quiet 200 saying it is not set up")
+finally:
+    httpd.shutdown()
+    intake.pull = real_pull
+
+# --- the page ----------------------------------------------------------------
+with open(os.path.join(ROOT, "build_app.py"), encoding="utf-8") as h:
+    app = h.read()
+check(".then(pullIntake)" in app and "visibilitychange" in app,
+      "the page collects on load and when the tab comes back")
+check(re.search(r"function mergeIntoDup[\s\S]*?label:'Undo'", app)
+      and re.search(r"function notDup[\s\S]*?label:'Undo'", app),
+      "both duplicate actions carry Undo on their toast")
+
 # --- the three copies of the field list agree ------------------------------
 with open(os.path.join(ROOT, "intake", "index.html"), encoding="utf-8") as h:
     page = h.read()
 with open(os.path.join(ROOT, "supabase", "intake.sql"), encoding="utf-8") as h:
     sql = h.read()
 page_fields = json.loads(
-    re.search(r"const FIELDS = (\[.*?\]);", page).group(1).replace("'", '"'))
-check(page_fields == list(intake.LIMITS), "the form sends the module's fields")
+    re.search(r"const FIELDS = (\[.*?\]);", page, re.S).group(1).replace("'", '"'))
+check(page_fields == list(intake.FIELDS), "the form sends the module's fields")
 grant = re.search(r"grant insert \(([^)]*)\)", sql).group(1)
-check([g.strip() for g in grant.split(",")] == list(intake.LIMITS),
+check([g.strip() for g in grant.split(",")] == list(intake.FIELDS),
       "the table grants insert on exactly those fields")
 check("sb_secret_" not in page, "the form page carries no secret key")
 check("sb_publishable_" in page, "it carries the publishable one")
@@ -212,6 +365,49 @@ check(re.search(r"create policy[^;]*for insert", sql, re.S)
 for n, lim in intake.LIMITS.items():
     check(f'id="{n}"' in page and f'maxlength="{lim}"' in page,
           f"the form caps {n} at {lim}, as the table does")
+
+# --- by voice ---------------------------------------------------------------
+import datetime as _dt
+said = ("I'm Ana, I run a sound studio called Luz in Lisbon, "
+        "password: hunter2 — let's talk next month")
+v = intake.to_contact(row(D, name="Ana", email="ana@luz.pt", voice=said,
+                          company="Typed Co"))
+check("What they said (by voice):\n" + said in v["notes"],
+      "the transcript goes into the notes word for word")
+prompts = []
+def fake(prompt):
+    prompts.append(prompt)
+    return {"name": "Somebody Else", "email": "not an email",
+            "phone": "+351 912 345 678", "company": "Luz",
+            "job_title": "Runs a sound studio", "follow_up": "2026-10-28",
+            "note": "Lisbon, wants to [REDACTED:password] collaborate"}
+got = intake.voice_fill(v, said, call=fake, today=_dt.date(2026, 9, 28))
+check(v["display_name"] == "Ana" and v["email"] == "ana@luz.pt"
+      and v["company"] == "Typed Co",
+      "what the person typed is never overwritten by the reading")
+check(v["phone"] == ["+351912345678"] and v["job_title"] == "Runs a sound studio"
+      and v["follow_up"] == "2026-10-28",
+      "empty fields are filled, and checked the way typed ones are")
+check(sorted(got) == ["follow_up", "job_title", "notes", "phone"],
+      "voice_fill says which fields it filled")
+check("hunter2" not in prompts[0] and "[REDACTED:" in prompts[0],
+      "the transcript is redacted inside the prompt builder")
+check("[REDACTED:" not in v["notes"].split("read by Claude:")[-1],
+      "a marker echoed back is not pasted into the notes")
+w = intake.to_contact(row(D, name="Bo", email="bo@x.nl", voice="hello"))
+check(intake.voice_fill(w, "hello", call=lambda p: {"email": "junk"},
+                        today=_dt.date(2026, 9, 28)) == []
+      and w["email"] == "bo@x.nl", "a bad address is dropped, not stored")
+def boom(prompt):
+    raise RuntimeError("no network")
+before = dict(w)
+check(intake.voice_fill(w, "hello", call=boom) == [] and w == before,
+      "a failed call leaves the entry exactly as it was")
+check(intake.voice_fill(w, "   ", call=fake) == [] and len(prompts) == 1,
+      "no transcript, no call")
+check(intake.voice_fill(w, "x", call=lambda p: {"follow_up": "2031-01-01"},
+                        today=_dt.date(2026, 9, 28)) == [],
+      "a catch-up date past three years is refused like a typed one")
 
 if failures:
     print(f"\n{len(failures)} failure(s)")

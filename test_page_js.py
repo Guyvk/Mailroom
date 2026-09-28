@@ -110,7 +110,9 @@ if missing:
 
 # The same mistake, one layer in: a call inside a template expression.
 # Checked only for names that look like ours, to keep the noise down.
-called = set(re.findall(r"\$\{[^}]*?\b([a-z][A-Za-z0-9_$]{3,})\s*\(", script))
+# A name after a dot is a method (CSS.escape, event.stopPropagation), not
+# one of ours, so it is not a candidate at all.
+called = set(re.findall(r"\$\{[^}]*?(?<![.\w$])([a-z][A-Za-z0-9_$]{3,})\s*\(", script))
 unknown = sorted({n for n in called
                   if n not in DECLARED and n not in BUILTIN
                   and not n.startswith(("to", "is", "has"))

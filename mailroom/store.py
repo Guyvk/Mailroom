@@ -207,9 +207,9 @@ CREATE TABLE IF NOT EXISTS reminders (
 -- is not a column on `contacts` either; the sheet's old `stage` text was
 -- exactly that, and one word per person could not say what the work was.
 --
--- Nothing deletes a row. Dropping one is stage `closed`, and the record
--- stays readable — the history is the only place a lost lead can be
--- looked up later, and `closed` with an outcome is what "lost" means.
+-- Finished work is stage `closed` with an outcome, still on the board.
+-- Put away is `archived_at`: off the board, still listed on the contact,
+-- and the row, its files and its history all stay (2026-09-28).
 CREATE TABLE IF NOT EXISTS opportunities (
   id TEXT PRIMARY KEY,
   contact_id TEXT NOT NULL,    -- the person or organisation it is with
@@ -224,7 +224,8 @@ CREATE TABLE IF NOT EXISTS opportunities (
   rank REAL,                   -- order within its column, lowest first
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
-  closed_at TEXT
+  closed_at TEXT,
+  archived_at TEXT             -- set when put away; off the board, still kept
 );
 
 -- A file on an opportunity: a proposal, a quote, a deck (asked for
@@ -253,6 +254,22 @@ CREATE TABLE IF NOT EXISTS history (
 );
 
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+
+-- One row per welcome mail sent (or tried) to someone who filled in the
+-- intake form (asked for 2026-09-25). The record that it went and the
+-- rule's memory both: an address with a `sent` row is never welcomed
+-- again, and the rows of the last day are the daily cap. Never a word of
+-- what it said — that is the template in `meta`, and it is Guy's own text.
+CREATE TABLE IF NOT EXISTS welcomes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  address TEXT NOT NULL,       -- lowercased, what the person typed
+  contact_id TEXT,             -- the proposal it was sent for
+  account TEXT,                -- which mailbox it left from
+  status TEXT NOT NULL,        -- sent | failed | skipped
+  detail TEXT,                 -- why, when not sent
+  at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS welcomes_address ON welcomes(address);
 
 CREATE INDEX IF NOT EXISTS contacts_email ON contacts(email);
 CREATE INDEX IF NOT EXISTS contacts_company ON contacts(company);
@@ -755,7 +772,7 @@ OPPORTUNITY_FIELDS = ("contact_id", "title", "notes", "next_step", "due",
 # OPPORTUNITY_FIELDS on purpose: the page never sets it directly, only
 # through order_opportunities, which writes a whole column at once.
 OPPORTUNITY_COLUMNS = (("organisation", "TEXT"), ("rank", "REAL"),
-                       ("discipline", "TEXT"))
+                       ("discipline", "TEXT"), ("archived_at", "TEXT"))
 
 # What may be attached. A closed list of extensions, because the file is
 # served back over HTTP: an .html attachment would be a page running in
@@ -987,6 +1004,58 @@ def delete_opportunity(db, oid, actor="page"):
     return row
 
 
+def archive_opportunity(db, oid, actor="page"):
+    """Put one opportunity away (asked for 2026-09-28: "when deleting a
+    project, it should go into an archive and still be in the contact
+    card as an old project"). The row stays, every column and every file
+    as it was; `archived_at` takes it off the board and the contact card
+    lists it under Archived. unarchive_opportunity is the way back.
+    delete_opportunity below still removes a row outright, and is kept
+    only for Undo on a row that was made a moment ago."""
+    oid = str(oid or "").strip()
+    got = db.execute("SELECT * FROM opportunities WHERE id = ?",
+                     (oid,)).fetchone()
+    if not got:
+        raise KeyError(oid)
+    row = dict(got)
+    if row.get("archived_at"):
+        raise ValueError("that opportunity is archived already")
+    stamp = now()
+    with db:
+        log(db, actor, "opportunity:archive", oid, {"opportunity": row})
+        db.execute("UPDATE opportunities SET archived_at = ?, updated_at = ? "
+                   "WHERE id = ?", (stamp, stamp, oid))
+    row.update(archived_at=stamp, updated_at=stamp)
+    row["attachments"] = load_attachments(db, oid)
+    return row
+
+
+def unarchive_opportunity(db, oid, actor="page"):
+    """Bring an archived opportunity back onto the board, at the bottom
+    of the column it was in."""
+    oid = str(oid or "").strip()
+    got = db.execute("SELECT * FROM opportunities WHERE id = ?",
+                     (oid,)).fetchone()
+    if not got:
+        raise KeyError(oid)
+    row = dict(got)
+    if not row.get("archived_at"):
+        raise ValueError("that opportunity is on the board already")
+    top = db.execute("SELECT MAX(rank) FROM opportunities WHERE stage = ? "
+                     "AND archived_at IS NULL", (row["stage"],)).fetchone()[0]
+    stamp = now()
+    with db:
+        log(db, actor, "opportunity:unarchive", oid,
+            {"archived_at": row["archived_at"]})
+        db.execute("UPDATE opportunities SET archived_at = NULL, rank = ?, "
+                   "updated_at = ? WHERE id = ?",
+                   ((top or 0) + 1, stamp, oid))
+    back = dict(db.execute("SELECT * FROM opportunities WHERE id = ?",
+                           (oid,)).fetchone())
+    back["attachments"] = load_attachments(db, oid)
+    return back
+
+
 def restore_opportunity(db, oid, actor="page"):
     """Put a deleted opportunity back, from the history row its delete
     wrote (Undo on the toast, asked for 2026-09-12). The row comes back
@@ -1089,8 +1158,9 @@ def order_opportunities(db, stage, ids, actor="page"):
                 (stage, float(n), stamp, oid))
         # Anything in the column the page did not name goes after.
         rest = [r["id"] for r in db.execute(
-            "SELECT id FROM opportunities WHERE stage = ? ORDER BY rank, "
-            "created_at", (stage,)) if r["id"] not in rows]
+            "SELECT id FROM opportunities WHERE stage = ? AND archived_at "
+            "IS NULL ORDER BY rank, created_at", (stage,))
+            if r["id"] not in rows]
         for m, oid in enumerate(rest, len(ids) + 1):
             db.execute("UPDATE opportunities SET rank = ? WHERE id = ?",
                        (float(m), oid))
@@ -1100,7 +1170,8 @@ def order_opportunities(db, stage, ids, actor="page"):
 def load_opportunities(db):
     """Every opportunity, column by column and in the reader's order
     within each — rank first, then the oldest first for anything never
-    ordered by hand."""
+    ordered by hand. Archived rows are included, carrying `archived_at`;
+    the page keeps them off the board and lists them on the contact."""
     order = {s: n for n, s in enumerate(PIPELINE_STAGES)}
     rows = [dict(r) for r in db.execute("SELECT * FROM opportunities")]
     rows.sort(key=lambda r: (order.get(r["stage"], 99),

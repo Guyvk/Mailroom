@@ -16,6 +16,10 @@ hunting for it in git.
 
 ### Mailbox writes: three are allowed, and no others
 
+(Sending covers replies and, since 2026-09-25, the intake welcome mail —
+see **The welcome mail** below. An opened message also shows its To and
+Cc above the body, `recipientsLine()`, read-only.)
+
 **Marking a message read, sending a reply you wrote and pressed send on,
 and filing a copy of that reply into your own Sent folder.** No draft,
 label, delete, trash, move or archive, on any route, ever. Any change that
@@ -33,6 +37,77 @@ was quietly incomplete: see **Filing the sent copy** below.
   leaves from and the recipient before it will send. No bulk send, no
   scheduled send, no draft: adding any is a separate decision, not a small
   edit.
+- **The welcome mail** (asked for 2026-09-25) is the one exception to
+  "recipients come from the archived original", and the one send without
+  a press. Someone who fills in the phone form gets Guy's thanks, his
+  words and his links back, sent by `mailroom/welcome.py` through
+  `send_mail.build_welcome()` + `dispatch()` when `intake.pull()` collects
+  the entry — **after** the entry is stored and the Supabase rows deleted,
+  so a mail that cannot go cannot undo a collection. The rules that make a
+  send to an address a stranger typed into a public page acceptable, and
+  that must all stay:
+  - **Off until switched on** (Settings → Welcome mail; the template is in
+    `meta` as `welcome_mail`).
+  - **One recipient, the address typed**, nothing else: `build_welcome`
+    refuses anything that is not one bare address, sets no Cc or Bcc, and
+    takes no recipient from the page. **Send me a test** goes only to the
+    sending mailbox's own address.
+  - **Once per address, ever; at most `DAILY_CAP` (20) a day.** The link is
+    public; the cap is the most of Guy's mailbox it can ever be worth.
+    `welcomes` in the store is the rule's memory and the record (sent,
+    failed, skipped, and why — never the words); each also goes into the
+    outbox journal so Settings → Sent lists it.
+  - **The name is sanitised** (`safe_name`: no brackets, angle brackets or
+    markdown) before it goes into a body rendered with `[words](url)`
+    links — otherwise a name could write a link into Guy's mail.
+  - Links go through `render_plain`/`render_html` like a reply's, and
+    Settings only saves `https://` or `mailto:` addresses.
+  - `welcome.compose()` and `welcomeText()` in `build_app.py` are the two
+    copies of the fill-in; keep them in step. `test_welcome.py`.
+  - **Sent from Supabase, the Mac as fallback** (asked for 2026-09-25,
+    "does it go out if my Mac is not running?"). The `intake_welcome_hook`
+    trigger (`supabase/welcome.sql`) calls `supabase/functions/welcome`
+    with the new row's id and nothing else. Whoever **claims** the row —
+    `welcome_status` null → `sending` (function) or `mac`
+    (`intake.claim_row`), one conditional update each — sends; the other
+    does nothing, so an entry is welcomed at most once. The function
+    releases the claim (back to null) when it is not set up or the
+    template names a mailbox its token is not for, and the Mac sends on
+    collection as before. A row still `sending` is left in Supabase for
+    one more pull (up to ten minutes) so its outcome is recorded here.
+  - **The cloud's token can only send.** `authorise_welcome.py` mints it
+    with `gmail.send` (+ openid/email, to check it is the right mailbox),
+    puts it in the function's secrets through `npx supabase secrets set`
+    from a deleted 0600 file, and keeps `token_welcome_<key>.json` here
+    only for `--revoke`. Never hand the function `token_write_*` or
+    widen this one: the Mac's tokens stay on the Mac.
+  - **Where we met** (asked for 2026-09-28) is the first of the links: an
+    Apple Maps pin of where the form was filled in, `[Where we met](…)`,
+    only when the entry has a position (`met_link` in the template, on
+    unless switched off in Settings). The Mac pushes the template with
+    `{where_we_met}` on its own line; the function reads the row's
+    `latitude, longitude` and puts the pin in, or drops the line. The
+    address is `intake.maps_link`'s, and only a `maps.apple.com/?ll=`
+    address is ever linked. **Deploy the function before pushing a
+    template that carries a new marker**, or the old function sends it
+    literally. Send me a test carries a sample pin (Dam Square).
+  - **The sender has a name** (2026-09-28): `MAILROOM_FROM_NAME` in
+    `.env` ("Guy van Koolwijk"), pushed into `welcome_template.from_name`
+    with the template. It was unset until then, so every welcome *and
+    every reply* went out as a bare address — one likely reason the
+    first six welcomes were reported in spam.
+  - The Mac renders the template (plain + HTML, `welcome.rendered`) and
+    pushes it on every save (`push_template`, state in `meta` as
+    `welcome_cloud`); the function only fills in the cleaned name, with
+    the same `safe_name` rule, HTML-escaped in the HTML part. The cloud's
+    once-per-address and daily cap count `welcome_log`, SHA-256 of the
+    address only; the Mac pushes its own sends there too (`push_log`).
+  - Every Supabase table added for this has RLS on, no policy and every
+    privilege revoked from anon/authenticated; the new `intake` columns
+    are not in the form's grant. Probed 2026-09-25: 401 on all of it.
+- **`send_mail.dispatch()` is the one delivery path** — Gmail, or SMTP
+  then filing into Sent — shared by `serve.deliver()` and the welcome, so
+  the filing rules below live in one place.
 - **Filing the sent copy** (asked for 2026-09-05) is the third write, and
   the narrowest. SMTP is submission and nothing else: it hands a message
   to a server for delivery and never files a copy. So a reply sent from an
@@ -110,10 +185,12 @@ was quietly incomplete: see **Filing the sent copy** below.
 
 - **Cc: you can untick people, you can never add one** (asked for
   2026-08-31, so a reply stops quietly dropping everyone else on the
-  thread).
+  thread; **widened to the To line on 2026-09-25**, Reply All, after a
+  reply to Nelson could not keep Rieko, who was on To with Guy on Cc).
 
   The tick boxes above the reply box list the people who were already
-  cc'd on the message you are answering. They start ticked, the way Reply
+  on the message you are answering — its To and its Cc, minus you and
+  minus the sender (`build_app.reply_others`); they go out as Cc. They start ticked, the way Reply
   All works everywhere else, because dropping the thread's other readers
   is the mistake worth preventing and it is an invisible one — the sender
   sees it and you do not. Untick anyone who should not get the reply.
@@ -130,13 +207,13 @@ was quietly incomplete: see **Filing the sent copy** below.
   the list of people a reply can reach is fixed by the original message
   before you touch anything, and every choice after that can only make it
   shorter. `send_mail.reply_cc()` re-checks each address against the
-  original's own `Cc` header and refuses the whole send if one does not
+  original's own `To` and `Cc` headers and refuses the whole send if one does not
   match, rather than dropping it quietly — sending to fewer people than
   the confirmation just showed you is its own nasty surprise.
 
   If you are changing this: do not swap the check for a pattern or a
   domain allowlist, do not let the page vouch for an address, and do not
-  extend it to `To`. The confirmation dialog must keep naming every
+  extend it past the original's own `To` and `Cc` headers. The confirmation dialog must keep naming every
   recipient, cc included.
 - **`data/outbox.json` is the record that mail left**, written by
   `serve.py:journal()`: who a reply went to, its subject, which account,
@@ -339,6 +416,14 @@ store holding confirmed or annotated contacts unless `--force`).
     That is also how the 36 that were waiting on 2026-09-11 landed.
   - `contacts.json` is a build input, so the page rebuilds on the load
     after an edit session — the same as after an Apply.
+- **Delete contact is the last thing on every contact card** (asked for
+  2026-09-23): card wide, red words, a 3px red outline. Its dialog wants
+  the word `DELETE` typed — the button and Enter both wait for it — and
+  then it is the bulk bar's deletion: into `DELETED`, synced to
+  `pending`, gone from the store at Apply, where the typed `delete` still
+  guards it. The toast carries Undo; a deleted contact's card offers
+  **Restore contact** instead. `contactDeleteBlock()` is appended at each
+  of `drawContact()`'s three exits, so no kind of card is missed.
 - `pending` holds proposals — additions, deletions, merges. `apply_edits.py`
   folds them into contacts, with its diff and typed confirmation, and
   clears `pending` only after the store has taken them. It still accepts
@@ -369,7 +454,9 @@ on any network (asked for 2026-09-23). It cannot reach this machine —
 a **Supabase** table, `intake` (project `ncannxpmlcanpoqpsfmk`), and
 `pull_intake.py` (run by `refresh.py`, before the build) moves the rows into
 `pending` and deletes them there. Supabase is Mailroom's first cloud
-service; it holds form entries for hours, never anything from Mailroom.
+service; it holds form entries for hours, and from Mailroom only the
+welcome template, hashes of welcomed addresses and a send-only Google
+token (see **The welcome mail**).
 
 - **An entry is a proposal, never a contact.** It lands as kind `added`,
   shaped like `blankContact()` with `_added`, and waits on Apply like one
@@ -386,7 +473,9 @@ service; it holds form entries for hours, never anything from Mailroom.
   places, never in neither; the contact id comes from the Supabase row id,
   so the next pull skips it (`waiting on Apply` / `in the CRM`) rather than
   proposing it twice — an id already in the store would jam Apply.
-- **Nothing flows out.** The only thing this machine sends Supabase is the
+- **Nothing flows out** beyond the welcome mail's template, address
+  hashes and claims (above). Otherwise the only thing this machine sends
+  Supabase is the
   ids it is clearing. It is not an outbound path in the redaction sense.
 - The field list lives in three places — `LIMITS` in `mailroom/intake.py`,
   `FIELDS` and the `maxlength`s in the form, the grant in the SQL — and
@@ -396,6 +485,76 @@ service; it holds form entries for hours, never anything from Mailroom.
   keys in its own `SYNCED` baseline, so a row written behind it is picked
   up on the next load, never cleared.
 - Not set up (no secret key) is a logged skip, exit 0 — the backup rule.
+- **The page collects too** (2026-09-23, after an entry at 16:51 was
+  going to wait for the 20:00 refresh): `POST /crm/intake` runs the same
+  pull, and `pullIntake()` calls it on load and on `visibilitychange`, at
+  most once a minute. New arrivals get a toast with **Open**; a failure is
+  quiet, because the entries are safe in Supabase until the next try. The
+  route takes no input and holds `_INTAKE_LOCK` so two tabs do not pull
+  the same rows.
+- **A possible duplicate is a hint, worked out once, at collection.**
+  `intake.possible_duplicates` — same email (alternates too), same phone
+  (last nine digits), same full name (two words or more) — against the CRM
+  and the additions still waiting, stored on the entry as `_duplicates`,
+  which Apply strips. The panel shows **Might already be in your CRM** with
+  **Merge into them** (the bulk bar's `doMerge`, keeping the existing
+  record) and **Not the same person**, both with Undo; the row carries a
+  *duplicate?* tag. Nothing merges on its own.
+- **A phone number arrives dialable** (2026-09-23): the form has a
+  country picker (Netherlands first) and stores `+` and digits —
+  Netherlands + `0625084017` is `+31625084017`, with no editing after. The
+  national 0 comes off except for Italy (`KEEPS_ZERO`); `+` or `00` typed
+  in front wins over the picker; the form shows *Saved as …* while typing.
+  `intake.clean_phone()` tidies the same way server-side, and leaves a
+  number with no country as typed rather than guessing one.
+- **The person can pick when to catch up** — chips for a week, a month,
+  three months, or a date. It becomes the contact's `follow_up`, so it is
+  an ordinary reminder in Mailroom. Today to three years ahead: the form,
+  `intake.clean_date()` and the table's trigger all hold that range (in the
+  trigger, not a CHECK, because a check on `current_date` would refuse old
+  rows on a restore).
+- **Where it was filled in** (asked for 2026-09-25): the form asks the
+  iPhone for a position when it opens (Guy is still holding it, so he
+  answers the prompt, not the guest) and again when the page comes back
+  into view; a fix older than 30 minutes is not sent. It never waits —
+  no position just means none on the entry. `latitude`, `longitude`,
+  `accuracy_m` are all three or none (`num_nonnulls` in the check: a
+  plain range test on a NULL passes, and a half position got in on the
+  first probe). A line under Add says it is noted, and only once it is.
+  `to_contact()` turns it into *…through the intake form on <date>, at
+  <place> (to within 18 m).* in the notes and an Apple Maps pin in
+  `links`. The place name comes from `mailroom/placename.swift` — macOS's
+  own geocoder, compiled on first use into `data/bin/placename` — so the
+  point goes to Apple, as opening the Maps link would, and nowhere else;
+  any failure falls back to the coordinates. Tests stub `place_name`.
+- **Record by voice** (asked for 2026-09-28): a red circle fixed at
+  the bottom right, *Record* / *by voice* in two tiny rows under it. It
+  runs the phone's own speech-to-text (`webkitSpeechRecognition`; where
+  that is missing or refused it opens the box for the keyboard's mic),
+  writes what was said into **What you said** (`voice`, 2000 chars, the
+  eleventh granted column), and picks the name, email and phone out of
+  it on the phone — into empty boxes only, lit so they are checked. The
+  table's rules do not change: a name and an email or number are still
+  required. On collection `intake.voice_fill()` sends the transcript to
+  Claude once (`VOICE_MODEL`, redacted inside `build_voice_prompt`) and
+  fills **empty fields only**, each checked like a typed value; the
+  transcript itself goes into the notes word for word. **This is a model
+  call on the guest's words, not on mail** — one per voice entry, only
+  then, and a failure leaves the entry as it was. `test_intake.py`.
+- **`source.at`** is when the entry was made (2026-09-28); entries from
+  before carry the date only in their note, and the page's `phoneAt()`
+  reads either. It drives the CRM filter **From your phone · 30 days**,
+  newest first, with the date as a tag.
+- **A possible duplicate asks in the middle of the screen**
+  (`checkDuplicates`, 2026-09-28): after the pending set loads and after
+  a pull brings new entries, one dialog per entry — **Merge into them**,
+  **Not the same person**, **Open both**, **Later** (until the next
+  load). Same `mergeIntoDup` / `notDup` as the panel's block, with Undo.
+- The form wears the app's tokens (copied, not linked — it is a separate
+  site), so a change of palette in `build_app.py` wants copying there.
+- The contact id is the **whole** Supabase row id. A 12-character prefix
+  was used first; two rows sharing it would have skipped the second person
+  as "already waiting".
 - **Published from a separate public repo, `Guyvk/mailroom-intake`**, on
   GitHub Pages at https://guyvk.github.io/mailroom-intake/ — this repo is
   private, and Supabase will not serve HTML. `intake/index.html` here is the
@@ -634,29 +793,38 @@ page by `build_app.load_opportunities()` the way reminders are.
 - **Putting one away is Closed with an outcome** — *Won*, *Lost*, *Not
   now* — and the row stays readable; reopening clears the outcome and
   `closed_at` together. Every write is logged to `history`.
-- **Deleting is one call and one route** (asked for 2026-09-12; there
-  was none before). It is for a row that should never have been made —
-  the wrong contact, a duplicate — not for one that is over, which the
-  dialog says. `store.delete_opportunity` writes the **whole row and
-  every attachment row** to `history` first, then removes the rows and
-  **sets the files aside** under `data/attachments/.deleted/<opp id>/`
-  rather than unlinking them. `POST /pipeline/delete` refuses anything
-  without `confirm: true`, the same gate as sending, so the page's dialog
-  is the only way in. The button is the wide red-outlined **Delete
-  opportunity** at the bottom of the card, in the opp panel and in the
-  contact card's Pipeline section alike, because `oppEditor` draws both.
-  `--error-rgb` was added for its outline — the triple, not one token
-  per alpha.
-- **The Deleted toast is sticky and carries Undo** (asked for 2026-09-12,
-  minutes after the first real delete). `store.restore_opportunity`
-  reads the row back out of the `opportunity:delete` history entry —
-  same id, every column — moves the set-aside folder back and re-inserts
-  the attachment rows for every file still there; `lost_files` names any
-  that are not, and the toast says so. `POST /pipeline/restore` needs no
-  confirm, because putting something back is the safe direction, and the
-  store refuses an id already on the board. **Nothing prunes `.deleted`**:
-  it is the reason Undo can be honest about files, and it is the size of
-  what you have deleted. The backup walks it like the rest of the folder.
+- **The button on a card archives; it does not delete** (asked for
+  2026-09-28: "when deleting a project, it should go into an archive and
+  still be in the contact card as an old project"). **Archive
+  opportunity** — the wide red-outlined button at the bottom of the opp
+  card, `--error-rgb` for the outline — calls `store.archive_opportunity`,
+  which stamps `archived_at` and touches nothing else: the row, its notes,
+  its files and its history all stay. No dialog, because nothing is lost;
+  the toast is sticky with Undo, and `unarchive_opportunity` (**Back on
+  the board**) puts it at the bottom of the column it was in.
+  - **The store sends every row; the page splits them.**
+    `load_opportunities` includes archived rows with `archived_at` set,
+    and `takeOpps()` puts them in `ARCHIVED`, so `OPPS` — the board, its
+    counts, the due toasts, Opp ✓ on the digest — never sees one. Every
+    place that takes the store's answer goes through `takeOpps`, not
+    `OPPS=`. `order_opportunities` leaves archived rows out of a column's
+    ranking.
+  - An archived opp opens as itself, read-only (`oppArchivedView`):
+    what it was, where it got to, notes, files, Open mail, **Back on the
+    board**. To edit one, bring it back first.
+  - The one archived row from before this is *Portfolio follow-up*
+    (Matthew Sodomsy), deleted on 2026-09-13 and restored into the
+    archive from its history row on 2026-09-28. The five other deletes
+    in history were test rows and stay deleted.
+- **Hard delete survives only as Undo on a just-made opp.**
+  `POST /pipeline/delete` (still `confirm: true`) and
+  `store.delete_opportunity` — whole row and attachment rows to
+  `history` first, files set aside under
+  `data/attachments/.deleted/<opp id>/` — are reached from the page only
+  by Undo on the *On the board* toast: a row that existed for seconds has
+  nothing worth archiving. `restore_opportunity` and
+  `POST /pipeline/restore` still read a delete back out of history; the
+  page no longer calls them. **Nothing prunes `.deleted`.**
 - **`PIPELINE_STAGES` and `OUTCOMES` are closed lists in `store.py`,
   mirrored in `build_app.py`** with the words the board uses. Not the
   sheet's old words (JOB OPPS, LEADS, PROBABLY NOT): Guy said those had a
@@ -723,7 +891,7 @@ page by `build_app.load_opportunities()` the way reminders are.
   beside view and edit. `drawOppPanel()` is the opp's own editor and
   nothing else: **the contact is a field under the title** — *With*,
   the name in an input like the fields around it, **Contact** beside
-  it — and **Delete opportunity** is the last thing in the card (asked
+  it — and **Archive opportunity** (was Delete) is the last thing in the card (asked
   for 2026-09-13; the contact's details had been a block *under*
   Delete, and "first what the opp is, then the contact" is the order).
   No company, email or phone on the opp: **Contact** is the way to
@@ -734,7 +902,12 @@ page by `build_app.load_opportunities()` the way reminders are.
   The name link on a card still opens the contact. `OPP_FOCUS` names
   the opp; `closeContact` clears it.
 - **From the contact card**: **+ New** in the panel's Pipeline section
-  opens the dialog with them filled in. (An **On the board** button that
+  opens the dialog with them filled in. Below it, **one line per
+  opportunity** (`oppLine`: title, stage or outcome, the next date or
+  step, **Open**), and pressing a line opens the opp as itself (asked for
+  2026-09-28). Then **Archived · N**, the same lines, quieter. The card
+  no longer carries a full editor per opp: the opp panel is the editor
+  and the card is the way in. (An **On the board** button that
   filtered the board to theirs was there for an hour on 2026-09-11 and
   taken out as redundant once a card opened as itself.)
 - **No arrows on a card** (asked for 2026-09-11): dragging is the way a
@@ -772,6 +945,15 @@ page by `build_app.load_opportunities()` the way reminders are.
   spelling. **The list is fetched on load**, because the page is only
   rebuilt when a source file changes and a rename in the store is not
   one — the first rename showed up in the route and not on the page.
+  **The contact card and the CRM filter read the same list** (2026-09-23:
+  both still used the page's built-in five after the list was edited, so
+  new contacts were getting `pr_co` a fortnight after it became PR.co).
+  `contactDiscOptions()` is the card's select — the list in its order,
+  plus the contact's own value marked *(not in Settings)* when it is off
+  the list, so opening a card never quietly changes it. The filter lists
+  the Settings names, then anything still carried, by key. `DISCIPLINES`
+  is now only the default for a store that has never saved a list; a list
+  that changes goes through `disciplinesChanged()`, which redraws all of it.
 - **The contact on an opp can be changed by typing in the *With*
   field**: it is a picker over the same labels as the dialog, filled on
   focus so a contact added a moment ago is in it, and a pick that names
@@ -820,6 +1002,11 @@ page by `build_app.load_opportunities()` the way reminders are.
     an opp open (`oppDropTarget()`) every dropped file goes onto it;
     otherwise it is the chat export, as before. Several files drop at
     once; a chat export is still one.
+- **The panel's header has the way back** (asked for 2026-09-28): with
+  an opp open, `‹ <contact name>` (`#dBack`) sits before the title and
+  returns to that contact's card; the × still closes the panel.
+- **Settings → Archived projects** lists `ARCHIVED`, newest first, with
+  **Open** and **Back on the board** (`archivedListHtml`).
 - **Opened from the board, the panel is about the work**: *From the
   import* and the chat drop are left out, because that view is reached
   from a card, not from the CRM. Everywhere else the panel is unchanged.
@@ -877,7 +1064,7 @@ rather than an edit: *Applied* (undo is a backup restore), *Mailbox
 added* (`roster.py` has no remove), *Renamed* discipline (the contact
 half goes through pending).
 
-## Settings is a list and thirteen folded sections
+## Settings is a list and folded sections
 
 `renderSettings()` renders `settingsSections()` — `{id, title, badge,
 body}` — into a sticky list on the left and folded cards on the right

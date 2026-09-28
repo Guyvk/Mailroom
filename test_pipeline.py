@@ -289,6 +289,55 @@ check(any(r["action"] == "opportunity:restore" for r in
       "and the restore is in the history too")
 store.delete_opportunity(db, gone["id"])
 
+print("archiving")
+count = len(store.load_opportunities(db))
+arc = store.save_opportunity(db, {"contact_id": "c-7", "title": "Old gig",
+                                  "stage": "talking", "notes": "kept"})
+aatt = store.add_attachment(db, arc["id"], "deck.pdf", b"%PDF-1.4 deck")
+got = store.archive_opportunity(db, arc["id"])
+check(got["archived_at"] and got["title"] == "Old gig",
+      "archive_opportunity stamps archived_at and says what it was")
+rows = {o["id"]: o for o in store.load_opportunities(db)}
+check(arc["id"] in rows and rows[arc["id"]]["archived_at"]
+      and rows[arc["id"]]["notes"] == "kept"
+      and rows[arc["id"]]["stage"] == "talking",
+      "the row is still stored, every column as it was — the page keeps it "
+      "off the board and lists it on the contact")
+check(store.get_attachment(db, aatt["id"]) is not None
+      and os.path.isfile(store.attachment_path(store.get_attachment(db, aatt["id"]))),
+      "its files stay where they were")
+try:
+    store.archive_opportunity(db, arc["id"])
+    check(False, "archiving twice is refused")
+except ValueError:
+    check(True, "archiving twice is refused")
+arank = rows[arc["id"]]["rank"]
+store.save_opportunity(db, {"contact_id": "c-7", "title": "Live one",
+                            "stage": "talking"})
+live_ids = [o["id"] for o in store.load_opportunities(db)
+            if o["stage"] == "talking" and not o.get("archived_at")]
+store.order_opportunities(db, "talking", live_ids)
+check(all(o["rank"] == arank and o["archived_at"]
+          for o in store.load_opportunities(db) if o["id"] == arc["id"]),
+      "ordering a column is not upset by an archived row in it")
+back = store.unarchive_opportunity(db, arc["id"])
+top = max(o["rank"] for o in store.load_opportunities(db)
+          if o["stage"] == "talking" and o["id"] != arc["id"])
+check(back["archived_at"] is None and back["rank"] > top,
+      "unarchive brings it back, at the bottom of its column")
+try:
+    store.unarchive_opportunity(db, arc["id"])
+    check(False, "bringing back one on the board is refused")
+except ValueError:
+    check(True, "bringing back one on the board is refused")
+acts = [r["action"] for r in db.execute("SELECT action FROM history")]
+check("opportunity:archive" in acts and "opportunity:unarchive" in acts,
+      "both are in the history")
+for o in store.load_opportunities(db):
+    if o["contact_id"] == "c-7":
+        store.delete_opportunity(db, o["id"])
+check(len(store.load_opportunities(db)) == count, "(scratch rows cleared)")
+
 print("it is kept apart from the tables it must not join")
 store.save_pending(db, "edit", "contact-1", {"company": "Somewhere"})
 store.clear_pending(db)
@@ -421,6 +470,20 @@ try:
     status, data = call("POST", "/pipeline/restore", {"id": "opp-nope"})
     check(status == 404, "restoring an id never deleted is a 404")
     status, data = call("POST", "/pipeline/delete", {"id": del_id, "confirm": True})
+
+    some = call("GET", "/pipeline")[1]["opportunities"][0]["id"]
+    status, data = call("POST", "/pipeline/archive", {"id": some})
+    check(status == 200 and data.get("opportunity", {}).get("archived_at")
+          and any(o["id"] == some and o.get("archived_at")
+                  for o in data.get("opportunities", [])),
+          "the archive route needs no confirm, and the row comes back archived")
+    status, data = call("POST", "/pipeline/archive", {"id": some})
+    check(status == 400, "archiving it again is a 400")
+    status, data = call("POST", "/pipeline/unarchive", {"id": some})
+    check(status == 200 and not data.get("opportunity", {}).get("archived_at"),
+          "the unarchive route puts it back on the board")
+    status, data = call("POST", "/pipeline/archive", {"id": "opp-nope"})
+    check(status == 404, "archiving an unknown id is a 404")
 
     status, data = call("POST", "/settings/disciplines",
                         {"disciplines": [{"name": "web3", "color": "#a855f7"}]})

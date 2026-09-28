@@ -176,6 +176,21 @@ def account_labels(messages):
             for m in messages if m.get("account_key")}
 
 
+def reply_others(message, sender, own):
+    """The To and Cc people a reply may keep: not you, not the sender,
+    each once. send_mail.reply_cc() allows exactly these headers."""
+    skip = {(own or "").lower(), (sender or "").lower()}
+    skip |= {(p.get("email") or "").lower()
+             for p in message.get("reply_to") or []}
+    out = []
+    for person in (message.get("to") or []) + (message.get("cc") or []):
+        email = person.get("email") or ""
+        if email and email.lower() not in skip:
+            skip.add(email.lower())
+            out.append({"name": person.get("name") or "", "email": email})
+    return out
+
+
 def account_addresses(messages):
     """account_key -> the address that account receives at.
 
@@ -435,16 +450,23 @@ def build():
             "snippet": (clean.get("snippet") or "")[:240],
             "body": body[:BODY_LIMIT] + ("\n\n[…truncated]" if truncated else ""),
             "redacted": clean.get("redacted") or {},
-            # Everyone else who got this. Kept so a reply can keep them
-            # rather than quietly dropping the thread's other readers —
-            # the sender sees that happen and you do not. The account's
-            # own address is left out: there is no cc'ing yourself.
-            "cc": [{"name": person.get("name") or "",
-                    "email": person.get("email")}
-                   for person in (message.get("cc") or [])
-                   if person.get("email")
-                   and person["email"].lower() != (addresses.get(
-                       received_by(message, labels)[0], "") or "").lower()],
+            # Everyone else who got this, from To and Cc both — Reply All
+            # (2026-09-25; To was left out until Rieko was). Kept so a
+            # reply can keep them rather than quietly dropping the
+            # thread's other readers — the sender sees that happen and you
+            # do not. Your own address is left out, there is no cc'ing
+            # yourself, and so is the sender's, who is the reply's To.
+            "cc": reply_others(message, address, addresses.get(
+                received_by(message, labels)[0], "")),
+            # Who it was addressed to, as Mail shows it: every To and Cc,
+            # yourself included. For reading only — `cc` above is what a
+            # reply may keep, and this list must never feed it.
+            "recipients": {
+                field: [{"name": person.get("name") or "",
+                         "email": person.get("email")}
+                        for person in (message.get(field) or [])
+                        if person.get("email")]
+                for field in ("to", "cc")},
             "crm": crm_for(address),
             "bulk": bool(message.get("bulk")),
             # What a correction can be filed against. Computed here because
@@ -994,7 +1016,7 @@ body{margin:0;background:var(--bg);color:var(--ink);
   -webkit-font-smoothing:antialiased}
 
 /* label-caps: the mono micro-label used throughout the system */
-.caps,.f label,.chip,.tag,.edited,.met,.gone-tag,.new-tag,.merge-tag,.chat-tag{font-family:var(--font-mono);
+.caps,.f label,.chip,.tag,.edited,.met,.gone-tag,.new-tag,.merge-tag,.chat-tag,.dup-tag{font-family:var(--font-mono);
   font-size:11px;font-weight:600;line-height:1;letter-spacing:.1em;
   text-transform:uppercase}
 
@@ -1331,6 +1353,11 @@ main{max-width:1100px;margin:0 auto;padding:38px 28px 90px}
   margin-top:0;padding:11px 0 14px}
 pre.txt{white-space:pre-wrap;word-wrap:break-word;
   font:400 13px/1.6 var(--font-mono);margin:16px 0;color:var(--muted-bright)}
+/* To and Cc above the body, as Mail puts them: who else is on the
+   thread is part of reading it (2026-09-25). */
+.rcpt{font-size:13px;color:var(--muted);margin:0 0 10px;line-height:1.5}
+.rcpt b{font-weight:500;color:var(--muted-bright);margin-right:4px}
+.rcpt .you{color:var(--muted)}
 .meta{font-size:13px;color:var(--muted);margin-top:14px;
   border-top:1px solid var(--border);padding-top:11px;
   font-family:var(--font-mono);letter-spacing:0}
@@ -1509,6 +1536,14 @@ input[type=checkbox]:focus-visible{outline:none;
   padding:4px 9px;flex:none}
 .new-tag{background:rgba(198,198,199,.14);color:var(--muted-bright);
   border-radius:var(--r-pill);padding:4px 9px;flex:none}
+.phone-tag{background:var(--accent-fill);color:var(--accent);
+  border-radius:var(--r-pill);padding:4px 9px;flex:none}
+.dup-tag{background:rgba(var(--warn-rgb),.16);color:var(--warn);
+  border-radius:var(--r-pill);padding:4px 9px;flex:none}
+.dupblock{border:1px solid rgba(var(--warn-rgb),.45);border-radius:var(--r);
+  padding:10px 12px;margin:0 0 14px}
+.dupblock .cand{display:flex;align-items:center;gap:8px;justify-content:space-between}
+.dupblock .dbtns{display:flex;gap:6px;flex-wrap:wrap}
 .merge-tag{background:var(--indigo-fill);color:var(--indigo-ink);border-radius:var(--r-pill);
   padding:4px 9px;flex:none}
 .choices{display:grid;gap:7px;margin:4px 0 6px}
@@ -2311,6 +2346,28 @@ ul.pbul li{margin-bottom:5px}
 .secbody>p:first-child,.secbody>.opt:first-child{margin-top:0}
 
 /* The two halves of the Reminders section — people, then mail. */
+/* Settings → Welcome mail. */
+.wmgrid{display:grid;grid-template-columns:90px 1fr;gap:8px 12px;
+  align-items:start;margin-top:12px}
+.wmgrid label,.wmlbl{font-family:var(--font-mono);font-size:10.5px;
+  letter-spacing:.08em;text-transform:uppercase;color:var(--muted);
+  padding-top:9px}
+.wmgrid input,.wmgrid select,.wmgrid textarea{width:100%;font:inherit;
+  color:var(--ink);background:var(--surface-lowest,var(--surface));
+  border:1px solid var(--border);border-radius:var(--r,4px);padding:7px 9px}
+.wmlink{display:grid;grid-template-columns:130px 1fr auto;gap:6px;margin:0 0 6px}
+.wmprev{margin-top:14px}
+.wmprev pre,.wmpre{white-space:pre-wrap;font:13px/1.5 var(--font-mono);
+  background:var(--surface-lowest,var(--surface));border:1px solid var(--border);
+  border-radius:var(--r,4px);padding:10px 12px;margin:6px 0 0;color:var(--ink)}
+.wmrow{display:grid;grid-template-columns:70px 1fr auto;gap:4px 10px;
+  font-size:13px;padding:5px 0;border-bottom:1px solid var(--border)}
+.wmrow .wms{font-weight:600}
+.wmrow.failed .wms{color:var(--error)}
+.wmrow.skipped .wms{color:var(--muted)}
+.wmrow .wma{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wmrow .wmt{color:var(--muted);font-family:var(--font-mono);font-size:12px}
+.wmrow .wmd{grid-column:2 / -1;color:var(--muted);font-size:12px}
 .remgroup{margin:18px 0 6px;font-family:var(--font-mono);font-size:10.5px;
   letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
 .secbody>.remgroup:first-child{margin-top:0}
@@ -2507,9 +2564,56 @@ body.boardwide.docked .board{padding-right:min(480px,92vw)}
 .opp .oact .sp{flex:1}
 .opp .oact .btn,.oppadd .btn{font-size:12px;padding:6px 12px;white-space:nowrap}
 .oppadd{margin-top:10px;display:flex;gap:8px;align-items:center}
+/* A line per opportunity on the contact card; pressing it opens the
+   opportunity. Archived ones are the same line, quieter. */
+.dback{border:0;background:none;padding:4px 0;cursor:pointer;
+  color:var(--accent);font:500 13px/1.2 var(--font-body);white-space:nowrap;
+  max-width:40%;overflow:hidden;text-overflow:ellipsis}
+.dback:hover{text-decoration:underline}
+.archlist{margin-top:10px}
+.archrow{display:flex;align-items:center;gap:8px;padding:10px 0;
+  border-bottom:1px solid var(--border)}
+.archrow:last-child{border-bottom:0}
+.archrow .archw{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.archrow .archw span{color:var(--muted);font-size:12px}
+.archrow .btn{font-size:12px;padding:6px 12px;white-space:nowrap}
+.dupline{color:var(--muted);font-size:13px}
+.oppline{display:grid;grid-template-columns:1fr auto;column-gap:12px;
+  width:100%;text-align:left;margin-top:8px;padding:12px 14px;
+  background:var(--surface);color:var(--ink);font:inherit;
+  border:1px solid var(--border);border-radius:var(--r);cursor:pointer}
+.oppline:hover{border-color:var(--accent)}
+.oppline:focus-visible{outline:none;box-shadow:0 0 0 3px var(--accent-ring)}
+.oppline.due{border-color:rgba(var(--warn-rgb),.55)}
+.oppline .olt{font-weight:600;font-size:14px;min-width:0;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.oppline .olm{grid-column:1;color:var(--muted);font-size:12px;margin-top:3px;
+  min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.oppline .olo{grid-column:2;grid-row:1 / span 2;align-self:center;
+  color:var(--accent);font-size:12px;font-weight:500}
+.oppline.gone{background:transparent}
+.oppline.gone .olt{font-weight:500;color:var(--muted)}
+.opp.gone .oarch{color:var(--muted);font-size:12.5px;padding-bottom:14px;
+  border-bottom:1px solid var(--border)}
+.opp.gone .oro{font-size:14px;line-height:1.5}
+.opp.gone .onotes{white-space:pre-wrap}
 /* The one removal on a card: the whole width, outlined in red and
    filled with nothing, so it reads as a different kind of press from
    everything above it and is never mistaken for Open mail. */
+/* Delete contact: the last thing on every contact card (asked for
+   2026-09-23) — card wide, red words, a 3px red outline, nothing filled. */
+.cdel{display:block;width:100%;margin:22px 0 4px;padding:11px 12px;
+  background:transparent;color:var(--error);border:3px solid var(--error);
+  border-radius:var(--r);font:inherit;font-size:14px;font-weight:600;
+  cursor:pointer}
+.cdel:hover{background:var(--error-fill)}
+.cdel:focus-visible{outline:none;box-shadow:0 0 0 3px rgba(var(--error-rgb),.3)}
+.cundel{display:block;width:100%;margin:22px 0 4px}
+.typed{width:100%;margin-top:12px;padding:10px;font:inherit;font-size:15px;
+  letter-spacing:.08em;border:1px solid var(--border-strong);border-radius:var(--r);
+  background:var(--surface);color:var(--ink)}
+.typed:focus{outline:none;border-color:var(--error);
+  box-shadow:0 0 0 3px rgba(var(--error-rgb),.2)}
 .opp .oppdel{display:block;width:100%;margin-top:14px;padding:9px 12px;
   background:transparent;color:var(--error);
   border:1.5px solid rgba(var(--error-rgb),.55);border-radius:var(--r);
@@ -2607,6 +2711,7 @@ body.boardwide.docked .board{padding-right:min(480px,92vw)}
     <div class="toolbar">
       <select id="filter" onchange="renderCrm()">
         <option value="all">All contacts</option>
+        <option value="phone">From your phone · 30 days</option>
         <option value="addressed">Has an address</option>
         <option value="unaddressed">No address yet</option>
         <option value="candidates">Has candidates to review</option>
@@ -2664,6 +2769,8 @@ body.boardwide.docked .board{padding-right:min(480px,92vw)}
 </div>
 <aside class="drawer" id="drawer" aria-label="Contact detail">
   <div class="dhead">
+    <button class="dback" id="dBack" onclick="showContactCard()"
+      style="display:none" title="Back to the contact this is with"></button>
     <h3 id="dTitle"></h3>
     <button class="dedit" id="dEdit" onclick="enterEdit()">Edit</button>
     <button class="x" onclick="guardedClose()" title="Close">&times;</button>
@@ -2770,6 +2877,20 @@ function withMarks(t){
    `provenance`, `match_confidence` and `competing_contacts` all remain in
    the data and in the coverage counts — they are simply not expressed
    here. A row with no match renders nothing at all, not an empty box. */
+/* "To Rieko | JetConsult · Cc you": everyone the message was addressed
+   to, names with the address on hover, the account's own address shown
+   as "you". Reading only; the reply's Cc boxes come from r.cc. */
+function recipientsLine(r){
+  const rc=r.recipients||{}, me=(r.account_address||'').toLowerCase();
+  const who=list=>(list||[]).map(p=>p.email.toLowerCase()===me
+    ? `<span class="you" title="${esc(p.email)}">you</span>`
+    : `<span title="${esc(p.email)}">${esc(p.name||p.email)}</span>`).join(', ');
+  const parts=[];
+  if((rc.to||[]).length) parts.push('<b>To</b>'+who(rc.to));
+  if((rc.cc||[]).length) parts.push('<b>Cc</b>'+who(rc.cc));
+  return parts.length ? `<div class="rcpt">${parts.join(' &middot; ')}</div>` : '';
+}
+
 function crmBlock(c){
   if(!c) return '';
   /* Stating an unconfirmed candidate as this sender's identity is how
@@ -2896,6 +3017,7 @@ function msgHtml(r,i){
         ${fixHtml(r,i)}
         ${crmBlock(r.crm)}
         <div class="redwrap" id="red-${i}">${redBlock(r)}</div>
+        ${recipientsLine(r)}
         <pre class="txt">${withMarks(r.body)||'<i>No plain-text body stored.</i>'}</pre>
         <div class="meta">
           ${esc(r.email)} &middot; filed here because ${esc(reasonOf(r))}
@@ -4676,6 +4798,8 @@ const PIPELINE_ATTACH_URL='http://127.0.0.1:8765/pipeline/attach';
 const PIPELINE_DETACH_URL='http://127.0.0.1:8765/pipeline/detach';
 const PIPELINE_DELETE_URL='http://127.0.0.1:8765/pipeline/delete';
 const PIPELINE_RESTORE_URL='http://127.0.0.1:8765/pipeline/restore';
+const PIPELINE_ARCHIVE_URL='http://127.0.0.1:8765/pipeline/archive';
+const PIPELINE_UNARCHIVE_URL='http://127.0.0.1:8765/pipeline/unarchive';
 const PIPELINE_FILE_URL='http://127.0.0.1:8765/pipeline/file';
 const MAX_ATTACH_MB=25;      /* mirrors store.MAX_ATTACH_BYTES */
 
@@ -4724,8 +4848,7 @@ function loadDisciplines(){
     .then(d=>{
       if(Array.isArray(d.disciplines)){
         DISC_LIST=d.disciplines;
-        if(view==='pipeline') renderPipeline();
-        if(view==='settings') renderSettings();
+        disciplinesChanged();
       }
     })
     .catch(()=>{});
@@ -4737,9 +4860,7 @@ function saveDisciplines(list){
     .then(r=>r.json().catch(()=>({})).then(d=>{
       if(!r.ok||!d.ok) throw new Error(d.error||('HTTP '+r.status));
       DISC_LIST=d.disciplines||DISC_LIST;
-      if(view==='pipeline') renderPipeline();
-      if(view==='settings') renderSettings();
-      if(current) drawContact();
+      disciplinesChanged();
     }))
     .catch(exc=>notify('Not saved', String(exc.message||exc), {kind:'bad'}));
 }
@@ -4786,16 +4907,16 @@ function renameDiscipline(oldName,newName){
     .then(r=>r.json().catch(()=>({})).then(d=>{
       if(!r.ok||!d.ok) throw new Error(d.error||('HTTP '+r.status));
       if(Array.isArray(d.disciplines)) DISC_LIST=d.disciplines;
-      OPPS=d.opportunities||OPPS;
+      takeOpps(d.opportunities);
       let people=0;
       baseContacts().forEach(c=>{
         if(discKey(merged(c).discipline)===discKey(from)){
           patchContact(c.id,{discipline:to}); people++;
         }
       });
-      if(people){ reindex(); renderCrm(); }
+      if(people) reindex();
       afterPipelineChange();
-      if(view==='settings') renderSettings();
+      disciplinesChanged();
       notify('Renamed', `${from} → ${to}\n${d.renamed||0} ${d.renamed===1?'opp':'opps'}`
         +(people?`, ${people} ${people===1?'contact':'contacts'} (edited locally, `
                 +`applied with the next Apply)`:''), {kind:'ok'});
@@ -4841,6 +4962,28 @@ function discSelectOptions(sel, c){
   return `<option value=""${k?'':' selected'}>${esc(inherit)}</option>`
     + names.map(d=>`<option value="${esc(d)}"${discKey(d)===k?' selected':''}>${esc(d)}</option>`).join('');
 }
+/* The discipline on a contact: the Settings list, in its order — the
+   same list the board uses (2026-09-23: the card still offered the five
+   built-in names after the list had been edited). A value the contact
+   already carries that is not on the list stays, and says so, rather
+   than being silently replaced by the first option. */
+function contactDiscOptions(value){
+  const k=discKey(value);
+  const names=DISC_LIST.map(d=>d.name);
+  const opts=[`<option value=""${k?'':' selected'}>—</option>`]
+    .concat(names.map(n=>`<option value="${esc(n)}"${discKey(n)===k?' selected':''}>${esc(n)}</option>`));
+  if(k && !names.some(n=>discKey(n)===k))
+    opts.push(`<option value="${esc(value)}" selected>${esc(value)} (not in Settings)</option>`);
+  return opts.join('');
+}
+/* Everything that draws a discipline list redraws when the list moves. */
+function disciplinesChanged(){
+  fillDisciplines();
+  if(view==='pipeline') renderPipeline();
+  if(view==='settings') renderSettings();
+  if(view==='crm') renderCrm();
+  if(current) drawContact();
+}
 function fillPipeDisciplines(){
   const sel=document.getElementById('pdisc');
   if(!sel) return;
@@ -4862,13 +5005,25 @@ const PIPELINE_STAGES=[['open','Open'],['talking','Talking'],
                        ['waiting','Waiting on them'],['closed','Closed']];
 const OUTCOMES=[['won','Won'],['lost','Lost'],['not_now','Not now']];
 
-let OPPS=DATA.opportunities||[];
+/* The store sends every opportunity; an archived one (`archived_at`,
+   2026-09-28) is kept apart in ARCHIVED so nothing that reads OPPS — the
+   board, its counts, the due toasts, Opp ✓ on the digest — ever sees it.
+   The contact card is the one place that lists them. */
+let OPPS=[], ARCHIVED=[];
+function takeOpps(list){
+  if(!Array.isArray(list)) return;
+  OPPS=list.filter(o=>!o.archived_at);
+  ARCHIVED=list.filter(o=>o.archived_at)
+    .sort((a,b)=>String(b.archived_at).localeCompare(String(a.archived_at)));
+}
+takeOpps(DATA.opportunities||[]);
 let CLOSING=null;     /* the card whose outcome is being chosen on the board */
 
 function stageLabel(s){ const f=PIPELINE_STAGES.find(x=>x[0]===s); return f?f[1]:s; }
 function outcomeLabel(o){ const f=OUTCOMES.find(x=>x[0]===o); return f?f[1]:o; }
-function oppById(id){ return OPPS.find(o=>o.id===id)||null; }
+function oppById(id){ return OPPS.find(o=>o.id===id)||ARCHIVED.find(o=>o.id===id)||null; }
 function oppsFor(cid){ return OPPS.filter(o=>o.contact_id===cid); }
+function archivedFor(cid){ return ARCHIVED.filter(o=>o.contact_id===cid); }
 function liveOpps(){ return OPPS.filter(o=>o.stage!=='closed'); }
 function dueOpps(){
   return liveOpps().filter(o=>isDue(o.due))
@@ -4892,7 +5047,7 @@ function orderColumn(stage,ids){
       body:JSON.stringify({stage:stage, ids:ids})})
     .then(r=>r.json().catch(()=>({})).then(d=>{
       if(!r.ok||!d.ok) throw new Error(d.error||('HTTP '+r.status));
-      OPPS=d.opportunities||OPPS;
+      takeOpps(d.opportunities);
       afterPipelineChange();
     }))
     .catch(exc=>{
@@ -4908,12 +5063,13 @@ function columnIds(stage){
 function loadPipeline(){
   return fetch(PIPELINE_URL,{cache:'no-store'})
     .then(r=>r.ok?r.json():Promise.reject(new Error('HTTP '+r.status)))
-    .then(d=>{ OPPS=d.opportunities||[]; afterPipelineChange(); })
+    .then(d=>{ takeOpps(d.opportunities||[]); afterPipelineChange(); })
     .catch(()=>{});    /* the page opens with what the build baked in */
 }
 
 function afterPipelineChange(){
   if(view==='pipeline') renderPipeline();
+  if(view==='settings') renderSettings();
   if(current && document.getElementById('drawer').classList.contains('on'))
     drawContact();
   renderReminders();
@@ -4931,7 +5087,7 @@ function savePipeline(fields){
       body:JSON.stringify(fields)})
     .then(r=>r.json().catch(()=>({})).then(d=>{
       if(!r.ok||!d.ok) throw new Error(d.error||('HTTP '+r.status));
-      OPPS=d.opportunities||OPPS;
+      takeOpps(d.opportunities);
       afterPipelineChange();
       return d.opportunity;
     }))
@@ -5215,13 +5371,18 @@ function drawOppPanel(){
   if(!o||!base){ showContactCard(); return; }
   const c=merged(base);
   document.getElementById('dTitle').textContent=o.title||'(unnamed)';
+  /* The way back to the person (asked for 2026-09-28: the X was the only
+     way out, and it closed the panel altogether). */
+  const back=document.getElementById('dBack');
+  back.textContent='\u2039 '+contactLabel(c);
+  back.style.display='';
   const h=`<div class="fsec">Opportunity</div>`+oppEditor(o,c);
   document.getElementById('dBody').innerHTML=h;
   document.getElementById('dEdit').style.display='none';
   document.getElementById('dSave').style.display='none';
   document.getElementById('dRevert').style.display='none';
   document.getElementById('dState').textContent=
-    'opportunity · '+stageLabel(o.stage).toLowerCase();
+    'opportunity · '+(o.archived_at?'archived':stageLabel(o.stage).toLowerCase());
 }
 
 /* From a date on a person to a record of what the date is for. The
@@ -5547,17 +5708,53 @@ function addOppFromDialog(){
 
 /* ---- the panel side ---- */
 
+/* The contact card lists their opportunities, one line each, and a line
+   opens the opportunity as itself (asked for 2026-09-28, "when opening a
+   contact card there should be the option to open a project from
+   there"). The editor is the opp panel; the card is the way in. Archived
+   ones follow, under their own heading, so an old project can still be
+   read — and brought back — from the person it was with. */
 function oppsBlock(c){
   const list=oppsFor(c.id).slice().sort((a,b)=>
     (a.stage==='closed')-(b.stage==='closed')
     || String(a.due||'9999').localeCompare(String(b.due||'9999')));
+  const old=archivedFor(c.id);
   let h=`<div class="fsec row">Pipeline
     <button class="fixb" onclick="oppDialog({contact_id:'${esc(c.id)}'})"
       title="A new opportunity with them">+ New</button></div>`;
   if(!list.length)
-    h+=`<div class="vempty">No opportunity with them yet.</div>`;
-  h+=list.map(o=>oppEditor(o,c)).join('');
+    h+=`<div class="vempty">No opportunity with them${old.length?' on the board':' yet'}.</div>`;
+  h+=list.map(oppLine).join('');
+  if(old.length){
+    h+=`<div class="fsec">Archived · ${old.length}</div>`;
+    h+=old.map(oppLine).join('');
+  }
   return h;
+}
+
+function oppLine(o){
+  const id=esc(o.id);
+  const closed=o.stage==='closed';
+  const when=o.archived_at
+    ? 'archived '+fmtDay(o.archived_at)
+    : (!closed&&o.due ? 'next '+fmtDay(o.due) : '');
+  const where=closed ? 'Closed · '+outcomeLabel(o.outcome) : stageLabel(o.stage);
+  const cls=['oppline'];
+  if(o.archived_at) cls.push('gone');
+  else if(!closed&&isDue(o.due)) cls.push('due');
+  return `<button class="${cls.join(' ')}" onclick="openOpp('${id}')"
+      title="Open this opportunity">
+    <span class="olt">${esc(o.title||'(unnamed)')}</span>
+    <span class="olm">${esc(where)}${when?' · '+esc(when):''}${
+      o.next_step&&!o.archived_at&&!closed?' — '+esc(o.next_step):''}</span>
+    <span class="olo">Open</span>
+  </button>`;
+}
+function fmtDay(v){
+  const d=new Date(String(v).slice(0,10)+'T12:00:00');
+  return isNaN(d) ? String(v).slice(0,10)
+    : d.toLocaleDateString(undefined,{day:'numeric',month:'short',
+        year: d.getFullYear()===new Date().getFullYear()?undefined:'numeric'});
 }
 
 function stageOptions(sel){
@@ -5571,6 +5768,7 @@ function outcomeOptions(sel){
 }
 
 function oppEditor(o,c){
+  if(o.archived_at) return oppArchivedView(o,c);
   const closed=o.stage==='closed';
   const pending=!!o._closing;
   const mid=oppMailId(o,c);
@@ -5644,8 +5842,44 @@ function oppEditor(o,c){
         title="${mid?'Open the mail this is about':'No mail on record for this'}"
         >Open mail</button>
     </div>
-    <button class="oppdel" onclick="deleteOpp('${id}')"
-      title="Remove this opportunity from the board. It asks first.">Delete opportunity</button>
+    <button class="oppdel" onclick="archiveOpp('${id}')"
+      title="Take it off the board. It stays on the contact card under Archived, with its notes and files.">Archive opportunity</button>
+  </div>`;
+}
+
+/* An archived opportunity is read, not edited: what it was, where it had
+   got to, the notes and the files, and the one way back. Edit it by
+   bringing it back first — a change to something put away is a change
+   nobody would see on the board. */
+function oppArchivedView(o,c){
+  const id=esc(o.id);
+  const mid=oppMailId(o,c);
+  const row=(k,v)=>v?`<label class="ol">${k}</label><div class="oro">${esc(v)}</div>`:'';
+  return `<div class="opp gone" id="opp-${id}">
+    <div class="oarch">Archived ${esc(fmtDay(o.archived_at))}. Off the board;
+      everything on it is kept.</div>
+    ${row('Title',o.title||'(unnamed)')}
+    ${row('With',contactLabel(c))}
+    ${row('Organisation',oppOrg(o,c))}
+    ${row('Where it got to', o.stage==='closed'
+        ? 'Closed · '+outcomeLabel(o.outcome) : stageLabel(o.stage))}
+    ${row('Next step',o.next_step)}
+    ${row('When',o.due)}
+    ${o.notes?`<label class="ol">Notes</label><div class="oro onotes">${esc(o.notes)}</div>`:''}
+    ${(o.attachments||[]).length?`<label class="ol">Files</label>`:''}
+    ${(o.attachments||[]).map(a=>`<div class="att">
+      <a href="${PIPELINE_FILE_URL}?id=${encodeURIComponent(a.id)}" target="_blank"
+        rel="noopener" title="Open ${esc(a.name)}">${esc(a.name)}</a>
+      <span class="asz">${esc(fileSize(a.size))}</span></div>`).join('')}
+    <div class="oact">
+      <span class="at">Since ${esc(String(o.created_at||'').slice(0,10))}</span>
+      <span class="sp"></span>
+      <button class="btn" onclick="openInMail('${esc(mid)}')"${mid?'':' disabled'}
+        title="${mid?'Open the mail this is about':'No mail on record for this'}"
+        >Open mail</button>
+      <button class="btn primary" onclick="unarchiveOpp('${id}')"
+        title="Back on the board, at the bottom of ${esc(stageLabel(o.stage))}">Back on the board</button>
+    </div>
   </div>`;
 }
 
@@ -5676,7 +5910,7 @@ function attachFile(oid,input){
         body:JSON.stringify({id:oid, name:f.name, data_base64:b64})})
       .then(r=>r.json().catch(()=>({})).then(d=>{
         if(!r.ok||!d.ok) throw new Error(d.error||('HTTP '+r.status));
-        OPPS=d.opportunities||OPPS;
+        takeOpps(d.opportunities);
         afterPipelineChange();
         const aid=(d.attachment||{}).id;
         notify('Attached', f.name+'\n'+fileSize(f.size), {kind:'ok',
@@ -5709,82 +5943,78 @@ function postDetach(aid){
       body:JSON.stringify({id:aid})})
     .then(r=>r.json().catch(()=>({})).then(d=>{
       if(!r.ok||!d.ok) throw new Error(d.error||('HTTP '+r.status));
-      OPPS=d.opportunities||OPPS;
+      takeOpps(d.opportunities);
       afterPipelineChange();
       return d;
     }));
 }
 
-/* The one removal of a whole opportunity (asked for 2026-09-12). Closed
-   with an outcome is still how a lost one is put away; this is for a row
-   that should never have been made. It asks first, the route refuses
-   without `confirm: true`, and the store writes the whole row to history
-   before it goes, so a wrong press is recoverable from the database. */
-function deleteOpp(id){
-  const o=oppById(id);
-  if(!o) return;
-  const c=byId[o.contact_id]?merged(byId[o.contact_id]):null;
-  const files=(o.attachments||[]).length;
-  askModal('Delete this opportunity?',
-    `<b>${esc(o.title||'(unnamed)')}</b>${c?' with '+esc(contactLabel(c)):''} goes
-     off the board, with its notes${files?` and ${files} file${files>1?'s':''}`:''}.
-     The history keeps what it was; nothing else is touched.
-     If it is simply over, <b>Closed</b> with an outcome keeps it readable.`,
-    [{label:'Keep it', safe:true},
-     {label:'Delete', cls:'danger', fn:()=>{
-       postOppDelete(id).then(()=>{
-         /* Sticky, with Undo: the one report that something went is
-            not allowed to vanish before you have read it. */
-         notify('Deleted', (o.title||'(unnamed)')+'\nIt is off the board.',
-           {kind:'ok', sticky:true,
-            action:{label:'Undo', fn:tid=>{ dropToast(tid); restoreOpp(id); }}});
-       }).catch(exc=>notify('Not deleted', String(exc.message||exc), {kind:'bad'}));
-     }}]);
+/* Archive is what the button on a card does now (asked for 2026-09-28):
+   the row stays, with its notes, files and history, off the board and
+   listed on the contact card. Nothing is lost, so it does not ask first;
+   the toast carries Undo, and the archived card carries the way back. */
+/* Settings → Archived projects: newest first, one line each. */
+function archivedListHtml(){
+  if(!ARCHIVED.length) return '<div class="vempty">Nothing archived.</div>';
+  return `<div class="archlist">${ARCHIVED.map(o=>{
+    const c=byId[o.contact_id]?merged(byId[o.contact_id]):null;
+    const id=esc(o.id);
+    return `<div class="archrow">
+      <div class="archw"><b>${esc(o.title||'(unnamed)')}</b>
+        <span>${c?esc(contactLabel(c))+' · ':''}archived ${esc(fmtDay(o.archived_at))}</span></div>
+      <button class="btn" onclick="openOpp('${id}')"${c?'':' disabled title="The contact is not in the CRM"'}>Open</button>
+      <button class="btn" onclick="unarchiveOpp('${id}')">Back on the board</button>
+    </div>`;}).join('')}</div>`;
 }
 
-/* The one call that deletes, for the dialog above and for Undo on the
-   toast that reports an opp was just made. The route still wants
-   `confirm: true`; both of those are a deliberate press. */
+function archiveOpp(id){
+  const o=oppById(id);
+  if(!o) return;
+  postArchive(PIPELINE_ARCHIVE_URL,id).then(()=>{
+    if(OPP_FOCUS===id) showContactCard();
+    notify('Archived', (o.title||'(unnamed)')
+      +'\nOff the board; on the contact card under Archived.',
+      {kind:'ok', sticky:true,
+       action:{label:'Undo', fn:tid=>{ dropToast(tid); unarchiveOpp(id,true); }}});
+  }).catch(exc=>notify('Not archived', String(exc.message||exc), {kind:'bad'}));
+}
+function unarchiveOpp(id,quiet){
+  const o=oppById(id);
+  postArchive(PIPELINE_UNARCHIVE_URL,id).then(()=>{
+    if(quiet) return;
+    notify('Back on the board', (o&&o.title||'(unnamed)')
+      +'\nIn '+stageLabel(o?o.stage:'open')+'.',
+      {kind:'ok', sticky:true,
+       action:{label:'Undo', fn:tid=>{ dropToast(tid); archiveOpp(id); }}});
+  }).catch(exc=>notify('Not brought back', String(exc.message||exc), {kind:'bad'}));
+}
+function postArchive(url,id){
+  return fetch(url,{method:'POST', cache:'no-store',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({id:id})})
+    .then(r=>r.json().catch(()=>({})).then(d=>{
+      if(!r.ok||!d.ok) throw new Error(d.error||('HTTP '+r.status));
+      takeOpps(d.opportunities);
+      afterPipelineChange();
+      return d;
+    }));
+}
+
+/* The one call that deletes outright, now only for Undo on the toast
+   that reports an opp was just made — a row that existed for seconds
+   has nothing worth archiving. The route still wants `confirm: true`.
+   Every other way off the board is archiveOpp. */
 function postOppDelete(id){
   return fetch(PIPELINE_DELETE_URL,{method:'POST', cache:'no-store',
       headers:{'Content-Type':'application/json'},
       body:JSON.stringify({id:id, confirm:true})})
     .then(r=>r.json().catch(()=>({})).then(d=>{
       if(!r.ok||!d.ok) throw new Error(d.error||('HTTP '+r.status));
-      OPPS=d.opportunities||[];
+      takeOpps(d.opportunities||[]);
       if(OPP_FOCUS===id) OPP_FOCUS=null;
       afterPipelineChange();
       return d;
     }));
-}
-
-/* Undo on the Deleted toast (asked for 2026-09-12). The store reads the
-   row back out of the history entry its delete wrote, files included
-   where they were set aside; the card is reopened so you can see it is
-   whole. */
-function restoreOpp(id){
-  fetch(PIPELINE_RESTORE_URL,{method:'POST', cache:'no-store',
-      headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({id:id})})
-    .then(r=>r.json().catch(()=>({})).then(d=>{
-      if(!r.ok||!d.ok) throw new Error(d.error||('HTTP '+r.status));
-      OPPS=d.opportunities||OPPS;
-      afterPipelineChange();
-      const back=d.restored||{};
-      const lost=(back.lost_files||[]);
-      notify('Restored', (back.title||'(unnamed)')+'\nBack on the board'
-        +(lost.length?', without '+lost.join(', '):'')+'.',
-        {kind:lost.length?'warn':'ok', action:{label:'Undo', fn:t=>{
-          dropToast(t);
-          postOppDelete(back.id).then(()=>{
-            notify('Deleted', (back.title||'(unnamed)')+'\nIt is off the board.',
-              {kind:'ok', sticky:true,
-               action:{label:'Undo', fn:tid=>{ dropToast(tid); restoreOpp(back.id); }}});
-          }).catch(exc=>notify('Not deleted', String(exc.message||exc), {kind:'bad'}));
-        }}});
-      if(byId[back.contact_id]) openOpp(back.id);
-    }))
-    .catch(exc=>notify('Not restored', String(exc.message||exc), {kind:'bad', sticky:true}));
 }
 
 /* One field, one write. Closing is the exception: the stage is held on
@@ -6910,6 +7140,7 @@ function fixHtml(r,i){
    ================================================================== */
 const SAVE_URL='http://127.0.0.1:8765/crm/save';
 const PENDING_URL='http://127.0.0.1:8765/crm/pending';
+const INTAKE_URL='http://127.0.0.1:8765/crm/intake';
 const UNMARKED_URL='http://127.0.0.1:8765/mail/unmarked';
 const SYNC_MS=800;
 
@@ -7138,6 +7369,10 @@ function hydrate(){
          drops each from pending as it applies it. */
       SYNCED=frozen(Object.assign({}, server, {edit:{}}));
       pruneAdded();
+      /* An addition that arrived from the server — another browser, or the
+         phone form — is in ADDED now but not in byId, so its row drew and
+         its card would not open (2026-09-23, the first form entry). */
+      reindex();
       saveJson(GEN_KEY,serverGen);
       saveJson(EDIT_KEY,EDITS);
       saveJson(DEL_KEY,[...DELETED]);
@@ -7391,6 +7626,19 @@ function matchesQuery(c,q){
     .filter(Boolean).join(' ').toLowerCase();
   return hay.includes(q);
 }
+/* When someone added themselves on the phone form, or '' for anyone else
+   (asked for 2026-09-28: "a filter of people that have been recently
+   added through the iPhone"). The form stamps it on `source.at`; entries
+   from before that carry it only in the note's words, so that is read
+   as a fallback. */
+const PHONE_DAYS=30;
+function phoneAt(c){
+  const src=c&&c.source;
+  if(!src || src.import!=='intake-form') return '';
+  if(src.at) return String(src.at);
+  const m=/intake form on (\d{4}-\d{2}-\d{2})/.exec(c.notes||'');
+  return m ? m[1]+'T12:00:00' : '';
+}
 function passesFilter(c,f){
   if(f==='addressed')   return !!c.email;
   if(f==='unaddressed') return !c.email;
@@ -7402,6 +7650,8 @@ function passesFilter(c,f){
      primary. Never listed, not even under Deleted. */
   if(ABSORBED.has(c.id)) return false;
   if(f==='added')       return !!c._added;
+  if(f==='phone'){ const at=phoneAt(c);
+                   return !!at && Date.now()-Date.parse(at) < PHONE_DAYS*864e5; }
   if(f==='merged')      return MERGES.some(m=>m.into===c.id);
   if(f==='candidates')  return openCandidates(c).length>0;
   if(f==='met')         return !!c.meetings;
@@ -7420,19 +7670,25 @@ function passesFilter(c,f){
 function passesDiscipline(c,d){
   if(!d) return true;
   if(d==='none') return !c.discipline;
-  return c.discipline===d;
+  return discKey(c.discipline)===d;
 }
 
 function fillDisciplines(){
   const sel=document.getElementById('fdisc');
-  const seen=new Set(baseContacts().map(c=>merged(c).discipline).filter(Boolean));
-  /* Anything in the store that is not one of the known values still gets an
-     entry — otherwise a discipline typed by hand becomes unfilterable. */
-  const all=DISCIPLINES.concat([...seen].filter(d=>DISCIPLINES.indexOf(d)===-1));
+  if(!sel) return;
+  /* The Settings list, in its order; then anything a contact still carries
+     that is not on it, so a discipline typed by hand stays filterable.
+     Values are keys, so "Music" and "music" are one entry. */
+  const listed=new Set(DISC_LIST.map(d=>discKey(d.name)));
+  const extra=new Map();
+  baseContacts().forEach(c=>{ const v=merged(c).discipline, k=discKey(v);
+    if(k && !listed.has(k) && !extra.has(k)) extra.set(k, String(v).trim()); });
+  const all=DISC_LIST.map(d=>[discKey(d.name), d.name])
+    .concat([...extra.entries()].sort((a,b)=>a[1].localeCompare(b[1])));
   const keep=sel.value;
   sel.innerHTML='<option value="">Any discipline</option>'
     + '<option value="none">No discipline set</option>'
-    + all.map(d=>`<option value="${esc(d)}">${esc(d)}</option>`).join('');
+    + all.map(([k,n])=>`<option value="${esc(k)}">${esc(n)}</option>`).join('');
   sel.value=keep;
   if(sel.value!==keep) sel.value='';
 }
@@ -7464,7 +7720,9 @@ function renderCrm(){
       : `${shown.length} of ${live.total} shown`)
     + ` · ${live.confirmed} confirmed`;
 
-  shown.sort(sorter());
+  /* Newest first is the whole point of the phone filter. */
+  if(f==='phone') shown.sort((a,b)=>phoneAt(b).localeCompare(phoneAt(a)));
+  else shown.sort(sorter());
   visible = shown.map(c=>c.id);
 
   /* One class on the list, because the header and the rows share one
@@ -7491,6 +7749,8 @@ function renderCrm(){
         <span class="st">
           ${DELETED.has(c.id)?'<span class="gone-tag">deleted</span>':''}
           ${c._added?'<span class="new-tag">new</span>':''}
+          ${f==='phone'&&phoneAt(c)?`<span class="phone-tag" title="Added themselves on the phone form">${esc(fmtDay(phoneAt(c)))}</span>`:''}
+          ${dupsOf(c).length?'<span class="dup-tag" title="Might already be in the CRM">duplicate?</span>':''}
           ${(c.merged_from||[]).length?`<span class="merge-tag">+${c.merged_from.length}</span>`:''}
           ${c.whatsapp?`<span class="chat-tag">chat</span>`:''}
           ${c.meetings?`<span class="met">${c.meetings.count}&times; met</span>`:''}
@@ -7737,6 +7997,67 @@ function askDelete(){
      {label:'Cancel', safe:true}]);
 }
 
+/* ---- delete from the card ----------------------------------------------
+   The same deletion as the bulk bar — the id goes into DELETED, which
+   syncs to `pending` and leaves the store at Apply, where the typed
+   `delete` still guards it. The typed DELETE here is the page's own gate,
+   asked for 2026-09-23: one press on a card-wide button is too easy to
+   make by accident. */
+const DELETE_WORD='DELETE';
+function contactDeleteBlock(c, isNew){
+  if(isNew || !c || !c.id) return '';
+  if(DELETED.has(c.id))
+    return `<button class="btn cundel" onclick="restoreOne('${esc(c.id)}')">Restore contact</button>`;
+  return `<button class="cdel" onclick="askDeleteOne('${esc(c.id)}')"
+    title="Asks you to type ${DELETE_WORD} first">Delete contact</button>`;
+}
+function askDeleteOne(id){
+  const c=byId[id]; if(!c) return;
+  const name=contactLabel(merged(c));
+  askModal(`Delete ${name}?`,
+    `Type <b>${DELETE_WORD}</b> to delete this contact.<br><br>`
+    + `It disappears from the CRM now and leaves the store when you apply. `
+    + `Until then it is under the <b>Deleted</b> filter, and the toast `
+    + `after this has Undo.`
+    + `<input id="mTyped" class="typed" autocomplete="off" autocapitalize="characters"
+         spellcheck="false" placeholder="${DELETE_WORD}" aria-label="Type ${DELETE_WORD} to confirm">`,
+    [{label:'Delete contact', cls:'danger', fn:()=>deleteOne(id)},
+     {label:'Cancel', safe:true}]);
+  /* The button waits for the word, and so does Enter. */
+  const input=document.getElementById('mTyped');
+  const btn=document.getElementById('mFoot').children[0];
+  const armed=()=>input.value.trim()===DELETE_WORD;
+  btn.disabled=true;
+  input.addEventListener('input',()=>{ btn.disabled=!armed(); });
+  input.addEventListener('keydown',e=>{
+    if(e.key==='Enter' && armed()){ e.preventDefault(); modalPick(0); }
+  });
+  input.focus();
+}
+function deleteOne(id){
+  const c=byId[id]; if(!c || DELETED.has(id)) return;
+  const name=contactLabel(merged(c));
+  DELETED.add(id);
+  saveJson(DEL_KEY,[...DELETED]);
+  SELECTED.delete(id);
+  if(current===id){ draft={}; closeContact(); } else renderCrm();
+  notify('Deleted', name+' is gone from the CRM. It leaves the store when '
+    + 'you apply.',
+    {kind:'ok', sticky:true, action:{label:'Undo', fn:t=>{
+      dropToast(t); restoreOne(id, true);
+    }}});
+}
+function restoreOne(id, quiet){
+  if(!DELETED.delete(id)) return;
+  saveJson(DEL_KEY,[...DELETED]);
+  renderCrm();
+  if(view!=='crm') show('crm');
+  openContact(id);
+  if(!quiet) notify('Restored', contactLabel(merged(byId[id]))
+    + ' is back in the CRM.', {kind:'ok', sticky:true,
+    action:{label:'Undo', fn:t=>{ dropToast(t); deleteOne(id); }}});
+}
+
 function bulkDelete(ids){
   ids.forEach(id=>DELETED.add(id));
   saveJson(DEL_KEY,[...DELETED]);
@@ -7795,6 +8116,147 @@ function doMerge(into, picked){
   SELECTED.clear();
   if(current && all.indexOf(current)>-1) closeContact();
   renderCrm();
+}
+
+/* ---- the phone form (intake) ----------------------------------------
+   People fill in intake/index.html on Guy's phone; the row waits in
+   Supabase until something collects it. /crm/intake does that, and the
+   page asks on load and whenever the tab comes back, so a person shows up
+   here within a second rather than at the next scheduled refresh
+   (2026-09-23: an entry at 16:51 was going to wait for the 20:00 run).
+   What arrives is an ordinary hand-added contact in `pending`, waiting on
+   Apply; hydrate() is what draws it. */
+const INTAKE_EVERY_MS=60000;
+let intakeAt=0, intakeBusy=false;
+function pullIntake(){
+  if(intakeBusy || Date.now()-intakeAt<INTAKE_EVERY_MS) return Promise.resolve();
+  intakeBusy=true; intakeAt=Date.now();
+  return fetch(INTAKE_URL,{method:'POST',cache:'no-store',
+                           headers:{'Content-Type':'application/json'},body:'{}'})
+    .then(r=>r.json().catch(()=>({})).then(j=>({ok:r.ok,j})))
+    .then(({ok,j})=>{
+      /* A failure here is quiet: the entries are safe in Supabase, and
+         the next load or refresh collects them. The refresh log says so. */
+      if(!ok || !j || !(j.entries||[]).length) return;
+      return Promise.resolve(hydrate()).then(()=>{
+        for(const e of j.entries) intakeToast(e);
+        checkDuplicates();
+      });
+    })
+    .catch(()=>{})
+    .then(()=>{ intakeBusy=false; });
+}
+/* What became of the welcome mail (Settings → Welcome mail), in the
+   same toast: a mail that went on its own should never go unmentioned,
+   and one that did not go should say why. Off says nothing. */
+function welcomeLine(w){
+  if(!w || w.status==='off') return '';
+  if(w.status==='sent') return ' Welcome mail sent.';
+  if(w.status==='failed') return ' The welcome mail did not go: '+(w.detail||'unknown error')+'.';
+  return w.detail==='welcomed before' ? '' : ' No welcome mail: '+(w.detail||'skipped')+'.';
+}
+function intakeToast(e){
+  const d=(e.duplicates||[])[0];
+  const w=e.welcome||{};
+  const body=(d
+    ? 'Filled in the form on your phone. Possibly '+d.name+' already ('+d.why+') — have a look before you apply.'
+    : 'Filled in the form on your phone. Waiting on Apply, like anyone added by hand.')
+    + welcomeLine(w);
+  notify(e.name+' added themselves', body,
+    {kind:(d||w.status==='failed')?'warn':'ok', action:{label:'Open', fn:t=>{
+      dropToast(t); if(view!=='crm') show('crm'); openContact(e.id);
+    }}});
+}
+document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState==='visible') pullIntake();
+});
+
+/* Who a form entry might already be. Worked out when it was collected
+   (intake.possible_duplicates: same email, same phone, same full name)
+   and carried on the contact as `_duplicates`, which apply_edits.py
+   strips. Only matches still on the page count: one since merged away or
+   deleted is not a hint any more. */
+function dupsOf(c){
+  if(!c || !c._added) return [];
+  return (c._duplicates||[]).filter(d=>d && byId[d.id] && !DELETED.has(d.id)
+    && !absorbed().has(d.id));
+}
+function dupBlock(c){
+  const dups=dupsOf(c);
+  if(!dups.length) return '';
+  return `<div class="dupblock"><b>Might already be in your CRM</b>
+    <p style="margin:4px 0 8px;font-size:13px">Worked out when the form entry
+      came in. Nothing is merged unless you say so.</p>
+    ${dups.map(d=>{
+      const o=byId[d.id];
+      return `<div class="cand"><div>${esc(contactLabel(o))}
+          <div class="ce">${esc(d.why)}${o.email?' · '+esc(o.email):''}</div></div>
+        <div class="dbtns">
+          <button class="btn" onclick="guardedOpen('${esc(d.id)}')">Open</button>
+          <button class="btn" onclick="mergeIntoDup('${esc(c.id)}','${esc(d.id)}')">Merge into them</button>
+        </div></div>`;
+    }).join('')}
+    <button class="btn" style="margin-top:6px" onclick="notDup('${esc(c.id)}')">Not the same person</button>
+  </div>`;
+}
+/* The same question as dupBlock, asked in the middle of the screen the
+   moment the page opens (asked for 2026-09-28): a possible duplicate from
+   the phone is a decision, and a tag on a row is easy not to see. One at
+   a time; Later puts that one off until the next time the page opens. */
+let DUP_LATER=new Set();
+function checkDuplicates(){
+  if(document.getElementById('modal').classList.contains('on')) return;
+  const c=ADDED.map(a=>merged(byId[a.id]||a))
+    .find(c=>!DUP_LATER.has(c.id) && dupsOf(c).length);
+  if(!c) return;
+  const d=dupsOf(c)[0], o=merged(byId[d.id]);
+  const line=x=>[x.email, (x.phone||[]).join(', '), x.company]
+    .filter(Boolean).map(esc).join(' · ') || 'no details';
+  askModal('Already in your CRM?',
+    `<p><b>${esc(contactLabel(c))}</b> filled in the form on your phone${
+      phoneAt(c)?' on '+esc(fmtDay(phoneAt(c))):''}.<br>
+      <span class="dupline">${line(c)}</span></p>
+     <p>They look like <b>${esc(contactLabel(o))}</b>, who is in the CRM
+      already — <b>${esc(d.why)}</b>.<br>
+      <span class="dupline">${line(o)}</span></p>
+     <p class="hint" style="display:block">Merging keeps ${esc(contactLabel(o))}
+      and folds the new entry into them. It reaches the store at Apply,
+      and the toast has Undo.</p>`,
+    [{label:'Merge into them', cls:'primary', fn:()=>{
+        if(view!=='crm') show('crm'); mergeIntoDup(c.id,d.id); setTimeout(checkDuplicates,50); }},
+     {label:'Not the same person', fn:()=>{
+        notDup(c.id); setTimeout(checkDuplicates,50); }},
+     {label:'Open both', fn:()=>{
+        DUP_LATER.add(c.id); if(view!=='crm') show('crm'); openContact(c.id); }},
+     {label:'Later', safe:true, fn:()=>{
+        DUP_LATER.add(c.id); setTimeout(checkDuplicates,50); }}],
+    null, {wide:true});
+}
+
+/* Keeps the record already in the CRM and folds the form entry into it —
+   the same merge the bulk bar makes, so Apply treats it the same way. */
+function mergeIntoDup(id, into){
+  const was=JSON.parse(JSON.stringify(MERGES));
+  const a=byId[id], b=byId[into];
+  if(!a || !b) return;
+  doMerge(into, [a, b]);
+  openContact(into);
+  notify('Merged', contactLabel(a)+' is folded into '+contactLabel(b)
+    + '. It reaches the store when you apply.',
+    {kind:'ok', sticky:true, action:{label:'Undo', fn:t=>{
+      dropToast(t); MERGES=was; saveJson(MERGE_KEY,MERGES);
+      renderCrm(); openContact(id);
+    }}});
+}
+function notDup(id){
+  const c=byId[id]; if(!c) return;
+  const was=c._duplicates||[];
+  patchContact(id,{_duplicates:[]}); reindex(); drawContact(); renderCrm();
+  notify('Not a duplicate', contactLabel(c)+' stays a contact of their own.',
+    {kind:'ok', sticky:true, action:{label:'Undo', fn:t=>{
+      dropToast(t); patchContact(id,{_duplicates:was}); reindex();
+      drawContact(); renderCrm();
+    }}});
 }
 
 function unmerge(id){
@@ -8255,7 +8717,10 @@ function editFields(c,isNew,listField){
   h+=field('company','Company',c.company);
   h+='</div><div class="frow">';
   h+=sel('kind','Kind',['person','organisation','unknown'],c.kind);
-  h+=sel('discipline','Discipline',[''].concat(DISCIPLINES),c.discipline);
+  h+=`<div class="f${draft.discipline!==undefined?' changed':''}">
+       <label for="f_discipline">Discipline</label>
+       <select id="f_discipline" onchange="edit('discipline',this.value)">
+         ${contactDiscOptions(c.discipline)}</select></div>`;
   h+='</div>';
 
   h+='<div class="fsec">How to reach them</div>';
@@ -8500,12 +8965,12 @@ function viewFields(c){
   const list=v=>(Array.isArray(v)?v:[v]).filter(Boolean);
 
   let h='';
-  /* Title and company belong together under the name, the way they would
-     be written on a card. */
-  const sub=[c.job_title,c.company].filter(Boolean);
-  if(sub.length) h+=`<div class="vsub">${esc(c.job_title||'')}${
-    c.job_title&&c.company?' <span class="at">at</span> ':''}${
-    esc(c.company||'')}</div>`;
+  /* The title under the name; the company is a row of its own, like the
+     address and the number (asked for 2026-09-23: folded into "X at Y"
+     under the name it read as part of the title, and looked to be
+     visible only in edit mode). */
+  if(c.job_title) h+=`<div class="vsub">${esc(c.job_title)}</div>`;
+  if(c.company) row('Company', esc(c.company));
 
   /* One row for all of them, primary first, each saying what it is for.
      Two rows labelled Email and Also said which was primary and nothing
@@ -8525,7 +8990,7 @@ function viewFields(c){
       esc(String(v).replace(/^https?:\/\//,''))}</a></div>`).join(''),'multi');
 
   const tags=[];
-  if(c.discipline) tags.push(`<span class="vtag">${esc(c.discipline)}</span>`);
+  if(c.discipline) tags.push(`<span class="vtag">${esc(discLabel(c.discipline))}</span>`);
   if(c.kind&&c.kind!=='unknown')
     tags.push(`<span class="vtag">${esc(c.kind)}</span>`);
   if(c.stage) tags.push(`<span class="vtag">${esc(c.stage)}</span>`);
@@ -8566,6 +9031,7 @@ function drawContact(){
   const base=byId[current];
   if(!base) return;
   const isNew=current===NEW_ID;
+  document.getElementById('dBack').style.display='none';
   if(panelMode==='opp' && !isNew){ drawOppPanel(); return; }
   const c=isNew?base:merged(base);
   document.getElementById('dTitle').textContent =
@@ -8655,10 +9121,12 @@ function drawContact(){
     </div>`;
   }
 
+  if(!isNew && panelMode==='view') html=dupBlock(c)+html;
+
   /* A hand-added contact has no import to describe. */
   if(isNew || c._added){
     if(!isNew && panelMode==='view') html+=chatDropBlock(c);
-    document.getElementById('dBody').innerHTML=html;
+    document.getElementById('dBody').innerHTML=html+contactDeleteBlock(c, isNew);
     updateDrawerState();
     return;
   }
@@ -8667,7 +9135,7 @@ function drawContact(){
      the import provenance and the chat drop are noise there (asked for
      2026-09-11). Both are one tab away on the CRM. */
   if(view==='pipeline'){
-    document.getElementById('dBody').innerHTML=html;
+    document.getElementById('dBody').innerHTML=html+contactDeleteBlock(c, isNew);
     updateDrawerState();
     return;
   }
@@ -8699,7 +9167,7 @@ function drawContact(){
      which a rebuild and reload would take with it. */
   if(panelMode==='view') html+=chatDropBlock(c);
 
-  document.getElementById('dBody').innerHTML=html;
+  document.getElementById('dBody').innerHTML=html+contactDeleteBlock(c, isNew);
   updateDrawerState();
 }
 
@@ -9752,6 +10220,10 @@ function settingsSections(){
           <span class="d">Struck through and faded, rather than gone.</span>
         </span>
       </div>`},
+    {id:'archived', title:'Archived projects', badge:ARCHIVED.length ? String(ARCHIVED.length) : 'none', body:`
+      <p>Projects taken off the board with <b>Archive</b>. Everything on
+         them is kept; each is also on its contact's card under Archived.</p>
+      ${archivedListHtml()}`},
     {id:'disciplines', title:'Disciplines', badge:`${DISC_LIST.length}`, body:`
       <p>The parts of life the pipeline is coloured by — regen, music,
          and what else you add. Each is a 2px line along the top of a
@@ -9764,6 +10236,9 @@ function settingsSections(){
          every machine. Taking one off the list does not touch the cards
          or contacts that carry the word: they keep it, with a colour of
          their own.</p>`},
+    {id:'welcome', title:'Welcome mail', badge:'', body:`
+      <div id="welcomeBox"><p class="hint" style="display:block">Reading
+        the welcome mail from the endpoint…</p></div>`},
     {id:'display', title:'Display', badge:esc(PREFS.appearance), body:`
       <div class="opt themes">
         <span class="t">Night mode
@@ -10026,6 +10501,7 @@ function renderSettings(){
 
   renderCredentials();
   renderSent();
+  renderWelcome();
 }
 
 /* Folding is done on the classes rather than by re-rendering: a rebuild
@@ -10084,6 +10560,226 @@ function correctionCount(){
   for(const scope of ['message','sender','domain'])
     n+=Object.keys(CORR[scope]).length;
   return n;
+}
+
+
+/* ---- the welcome mail ---------------------------------------------------
+
+   What someone who fills in the phone form gets back (asked for
+   2026-09-25): Guy's thanks, a few words, and where else to find him.
+   The template lives in the store (welcome.py, `meta` welcome_mail); this
+   is only the editor. It is the one mail Mailroom sends without a press,
+   so the rules it runs under are said here in words, and every welcome
+   that went — or did not — is listed under the editor. */
+const WELCOME_URL='http://127.0.0.1:8765/settings/welcome';
+const WELCOME_TEST_URL='http://127.0.0.1:8765/settings/welcome/test';
+let WELCOME=null;
+
+function renderWelcome(){
+  const box=document.getElementById('welcomeBox');
+  if(!box) return;
+  fetch(WELCOME_URL,{cache:'no-store'})
+    .then(r=>r.json().catch(()=>({})).then(j=>{
+      if(!r.ok) throw new Error(j.error||('HTTP '+r.status)); return j; }))
+    .then(j=>{ WELCOME=j; drawWelcome(); })
+    .catch(err=>{
+      setSettingBadge('welcome','—');
+      box.innerHTML=`<p>Nothing answered on <code class="path">127.0.0.1:8765</code>,
+        so the welcome mail cannot be read or changed from here.</p>
+        <p class="hint" style="display:block">${esc(String(err.message||err))}</p>`;
+    });
+}
+
+function drawWelcome(){
+  const box=document.getElementById('welcomeBox');
+  if(!box || !WELCOME) return;
+  const w=WELCOME.settings, accts=WELCOME.accounts||[];
+  setSettingBadge('welcome', w.enabled?'on':'off');
+  box.innerHTML=`
+    <p>When someone adds themselves with the form on your phone, they get
+       this back from you: thanks for connecting, your words, and where
+       else to find you. <code>{first_name}</code> is replaced with theirs.</p>
+    <div class="opt">
+      <input type="checkbox" id="wm_on" ${w.enabled?'checked':''}
+        onchange="welcomeSwitch(this.checked)">
+      <span class="t">Send it to everyone who fills in the form
+        <span class="d">Sent from Supabase the moment they press Add, so
+          your Mac can be off. If the cloud cannot send it — not set up, or
+          a mailbox its token is not for — this Mac sends it when it next
+          collects the entry. Once per address, ever, and at most
+          ${WELCOME.daily_cap} a day: the form link is public, so anyone
+          holding it could make this mail an address they type.</span>
+      </span>
+    </div>
+    ${welcomeCloudLine(WELCOME.cloud)}
+    <div class="wmgrid">
+      <label for="wm_acct">From</label>
+      <select id="wm_acct" oninput="welcomePreview()">${accts.map(a=>`
+        <option value="${esc(a.key)}"${a.key===w.account?' selected':''}${
+          a.can_send?'':' disabled'}>${esc(a.address||a.key)}${
+          a.can_send?'':' — cannot send yet'}</option>`).join('')}</select>
+      <label for="wm_subj">Subject</label>
+      <input id="wm_subj" maxlength="150" value="${esc(w.subject)}"
+        oninput="welcomePreview()">
+      <label for="wm_body">Text</label>
+      <textarea id="wm_body" rows="7" maxlength="4000"
+        oninput="welcomePreview()">${esc(w.body)}</textarea>
+      <span class="wmlbl">Links</span>
+      <div id="wm_links">
+        <label class="opt" style="margin:0 0 8px">
+          <input type="checkbox" id="wm_met" ${w.met_link!==false?'checked':''}
+            onchange="welcomePreview()">
+          <span class="t">Where we met, first
+            <span class="d">A map pin of where the form was filled in, from
+              your phone's location. Left out for an entry with no place.</span>
+          </span>
+        </label>${(w.links||[]).map(welcomeLinkRow).join('')}
+        <button class="fixb" onclick="welcomeAddLink()">+ Add a link</button>
+      </div>
+    </div>
+    <div class="wmprev"><span class="wmlbl">What Ana would get</span>
+      <pre id="wm_prev"></pre></div>
+    <div style="margin-top:12px;display:flex;gap:9px;flex-wrap:wrap">
+      <button class="btn primary" onclick="welcomeSave()">Save</button>
+      <button class="btn" onclick="welcomeTest()">Send me a test</button>
+    </div>
+    ${welcomeRecentHtml(WELCOME.recent||[])}`;
+  welcomePreview();
+}
+
+/* Whether Supabase holds what is on screen. Every save pushes it; a push
+   that failed leaves the Mac sending on collection, and says so here. */
+function welcomeCloudLine(c){
+  if(!c) return `<p class="hint" style="display:block">Not yet handed to
+    Supabase — press Save.</p>`;
+  const when=esc(String(c.at||'').slice(0,16).replace('T',' '));
+  return c.ok
+    ? `<p class="hint" style="display:block">In Supabase as saved (${when}).
+        The cloud's own send token is set up with
+        <code class="path">authorise_welcome.py</code>.</p>`
+    : `<p class="hint" style="display:block;color:var(--error)">Supabase
+        does not have the latest version (${when}: ${esc(c.error||'')}).
+        Until a save goes through, this Mac sends the welcome on
+        collection.</p>`;
+}
+
+function welcomeLinkRow(l){
+  return `<div class="wmlink">
+    <input class="wml_label" maxlength="40" placeholder="LinkedIn"
+      value="${esc(l.label||'')}" oninput="welcomePreview()">
+    <input class="wml_url" maxlength="500" placeholder="https://…"
+      inputmode="url" autocapitalize="off" spellcheck="false"
+      value="${esc(l.url||'')}" oninput="welcomePreview()">
+    <button class="fixb" title="Take this link off"
+      onclick="this.closest('.wmlink').remove();welcomePreview()">×</button>
+  </div>`;
+}
+function welcomeAddLink(){
+  const box=document.getElementById('wm_links');
+  box.lastElementChild.insertAdjacentHTML('beforebegin', welcomeLinkRow({}));
+  box.querySelectorAll('.wml_label')[box.querySelectorAll('.wml_label').length-1].focus();
+}
+
+/* What the editor says now, in the store's shape. */
+function welcomeForm(){
+  const v=id=>document.getElementById(id).value;
+  return {enabled:document.getElementById('wm_on').checked,
+          account:v('wm_acct'), subject:v('wm_subj'), body:v('wm_body'),
+          met_link:document.getElementById('wm_met').checked,
+          links:[...document.querySelectorAll('#wm_links .wmlink')].map(r=>({
+            label:r.querySelector('.wml_label').value.trim(),
+            url:r.querySelector('.wml_url').value.trim()}))
+            .filter(l=>l.label||l.url)};
+}
+
+/* The plain part, through renderPlain — the same rendering the preview
+   of a reply uses, so what is shown is what a plain-text reader gets.
+   welcome.compose() is the server's copy of this; keep them in step. */
+function welcomeText(w, name, metUrl){
+  const first=(name||'').split(/\s+/)[0]||'there';
+  let body=(w.body||'').split('{first_name}').join(first).split('{name}').join(name||first);
+  const lines=(w.met_link!==false && metUrl ? ['[Where we met]('+metUrl+')'] : [])
+    .concat((w.links||[]).filter(l=>l.url).map(l=>'['+(l.label||l.url)+']('+l.url+')'));
+  if(lines.length) body+='\n\n'+lines.join('\n');
+  return renderPlain(body);
+}
+function welcomePreview(){
+  const pre=document.getElementById('wm_prev');
+  if(!pre) return;
+  const w=welcomeForm();
+  const acct=(WELCOME.accounts||[]).find(a=>a.key===w.account)||{};
+  pre.textContent='From: '+(acct.address||w.account)+'\nSubject: '+w.subject
+    +'\n\n'+welcomeText(w,'Ana Sousa',
+      'https://maps.apple.com/?ll=38.00313,-8.55946&q=Where%20we%20met');
+}
+
+function welcomePost(settings){
+  return fetch(WELCOME_URL,{method:'POST',cache:'no-store',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({settings})})
+    .then(r=>r.json().catch(()=>({})).then(j=>{
+      if(!r.ok) throw new Error(j.error||('HTTP '+r.status)); return j; }));
+}
+
+/* Undo puts the saved template back as it was, through the same route. */
+function welcomeSave(next, what){
+  const before=WELCOME.settings;
+  const wanted=next||welcomeForm();
+  return welcomePost(wanted).then(j=>{
+    WELCOME=j; drawWelcome();
+    notify(what||'Welcome mail saved',
+      j.settings.enabled ? 'On: it goes to everyone who fills in the form from now on.'
+                         : 'Off: nobody gets it until you switch it on.',
+      {kind:'ok', sticky:true, action:{label:'Undo', fn:t=>{
+        dropToast(t);
+        welcomePost(before).then(k=>{ WELCOME=k; drawWelcome(); })
+          .catch(e=>notify('Not undone', String(e.message||e), {kind:'bad'}));
+      }}});
+  }).catch(e=>{
+    notify('Not saved', String(e.message||e), {kind:'bad', sticky:true});
+    /* A switch that did not take goes back to what is stored. */
+    const box=document.getElementById('wm_on');
+    if(box) box.checked=WELCOME.settings.enabled;
+  });
+}
+/* The switch acts at once, like every other switch in Settings, and
+   saves only itself: text half-edited in the boxes is not sent along. */
+function welcomeSwitch(on){
+  welcomeSave(Object.assign({}, WELCOME.settings, {enabled:on}),
+              on?'Welcome mail switched on':'Welcome mail switched off');
+}
+
+function welcomeTest(){
+  const w=welcomeForm();
+  const acct=(WELCOME.accounts||[]).find(a=>a.key===w.account)||{};
+  askModal('Send yourself a test?',
+    `This sends the welcome as it stands in the boxes — saved or not — to
+     <b>${esc(acct.address||w.account)}</b>, the mailbox it comes from, and to
+     nobody else. <pre class="wmpre">${esc('Subject: '+w.subject+'\n\n'
+       +welcomeText(w, 'Test'))}</pre>`,
+    [{label:'Send the test', cls:'primary', fn:()=>{
+      fetch(WELCOME_TEST_URL,{method:'POST',cache:'no-store',
+          headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({confirm:true, settings:w})})
+        .then(r=>r.json().catch(()=>({})).then(j=>{
+          if(!r.ok) throw new Error(j.error||('HTTP '+r.status)); return j; }))
+        .then(j=>notify('Test sent', 'To '+j.to+'. Look for it in that inbox.',
+                        {kind:'ok'}))
+        .catch(e=>notify('Test not sent', String(e.message||e), {kind:'bad', sticky:true}));
+    }},{label:'Cancel'}]);
+}
+
+function welcomeRecentHtml(rows){
+  if(!rows.length) return `<p class="hint" style="display:block;margin-top:14px">
+    No welcome mail has gone yet.</p>`;
+  const word={sent:'Sent', failed:'Not sent', skipped:'Skipped'};
+  return `<div class="remgroup" style="margin-top:16px">Recent</div>
+    ${rows.map(r=>`<div class="wmrow ${esc(r.status)}">
+      <span class="wms">${esc(word[r.status]||r.status)}</span>
+      <span class="wma" title="${esc(r.address)}">${esc(r.address)}</span>
+      <span class="wmt">${esc(String(r.at||'').slice(0,16).replace('T',' '))}</span>
+      ${r.detail?`<span class="wmd">${esc(r.detail)}</span>`:''}
+    </div>`).join('')}`;
 }
 
 
@@ -10842,7 +11538,8 @@ render();
    would show values that change under the reader a moment later. */
 Promise.resolve(hydrate()).catch(()=>{}).then(resumePanel)
   .then(retryUnmarked).then(loadCalendarState).then(loadReminders)
-  .then(loadPipeline).then(loadDisciplines).then(checkStrandedSends);
+  .then(loadPipeline).then(loadDisciplines).then(checkStrandedSends)
+  .then(checkDuplicates).then(pullIntake);
 hydrateCorrections();
 </script>
 __DEV_RELOAD__
