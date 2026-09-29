@@ -650,6 +650,16 @@ Guy's rules, and they must stay:
   linked cards, and a fifth of them, missing at once). **A create that
   timed out is never made twice**: its row becomes `match`, so the next
   pass finds the card it may have made by address, number or name.
+- **A card that moved account is found again** (`_find_moved`, 2026-09-29,
+  when "On My Mac" went into iCloud and every card got a new id): the one
+  card holding exactly the fields last agreed, or failing that the same
+  name and an address or number in common — only a single unclaimed
+  match. Doubles make it refuse, which is right: merge them in Contacts
+  (Card → Look for Duplicates) and the next pass finds the survivor.
+  This Mac's Contacts had been "On My Mac", not iCloud, since March 2025;
+  the first sync's cards never reached the phone until iCloud Contacts
+  was switched on. A full backup from before that is in
+  `~/Documents/Contacts backup 2026-09-29/` (.abbu and .vcf).
 - **A backup before every pass that writes**: the six fields of every
   card, JSON, `data/contacts_backup/cards-*.json`, 0600, the last 14.
   Not a vCard export — `vcard of every person` times out on this book.

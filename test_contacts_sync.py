@@ -324,6 +324,27 @@ contacts_sync.run(db, book)
 check(not book.writes and store.get_contact(db, "pinup")["display_name"]
       is None, "a company card in step is left alone, and names nobody")
 
+print("\ncards that moved account")
+# Every card gets a new id, as when "On My Mac" moves into iCloud.
+moved = {}
+for old_id, c in list(book.cards.items()):
+    moved[old_id] = "icloud-" + old_id
+    book.cards[moved[old_id]] = dict(c, id=moved[old_id])
+    del book.cards[old_id]
+before_links = {k: r["card_id"] for k, r in
+                contacts_sync.load_links(db).items() if r["status"] == "linked"}
+book.writes.clear()
+got = contacts_sync.run(db, book)
+after = contacts_sync.load_links(db)
+check(all(after[k]["card_id"] == moved[v] for k, v in before_links.items()),
+      "every link finds its card again under the new id")
+check(not book.writes and not got["created"] and not got["removed"],
+      "…and nothing is made twice or marked removed")
+check(len(got["relinked"]) == len(before_links), "the summary counts them")
+book.writes.clear()
+check(not contacts_sync.run(db, book)["relinked"] and not book.writes,
+      "the next pass is in step")
+
 print("\nits own table")
 store.clear_pending(db)
 check(db.execute("SELECT COUNT(*) FROM contact_cards").fetchone()[0] > 0,

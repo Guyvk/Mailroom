@@ -386,6 +386,39 @@ def match(contact, index, claimed):
     return ("create",)
 
 
+def _find_moved(row, cards, claimed):
+    """The card a link lost, found again by what it holds.
+
+    Cards change id when they move between accounts — "On My Mac" into
+    iCloud, 2026-09-29, moved all 232 at once. The card keeps what was on
+    it, so the one holding exactly the fields last agreed is the same
+    card; failing that, the same name and an address or number in common.
+    Only a single, unclaimed match counts: two candidates is a guess.
+    """
+    base = row.get("base")
+    if not base:
+        return None
+    free = [c for c in cards if c["id"] not in claimed]
+    exact = [c for c in free if not differs(from_card(c), base)]
+    if len(exact) == 1:
+        return exact[0]["id"]
+    if exact:
+        return None
+    mail = {_text_key(v) for v in base.get("emails") or []}
+    tel = {_phone_key(v) for v in base.get("phones") or []
+           if len(_phone_key(v)) >= 7}
+    near = []
+    for c in free:
+        view = from_card(c)
+        if view["name"] is not None and not same("name", view["name"],
+                                                  base["name"]):
+            continue
+        if (mail & {_text_key(v) for v in view["emails"]}
+                or tel & {_phone_key(v) for v in view["phones"]}):
+            near.append(c["id"])
+    return near[0] if len(near) == 1 else None
+
+
 def _worth_a_card(contact):
     mine = from_contact(contact)
     return bool(mine["name"] or mine["org"] or mine["emails"]
@@ -431,6 +464,17 @@ def _run(db, bridge, dry_run):
 
     linked = [r for r in links.values()
               if r["status"] == "linked" and r["contact_id"] in live]
+    # A card that moved account keeps its fields and loses its id: find
+    # it again before anything is judged missing.
+    claimed = {r["card_id"] for r in linked if r["card_id"] in by_id}
+    relinked = []
+    for r in linked:
+        if r["card_id"] not in by_id:
+            found = _find_moved(r, cards, claimed)
+            if found:
+                claimed.add(found)
+                relinked.append((r["contact_id"], r["card_id"], found))
+                r["card_id"] = found
     missing = [r for r in linked if r["card_id"] not in by_id]
     if len(missing) > MISSING_LIMIT and len(missing) > len(linked) // 5:
         raise Untrusted(
@@ -438,11 +482,13 @@ def _run(db, bridge, dry_run):
             "of the linked ones missing — that looks like a bad read, not "
             "a phone on which they were all deleted. Nothing was written.")
 
-    summary = {"created": [], "updated": [], "pulled": [], "linked": [],
+    summary = {"relinked": [r[0] for r in relinked],
+               "created": [], "updated": [], "pulled": [], "linked": [],
                "review": [], "removed": [], "gone": [], "errors": [],
                "cards": len(cards), "dry_run": dry_run}
     rows = {}          # contact_id -> new link row, written at the end
-    claimed = {r["card_id"] for r in linked if r["card_id"] in by_id}
+    for cid, _, found in relinked:
+        rows[cid] = dict(links[cid], card_id=found)
     index = _index(cards)
 
     # Deleted here: the card is left exactly as it is.
@@ -516,8 +562,8 @@ def _run(db, bridge, dry_run):
                                    "card_id": card["id"], "status": "linked",
                                    "base": want, "candidates": None,
                                    "note": None}
-        else:
-            rows.pop(contact["id"], None)  # linked, in step, nothing to do
+        # else: linked and in step. Nothing to write — except that a row
+        # re-linked above is already in `rows`, and keeps its new card id.
 
     for contact, fields in pulls:
         summary["pulled"].append({"id": contact["id"],
