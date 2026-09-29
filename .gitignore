@@ -28,6 +28,7 @@ crm_review.csv
 *.html
 threads.json
 contacts.json.*.bak
+contacts.json.*.tmp
 mailroom-edits.json
 meetings.json
 meetings_review.md

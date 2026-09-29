@@ -296,6 +296,34 @@ check(late["status"] == "linked" and not any(
     w["op"] == "create" for w in book.writes),
     "…and the card it did make is linked, not made twice")
 
+print("\na person filed as an organisation")
+store.replace_all(db, store.all_contacts(db) + [
+    contact("meanix", "MEANiX / Cosmin", "cosmin@guts.example",
+            company="GUTS", kind="organisation"),
+    contact("pinup", None, "seo@pinup.example", company="Pin Up",
+            kind="organisation")], actor="test")
+contacts_sync.run(db, book)
+lk = contacts_sync.load_links(db)
+mc, pc = book.cards[lk["meanix"]["card_id"]], book.cards[lk["pinup"]["card_id"]]
+check(not mc["company"] and mc["last"] == "Cosmin" and mc["org"] == "GUTS",
+      "a named contact is a person card at their organisation")
+check(pc["company"] and pc["org"] == "Pin Up" and not pc["first"],
+      "an organisation with no person's name is a company card")
+# The card that did the damage on 2026-09-29: a company card made for a
+# named contact, whose empty name read as a name taken off on the phone.
+mc.update(first="", last="", company=True)
+book.writes.clear()
+contacts_sync.run(db, book)
+check(store.get_contact(db, "meanix")["display_name"] == "MEANiX / Cosmin",
+      "a company card's empty name never wipes the name here")
+check(not book.cards[lk["meanix"]["card_id"]]["company"]
+      and book.cards[lk["meanix"]["card_id"]]["last"] == "Cosmin",
+      "…and the card is turned into the person it is")
+book.writes.clear()
+contacts_sync.run(db, book)
+check(not book.writes and store.get_contact(db, "pinup")["display_name"]
+      is None, "a company card in step is left alone, and names nobody")
+
 print("\nits own table")
 store.clear_pending(db)
 check(db.execute("SELECT COUNT(*) FROM contact_cards").fetchone()[0] > 0,

@@ -660,8 +660,15 @@ Guy's rules, and they must stay:
 - `contact_cards` is its own table: not `pending` (`clear_pending()` must
   never learn about it — tested), not a contact field.
 - Names split with a surname's particles kept on the surname
-  (`split_name`: Guy / van Koolwijk, as his own card has it). An
-  organisation with no person's name becomes a company card.
+  (`split_name`: Guy / van Koolwijk, as his own card has it). **A company
+  card only when there is no person's name, or the name is the
+  organisation's own** (`is_company`) — not for every contact filed as an
+  organisation. A company card with no first or last name holds *no*
+  name (`from_card` gives None, "no opinion"), never "": on the first
+  real pass, 2026-09-29, the empty name read as a name taken off on the
+  phone and wiped four names in the store (António Chanoca, Federica
+  Turrini, Chad or Carolien, MEANiX / Cosmin — restored from `history`,
+  actor `contacts-fix`, and their cards turned into person cards).
 - It is not one of the three mailbox writes, and not an outbound path in
   the redaction sense: no message text goes, only those six fields — but
   it does put them in iCloud, which is what was asked for.

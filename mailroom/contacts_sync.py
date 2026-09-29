@@ -97,7 +97,10 @@ def _dedupe(values, key):
 
 def same(field, a, b):
     """Equal the way this sync means it: case and spacing do not count,
-    a phone is its last nine digits, a list is a set."""
+    a phone is its last nine digits, a list is a set. None is a side with
+    no opinion, and equal to anything."""
+    if a is None or b is None:
+        return True
     key = KEY[field]
     if field in LISTS:
         return {key(v) for v in a or []} == {key(v) for v in b or []}
@@ -125,8 +128,17 @@ def card_name(card):
 
 
 def from_card(card):
-    """A Contacts card as the six shared fields."""
-    return {"name": card_name(card),
+    """A Contacts card as the six shared fields.
+
+    A company card with no first or last name holds no person's name at
+    all — Contacts shows its organisation in that place. Its name is None,
+    "no opinion", never "", which would read as a name taken off on the
+    phone and wipe Mailroom's (it did, for four contacts, 2026-09-29).
+    """
+    name = card_name(card)
+    if not name and card.get("company"):
+        name = None
+    return {"name": name,
             "org": " ".join(str(card.get("org") or "").split()),
             "job": " ".join(str(card.get("job") or "").split()),
             "emails": _dedupe(card.get("emails"), _text_key),
@@ -148,6 +160,8 @@ def split_name(name):
 # --- the merge ---------------------------------------------------------------
 
 def _merge_scalar(field, m, c, b):
+    if c is None:                       # the card holds no such field
+        return m
     if same(field, m, c):
         return m or c
     if b is None:                       # first link: fill, never empty
@@ -234,12 +248,19 @@ def url_label(url):
     return "Where we met" if "maps.apple.com/?ll=" in url else "homepage"
 
 
+def is_company(want):
+    """A company card only when there is no person's name to show, or the
+    name is the organisation's own. A contact filed as an organisation
+    but named "MEANiX / Cosmin" is a person at GUTS, and a company card
+    for them would show GUTS and hide the name."""
+    return not want["name"] or same("org", want["name"], want["org"])
+
+
 def card_op(card, want, contact):
     """The write that makes `card` (None for a new one) hold `want`."""
     if card is None:
         first, last = split_name(want["name"])
-        company = bool(not want["name"] and want["org"]) or \
-            contact.get("kind") == "organisation"
+        company = is_company(want)
         if company and not want["org"]:
             want = dict(want, org=want["name"])
         urls = list(want["urls"])
@@ -250,9 +271,14 @@ def card_op(card, want, contact):
                 "phones": list(want["phones"]), "urls": urls,
                 "url_labels": [url_label(u) for u in urls]}
     have = from_card(card)
-    if same("name", have["name"], want["name"]):
+    company = bool(card.get("company")) and is_company(want)
+    if company:
+        first, last = card.get("first") or "", card.get("last") or ""
+    elif have["name"] is not None and same("name", have["name"],
+                                           want["name"]):
         first, last = card.get("first") or "", card.get("last") or ""
     else:
+        # A new name, or a company card that turns out to be a person.
         first, last = split_name(want["name"])
     urls = _keep_spelling("urls", want["urls"], card.get("urls"))
     return {"op": "update", "id": card["id"], "first": first, "last": last,
@@ -260,7 +286,7 @@ def card_op(card, want, contact):
             else want["org"],
             "job": card.get("job") if same("job", have["job"], want["job"])
             else want["job"],
-            "company": bool(card.get("company")),
+            "company": company,
             "emails": _keep_spelling("emails", want["emails"],
                                      card.get("emails")),
             "phones": _keep_spelling("phones", want["phones"],
@@ -481,7 +507,8 @@ def _run(db, bridge, dry_run):
         fields = contact_fields(contact, want)
         if fields:
             pulls.append((contact, fields))
-        if card is None or differs(from_card(card), want):
+        if (card is None or differs(from_card(card), want)
+                or (card.get("company") and not is_company(want))):
             ops.append(card_op(card, want, contact))
             op_for.append((contact, card, want))
         elif base is None or differs(base, want):

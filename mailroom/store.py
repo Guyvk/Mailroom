@@ -1227,7 +1227,10 @@ def export_json(db, path=CONTACTS_FILE):
     if "imports" in meta:
         store["imports"] = json.loads(meta["imports"])
 
-    tmp = f"{path}.tmp"
+    # A temp name of its own: the endpoint, a sync pass and a script can
+    # export at once, and a shared name let one rename the other's file
+    # out from under it (2026-09-29).
+    tmp = f"{path}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
     with open(tmp, "w", encoding="utf-8") as handle:
         json.dump(store, handle, indent=2, ensure_ascii=False)
     os.chmod(tmp, 0o600)
