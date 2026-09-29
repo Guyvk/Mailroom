@@ -373,7 +373,10 @@ from it** by `store.export_json()` and is what `build_app.py`,
 the next export silently discards anything put there. Four scripts write the
 store, all through `mailroom/store.py`: `apply_edits.py`, `merge_whatsapp.py`,
 `merge_meetings.py` and `populate_contacts.py` (which refuses to run against a
-store holding confirmed or annotated contacts unless `--force`).
+store holding confirmed or annotated contacts unless `--force`). Besides
+those, the page's edits (`store.apply_edit`) and, since 2026-09-29, a change
+made on the phone to a synced card (`contacts_sync.py`, actor `contacts` —
+see **iPhone contacts**).
 
 - **A candidate the contact already holds is not offered.** Accepting one
   set the primary address to what it already was, so `edit()` saw no
@@ -601,6 +604,67 @@ token (see **The welcome mail**).
   end to end: the publishable key gets 401 on read, return, update,
   delete and a forged id; 400 on a missing contact route or an overlong
   field.
+
+## iPhone contacts (the Contacts.app sync)
+
+Mailroom's contacts in Contacts.app, and through iCloud on the iPhone
+(asked for 2026-09-29: "so that I don't have to manually copy/paste info
+to my phone/mac"). **Settings → iPhone contacts**: a preview, then
+**Start syncing**; after that a pass runs 20 s after any saved edit,
+Apply or decision (`schedule_contacts_sync`), and with every refresh.
+
+Guy's rules, and they must stay:
+
+- **Mailroom is the source.** All of its contacts go over, confirmed or
+  not. A card that is not linked to a Mailroom contact is never written
+  and never comes back into the store — the phone's other ~1,300 people
+  stay out of the CRM.
+- **No doubles.** A contact whose email or phone (last nine digits) is
+  on exactly one free card is linked to it. A name alone, several
+  possible cards, or a card already linked to someone else waits in
+  **Who is this?** (`review`) — *This is them* / *Someone else* — and
+  gets no card until answered. Undo on each.
+- **A first link joins both sides**: lists are merged, a field empty on
+  one side is filled from the other, and where both have a value
+  **Mailroom wins**.
+- **After that, a change on the phone comes back.** `contact_cards.base`
+  is what both sides last agreed; a field changed only on the card is
+  pulled into the store through `store.apply_edit`, actor `contacts`,
+  logged to `history` like a page edit; changed only here is pushed; both
+  is Mailroom's. Lists merge by value: added on either side is kept,
+  removed on either side is removed.
+- **Six fields only**: name, company, job title, emails, phones, links.
+  Notes, discipline, stage, follow-ups and the rest never leave the Mac.
+- **Nothing deletes a card.** `mailroom/contacts_app.py` is the only
+  module that touches Contacts, built like `calendar_app.py`: it reads,
+  creates, and edits a card it is handed the id of (contacts_sync only
+  hands it linked ids). It can take a value off a card — an email, phone
+  or link — and nothing more; `test_contacts_sync.py` greps its scripts
+  for any delete of a person or group. A contact deleted in Mailroom
+  leaves its card as it was (`gone`); a card deleted on the phone is not
+  made again (`removed`) until **Put it back**.
+- **Values cross into AppleScript as argv**, never script text; several
+  values of one field travel in one argument, split on control characters
+  that `_clean` strips from every value first.
+- **A read that looks wrong writes nothing** (`Untrusted`: more than ten
+  linked cards, and a fifth of them, missing at once). **A create that
+  timed out is never made twice**: its row becomes `match`, so the next
+  pass finds the card it may have made by address, number or name.
+- **A backup before every pass that writes**: the six fields of every
+  card, JSON, `data/contacts_backup/cards-*.json`, 0600, the last 14.
+  Not a vCard export — `vcard of every person` times out on this book.
+- **refresh.py asks the endpoint** (`POST /contacts/sync {run:true}`)
+  rather than syncing itself: the refresh job is a `Background` process,
+  to which macOS will not show the Contacts permission prompt. The serve
+  job is `Interactive`, and is where the permission is given.
+- `contact_cards` is its own table: not `pending` (`clear_pending()` must
+  never learn about it — tested), not a contact field.
+- Names split with a surname's particles kept on the surname
+  (`split_name`: Guy / van Koolwijk, as his own card has it). An
+  organisation with no person's name becomes a company card.
+- It is not one of the three mailbox writes, and not an outbound path in
+  the redaction sense: no message text goes, only those six fields — but
+  it does put them in iCloud, which is what was asked for.
 
 ## Bucket corrections
 

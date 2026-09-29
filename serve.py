@@ -421,7 +421,7 @@ import summarise_chat
 
 from google_auth_oauthlib.flow import InstalledAppFlow
 from mailroom import (calendar_app, calendar_event, classify, config,
-                      crm_lookup,
+                      contacts_app, contacts_sync, crm_lookup,
                       envfile, gmail_route, intake,
                       imap_route, mark_read, redact, roster, send_mail, store,
                       welcome, whatsapp)
@@ -488,6 +488,9 @@ DISCIPLINE_RENAME_ROUTE = "/settings/disciplines/rename"
 WELCOME_ROUTE = "/settings/welcome"
 WELCOME_TEST_ROUTE = "/settings/welcome/test"
 SENT_ROUTE = "/mail/sent"
+# Mailroom's contacts in Contacts.app, and so on the iPhone (2026-09-29).
+CONTACTS_SYNC_ROUTE = "/contacts/sync"
+CONTACTS_DECIDE_ROUTE = "/contacts/decide"
 SENT_HIDE_ROUTE = "/mail/sent/hide"
 # How far back the Sent list in Settings looks. A window on the journal,
 # not a retention policy: nothing prunes outbox.json, because it is the
@@ -662,6 +665,73 @@ def journal_calendar(entry):
             os.chmod(CALENDAR_FILE, 0o600)
     except OSError:
         pass       # a journal that cannot be written must not lose the event
+
+
+# --- the Contacts.app sync ---------------------------------------------------
+#
+# A pass reads the whole book (~17 s) and may write a few hundred cards, so
+# it never runs on a request thread. One at a time — contacts_sync holds a
+# file lock too, for refresh.py's sake — and a save schedules one a little
+# later rather than one per keystroke.
+
+CONTACTS_DELAY = 20            # seconds after the last save
+_CONTACTS_TIMER = None
+_CONTACTS_LOCK = threading.Lock()
+_CONTACTS_STATE = {"running": False}
+
+
+def run_contacts_sync(force=False):
+    """One pass in the background, if the sync is switched on (or forced,
+    which is Start syncing). The outcome goes into `meta` for Settings."""
+    with _CONTACTS_LOCK:
+        if _CONTACTS_STATE["running"]:
+            return False
+        _CONTACTS_STATE["running"] = True
+
+    def work():
+        db = None
+        try:
+            db = store.open_db()
+            conf = contacts_sync.settings(db)
+            if not (force or conf.get("enabled")):
+                return
+            started = store.now()
+            try:
+                summary = contacts_sync.run(db, contacts_app)
+                last = {"at": started, "ok": True,
+                        "counts": {k: len(v) for k, v in summary.items()
+                                   if isinstance(v, list)},
+                        "pulled": summary["pulled"][:50],
+                        "errors": summary["errors"][:20]}
+            except contacts_sync.Busy:
+                return
+            except Exception as exc:          # noqa: BLE001 — shown in Settings
+                last = {"at": started, "ok": False,
+                        "error": f"{type(exc).__name__}: {exc}"[:400]}
+            conf = contacts_sync.settings(db)
+            conf["last"] = last
+            contacts_sync.save_settings(db, conf)
+        except Exception:                     # noqa: BLE001 — the store itself
+            pass
+        finally:
+            if db is not None:
+                db.close()
+            with _CONTACTS_LOCK:
+                _CONTACTS_STATE["running"] = False
+
+    threading.Thread(target=work, daemon=True).start()
+    return True
+
+
+def schedule_contacts_sync():
+    """A save happened: sync a little later, once, however many followed."""
+    global _CONTACTS_TIMER
+    with _CONTACTS_LOCK:
+        if _CONTACTS_TIMER is not None:
+            _CONTACTS_TIMER.cancel()
+        _CONTACTS_TIMER = threading.Timer(CONTACTS_DELAY, run_contacts_sync)
+        _CONTACTS_TIMER.daemon = True
+        _CONTACTS_TIMER.start()
 
 
 def warm_archive():
@@ -1486,7 +1556,8 @@ class Handler(BaseHTTPRequestHandler):
                                PIPELINE_UNARCHIVE_ROUTE,
                                DISCIPLINES_ROUTE, DISCIPLINE_RENAME_ROUTE,
                                INTAKE_ROUTE, WELCOME_ROUTE,
-                               WELCOME_TEST_ROUTE):
+                               WELCOME_TEST_ROUTE, CONTACTS_SYNC_ROUTE,
+                               CONTACTS_DECIDE_ROUTE):
             self._send(404, {"error": "not found"}, origin)
             return
         try:
@@ -1555,6 +1626,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == INTAKE_ROUTE:
             self._intake(origin)
+            return
+        if parsed.path == CONTACTS_SYNC_ROUTE:
+            self._contacts_sync(body, origin)
+            return
+        if parsed.path == CONTACTS_DECIDE_ROUTE:
+            self._contacts_decide(body, origin)
             return
         if parsed.path == CALENDAR_SKIP_ROUTE:
             self._calendar_skip(body, origin)
@@ -1794,7 +1871,112 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             db.close()
 
+        if stored:
+            schedule_contacts_sync()
         self._send(200, {"ok": True, "saved": saved, "stored": stored}, origin)
+
+    def _contacts_state(self):
+        db = store.open_db()
+        try:
+            state = contacts_sync.status(db)
+        finally:
+            db.close()
+        state["running"] = _CONTACTS_STATE["running"]
+        return state
+
+    def _contacts_status(self, origin):
+        """GET: what Settings → iPhone contacts draws."""
+        try:
+            self._send(200, dict(self._contacts_state(), ok=True), origin)
+        except (OSError, sqlite3.Error) as exc:
+            self._send(503, {"error": f"cannot open the store: {exc}"}, origin)
+
+    def _contacts_sync(self, body, origin):
+        """Preview, start, run or switch off the Contacts.app sync.
+
+        {"preview": true}  what a pass would do, writing nothing (~20 s)
+        {"start": true}    switch it on and run a pass now
+        {"run": true}      run a pass now, if it is on (refresh.py)
+        {"enabled": false} switch it off; cards already made stay
+        """
+        try:
+            db = store.open_db()
+        except (OSError, sqlite3.Error) as exc:
+            self._send(503, {"error": f"cannot open the store: {exc}"}, origin)
+            return
+        try:
+            if body.get("preview"):
+                try:
+                    summary = contacts_sync.run(db, contacts_app, dry_run=True)
+                except contacts_sync.Busy as exc:
+                    self._send(409, {"error": str(exc)}, origin)
+                    return
+                except (contacts_app.ContactsError,
+                        contacts_sync.Untrusted) as exc:
+                    self._send(502, {"error": str(exc)}, origin)
+                    return
+                names = {c["id"]: (c.get("display_name") or c.get("company")
+                                   or c.get("email") or c["id"])
+                         for c in store.all_contacts(db)}
+                self._send(200, {"ok": True, "preview": {
+                    k: ([names.get(i, i) if isinstance(i, str) else i
+                         for i in v] if isinstance(v, list) else v)
+                    for k, v in summary.items()}}, origin)
+                return
+            conf = contacts_sync.settings(db)
+            if body.get("enabled") is False:
+                conf["enabled"] = False
+                contacts_sync.save_settings(db, conf)
+                self._send(200, {"ok": True, "enabled": False}, origin)
+                return
+            if body.get("enabled") is True:     # Undo on Switch off
+                conf["enabled"] = True
+                contacts_sync.save_settings(db, conf)
+                self._send(200, {"ok": True, "enabled": True}, origin)
+                return
+            if body.get("start"):
+                conf["enabled"] = True
+                conf.setdefault("since", store.now())
+                contacts_sync.save_settings(db, conf)
+            elif not body.get("run"):
+                self._send(400, {"error": "say preview, start, run or "
+                                          "enabled: false"}, origin)
+                return
+            if not conf.get("enabled"):
+                self._send(200, {"ok": True, "enabled": False,
+                                 "started": False}, origin)
+                return
+            started = run_contacts_sync(force=True)
+            self._send(200, {"ok": True, "enabled": True,
+                             "started": started}, origin)
+        finally:
+            db.close()
+
+    def _contacts_decide(self, body, origin):
+        """Answer one row that waits on a person: this card is them, make
+        them their own, put back a card deleted on the phone, or undo."""
+        contact_id = str(body.get("contact_id") or "").strip()
+        try:
+            db = store.open_db()
+        except (OSError, sqlite3.Error) as exc:
+            self._send(503, {"error": f"cannot open the store: {exc}"}, origin)
+            return
+        try:
+            before = contacts_sync.decide(
+                db, contact_id, str(body.get("choice") or ""),
+                card_id=str(body.get("card_id") or "").strip() or None,
+                prior=body.get("prior"))
+        except KeyError:
+            self._send(404, {"error": f"no sync row for {contact_id}"}, origin)
+            return
+        except ValueError as exc:
+            self._send(400, {"error": str(exc)}, origin)
+            return
+        finally:
+            db.close()
+        if body.get("choice") != "undo":
+            schedule_contacts_sync()
+        self._send(200, {"ok": True, "prior": before}, origin)
 
     def _intake(self, origin):
         """Collect the phone form's entries now, rather than at the next
@@ -2647,6 +2829,7 @@ class Handler(BaseHTTPRequestHandler):
                 [sys.executable, os.path.join(ROOT, "build_app.py")],
                 cwd=ROOT, capture_output=True, text=True, timeout=600)
             payload["rebuilt"] = build.returncode == 0
+            schedule_contacts_sync()
             if build.returncode != 0:
                 payload["rebuild_error"] = (build.stderr or "").strip()[-400:]
 
@@ -3052,6 +3235,9 @@ class Handler(BaseHTTPRequestHandler):
 
         if parsed.path == PENDING_ROUTE:
             self._pending(origin)
+            return
+        if parsed.path == CONTACTS_SYNC_ROUTE:
+            self._contacts_status(origin)
             return
         if parsed.path == CORRECTIONS_ROUTE:
             self._corrections(origin)

@@ -271,6 +271,22 @@ CREATE TABLE IF NOT EXISTS welcomes (
 );
 CREATE INDEX IF NOT EXISTS welcomes_address ON welcomes(address);
 
+-- Which card in Contacts.app is which contact here (asked for 2026-09-29:
+-- Mailroom's people on the iPhone). One row per Mailroom contact the sync
+-- has looked at. `base` is the fields as both sides last agreed, which is
+-- what lets contacts_sync.py tell a change made on the phone from one
+-- made here. Its own table: not `pending` (apply_edits.py clears that),
+-- and not a contact field, because it is about a card, not a person.
+CREATE TABLE IF NOT EXISTS contact_cards (
+  contact_id TEXT PRIMARY KEY,
+  card_id TEXT,                -- Contacts.app's id, when linked
+  status TEXT NOT NULL,        -- linked | review | link | create | match | removed | gone
+  base TEXT,                   -- JSON, the agreed fields; null before a link
+  candidates TEXT,             -- JSON, the cards it might be, for review
+  note TEXT,                   -- why it is in review, or what went wrong
+  at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS contacts_email ON contacts(email);
 CREATE INDEX IF NOT EXISTS contacts_company ON contacts(company);
 CREATE INDEX IF NOT EXISTS history_at ON history(at);

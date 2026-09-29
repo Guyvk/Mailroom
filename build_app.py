@@ -2346,6 +2346,20 @@ ul.pbul li{margin-bottom:5px}
 .secbody>p:first-child,.secbody>.opt:first-child{margin-top:0}
 
 /* The two halves of the Reminders section — people, then mail. */
+/* Settings → iPhone contacts. */
+.ipnums{display:flex;flex-wrap:wrap;gap:6px 18px;margin:10px 0}
+.ipnums b{font-weight:600;color:var(--ink)}
+.iprow{border-top:1px solid var(--border);padding:10px 0}
+.iprow .ipwho{font-weight:600;cursor:pointer;color:var(--ink)}
+.iprow .ipwhy{color:var(--muted);font-size:12.5px;margin:2px 0 6px}
+.ipcand{display:flex;gap:10px;align-items:center;justify-content:space-between;
+  padding:6px 9px;margin:4px 0;border:1px solid var(--border);
+  border-radius:var(--r,4px)}
+.ipcand .ipd{color:var(--muted);font-size:12.5px;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.ippulled{color:var(--muted-bright);font-size:12.5px;margin:2px 0}
+.iperr{color:var(--error)}
+
 /* Settings → Welcome mail. */
 .wmgrid{display:grid;grid-template-columns:90px 1fr;gap:8px 12px;
   align-items:start;margin-top:12px}
@@ -10300,6 +10314,9 @@ function settingsSections(){
          every machine. Taking one off the list does not touch the cards
          or contacts that carry the word: they keep it, with a colour of
          their own.</p>`},
+    {id:'phone', title:'iPhone contacts', badge:'', body:`
+      <div id="phoneBox"><p class="hint" style="display:block">Asking the
+        endpoint how the Contacts sync stands…</p></div>`},
     {id:'welcome', title:'Welcome mail', badge:'', body:`
       <div id="welcomeBox"><p class="hint" style="display:block">Reading
         the welcome mail from the endpoint…</p></div>`},
@@ -10566,6 +10583,7 @@ function renderSettings(){
   renderCredentials();
   renderSent();
   renderWelcome();
+  renderPhoneSync();
 }
 
 /* Folding is done on the classes rather than by re-rendering: a rebuild
@@ -10624,6 +10642,226 @@ function correctionCount(){
   for(const scope of ['message','sender','domain'])
     n+=Object.keys(CORR[scope]).length;
   return n;
+}
+
+
+/* ---- iPhone contacts -----------------------------------------------------
+
+   Mailroom's contacts in Contacts.app, and through iCloud on the phone
+   (asked for 2026-09-29). contacts_sync.py does the work on the endpoint;
+   this is the switch, the preview before the first pass, and the people
+   it could not place on its own. Mailroom is the source: a card that is
+   not one of these people never comes back, and nothing deletes a card. */
+const PHONE_URL='http://127.0.0.1:8765/contacts/sync';
+const PHONE_DECIDE_URL='http://127.0.0.1:8765/contacts/decide';
+let PHONE=null, PHONE_PREVIEW=null, PHONE_BUSY='', PHONE_POLL=null;
+
+function phoneCall(url, body){
+  return fetch(url, body ? {method:'POST', cache:'no-store',
+      headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)}
+    : {cache:'no-store'})
+    .then(r=>r.json().catch(()=>({})).then(j=>{
+      if(!r.ok) throw new Error(j.error||('HTTP '+r.status)); return j; }));
+}
+
+function renderPhoneSync(){
+  const box=document.getElementById('phoneBox');
+  if(!box) return;
+  phoneCall(PHONE_URL)
+    .then(j=>{ PHONE=j; drawPhoneSync(); phoneWatch(); })
+    .catch(err=>{
+      setSettingBadge('phone','—');
+      box.innerHTML=`<p>Nothing answered on <code class="path">127.0.0.1:8765</code>,
+        so the Contacts sync cannot be read or changed from here.</p>
+        <p class="hint" style="display:block">${esc(String(err.message||err))}</p>`;
+    });
+}
+
+/* While a pass runs, look again every few seconds; stop when it is done
+   and say what it did. */
+function phoneWatch(){
+  clearTimeout(PHONE_POLL);
+  if(!PHONE || !PHONE.running) return;
+  PHONE_POLL=setTimeout(()=>phoneCall(PHONE_URL).then(j=>{
+    const was=PHONE && PHONE.running;
+    PHONE=j; drawPhoneSync(); phoneWatch();
+    if(was && !j.running) phoneReport(j.settings.last);
+  }).catch(()=>{}), 3000);
+}
+
+function phoneReport(last){
+  if(!last) return;
+  if(!last.ok){
+    notify('Contacts not synced', last.error||'', {kind:'bad', sticky:true});
+    return;
+  }
+  const n=last.counts||{};
+  const bits=[];
+  if(n.created) bits.push(n.created+' new cards');
+  if(n.updated) bits.push(n.updated+' cards brought up to date');
+  if(n.pulled) bits.push(n.pulled+' changed from your phone');
+  if(n.review) bits.push(n.review+' to check');
+  notify('Contacts synced', bits.join(', ')||'Everything was already in step.',
+         {kind:(last.errors||[]).length?'bad':'ok'});
+}
+
+function phoneNums(p){
+  const n=k=>(p[k]||[]).length;
+  return `<div class="ipnums">
+    <span><b>${n('created')}</b> new cards</span>
+    <span><b>${n('linked')}</b> matched to a card you have</span>
+    <span><b>${n('updated')}</b> cards get more from Mailroom</span>
+    <span><b>${n('pulled')}</b> get more from their card</span>
+    <span><b>${n('review')}</b> to check</span></div>`;
+}
+
+function drawPhoneSync(){
+  const box=document.getElementById('phoneBox');
+  if(!box || !PHONE) return;
+  const conf=PHONE.settings||{}, last=conf.last, ask=PHONE.ask||[];
+  const linked=(PHONE.counts||{}).linked||0;
+  setSettingBadge('phone', ask.length ? `<b class="bad">${ask.length} to check</b>`
+                                      : (conf.enabled ? 'on' : 'off'));
+  const intro=`<p>Everyone in Mailroom, in Contacts on this Mac — and so,
+      through iCloud, on your iPhone. Name, company, job title, emails,
+      phones and links; notes and everything else stay here.</p>
+    <p class="hint" style="display:block">Mailroom is the source. A card
+      that already has someone's address or number is used rather than
+      doubled, and gets what Mailroom knows. Where the two disagree,
+      Mailroom wins — except that a change you make on the phone to one of
+      these cards comes back here. Nobody else in your phone comes in, and
+      nothing ever deletes a card.</p>`;
+  let body='';
+  if(!conf.enabled){
+    const p=PHONE_PREVIEW;
+    body=`${intro}
+      ${p ? `<p style="margin-top:12px"><b>What the first pass would do</b></p>
+        ${phoneNums(p)}
+        ${(p.pulled||[]).length ? `<p class="hint" style="display:block">From
+          their cards into Mailroom: ${(p.pulled||[]).map(x=>esc(x.name)
+          +' ('+esc(x.fields.join(', '))+')').join('; ')}.</p>`:''}
+        <p class="hint" style="display:block">A copy of what every card
+          holds is kept in <code class="path">data/contacts_backup/</code>
+          before anything is written. The ${(p.review||[]).length} to check
+          are left alone until you say who they are, below, once it has run.</p>`
+        : ''}
+      <div style="margin-top:12px;display:flex;gap:9px;flex-wrap:wrap">
+        ${p ? `<button class="btn primary" onclick="phoneStart()"
+                 ${PHONE_BUSY?'disabled':''}>Start syncing</button>` : ''}
+        <button class="btn${p?'':' primary'}" onclick="phonePreview()"
+          ${PHONE_BUSY?'disabled':''}>${PHONE_BUSY==='preview'
+            ? 'Reading your Contacts…' : (p ? 'Look again' : 'Show what it would do')}</button>
+      </div>`;
+  }else{
+    const when=last ? esc(String(last.at||'').slice(0,16).replace('T',' ')) : '';
+    body=`${intro}
+      <p style="margin-top:12px">${PHONE.running
+        ? '<b>Syncing now…</b> Reading Contacts takes about twenty seconds.'
+        : `<b>On.</b> ${linked} of ${PHONE.contacts} contacts have a card.
+           It runs after each change you save here and with every refresh.`}</p>
+      ${last ? (last.ok
+        ? `<p class="hint" style="display:block">Last pass ${when}: ${
+            ['created','updated','pulled'].map(k=>((last.counts||{})[k]||0)+' '
+              +({created:'made',updated:'brought up to date',pulled:'changed from your phone'})[k])
+            .join(', ')}.</p>
+           ${(last.pulled||[]).map(x=>`<div class="ippulled">From your phone:
+             <b>${esc(x.name)}</b> — ${esc(x.fields.join(', '))}</div>`).join('')}
+           ${(last.errors||[]).map(x=>`<div class="ippulled iperr">${
+             esc((byId[x.id]||{}).display_name||x.id)}: ${esc(x.error)}</div>`).join('')}`
+        : `<p class="hint iperr" style="display:block">Last pass ${when}
+             did not finish: ${esc(last.error||'')}</p>`) : ''}
+      <div style="margin-top:12px;display:flex;gap:9px;flex-wrap:wrap">
+        <button class="btn primary" onclick="phoneRun()"
+          ${PHONE.running?'disabled':''}>Sync now</button>
+        <button class="btn" onclick="phoneOff()">Switch off</button>
+      </div>`;
+  }
+  box.innerHTML=body+phoneAskHtml(ask);
+}
+
+function phoneAskHtml(ask){
+  if(!ask.length) return '';
+  return `<div class="remgroup" style="margin-top:18px">Who is this?</div>
+    ${ask.map(r=>{
+      const id=esc(r.contact_id);
+      if(r.status==='removed') return `<div class="iprow">
+        <span class="ipwho" onclick="openContact('${id}')">${esc(r.name)}</span>
+        <div class="ipwhy">Their card was deleted in Contacts, so it is not
+          made again unless you say so.</div>
+        <button class="fixb" onclick="phoneDecide('${id}','restore')">Put it back</button>
+      </div>`;
+      return `<div class="iprow">
+        <span class="ipwho" onclick="openContact('${id}')">${esc(r.name)}</span>
+        <div class="ipwhy">${esc(r.note||'')}</div>
+        ${(r.candidates||[]).map(c=>`<div class="ipcand">
+          <div style="min-width:0"><b>${esc(c.name)}</b>${c.org?' · '+esc(c.org):''}
+            <div class="ipd">${esc([...(c.emails||[]),...(c.phones||[])].join(' · ')
+              ||'no address or number')} — ${esc(c.why)}</div></div>
+          <button class="fixb" onclick="phoneDecide('${id}','same','${esc(c.id)}')">This is them</button>
+        </div>`).join('')}
+        <button class="fixb" onclick="phoneDecide('${id}','different')">${
+          (r.candidates||[]).length ? 'Someone else — give them their own card'
+                                    : 'Give them a card'}</button>
+      </div>`;
+    }).join('')}`;
+}
+
+function phonePreview(){
+  PHONE_BUSY='preview'; drawPhoneSync();
+  phoneCall(PHONE_URL, {preview:true})
+    .then(j=>{ PHONE_PREVIEW=j.preview; })
+    .catch(e=>notify('Could not read Contacts', String(e.message||e),
+                     {kind:'bad', sticky:true}))
+    .finally(()=>{ PHONE_BUSY=''; drawPhoneSync(); });
+}
+
+/* No Undo on this toast: a card, once made, is only ever edited — the
+   sync cannot delete one — and Switch off is the way to stop. */
+function phoneStart(){
+  PHONE_BUSY='start'; drawPhoneSync();
+  phoneCall(PHONE_URL, {start:true})
+    .then(()=>{ notify('Syncing to Contacts',
+      'Reading Contacts, then writing the cards. You can leave this page.',
+      {kind:'ok'}); PHONE_PREVIEW=null; renderPhoneSync(); })
+    .catch(e=>notify('Not started', String(e.message||e), {kind:'bad', sticky:true}))
+    .finally(()=>{ PHONE_BUSY=''; });
+}
+
+function phoneRun(){
+  phoneCall(PHONE_URL, {run:true})
+    .then(j=>{ if(!j.started) notify('Already syncing', '', {kind:'ok'});
+               renderPhoneSync(); })
+    .catch(e=>notify('Not started', String(e.message||e), {kind:'bad', sticky:true}));
+}
+
+function phoneOff(){
+  phoneCall(PHONE_URL, {enabled:false})
+    .then(()=>{ renderPhoneSync();
+      notify('Contacts sync off', 'The cards already made stay as they are.',
+        {kind:'ok', sticky:true, action:{label:'Undo', fn:tid=>{
+          dropToast(tid);
+          phoneCall(PHONE_URL, {enabled:true}).then(renderPhoneSync)
+            .catch(e=>notify('Still off', String(e.message||e), {kind:'bad', sticky:true}));
+        }}}); })
+    .catch(e=>notify('Still on', String(e.message||e), {kind:'bad', sticky:true}));
+}
+
+function phoneDecide(contactId, choice, cardId){
+  phoneCall(PHONE_DECIDE_URL, {contact_id:contactId, choice, card_id:cardId||''})
+    .then(j=>{
+      renderPhoneSync();
+      const name=(byId[contactId]||{}).display_name||'them';
+      const said={same:'Linked to that card', different:'They get their own card',
+                  restore:'Their card will be made again'}[choice];
+      notify(said, `${name} — on the next pass, in about twenty seconds.`,
+        {kind:'ok', sticky:true, action:{label:'Undo', fn:tid=>{
+          dropToast(tid);
+          phoneCall(PHONE_DECIDE_URL, {contact_id:contactId, choice:'undo', prior:j.prior})
+            .then(renderPhoneSync)
+            .catch(e=>notify('Not undone', String(e.message||e), {kind:'bad', sticky:true}));
+        }}});
+    })
+    .catch(e=>notify('Not saved', String(e.message||e), {kind:'bad', sticky:true}));
 }
 
 

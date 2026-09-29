@@ -143,6 +143,26 @@ def backup_passphrase_available():
         return False
 
 
+def ask_contacts_sync():
+    import json
+    import urllib.request
+    try:
+        request = urllib.request.Request(
+            "http://127.0.0.1:8765/contacts/sync",
+            data=json.dumps({"run": True}).encode(),
+            headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(request, timeout=20) as answer:
+            reply = json.loads(answer.read() or b"{}")
+    except Exception as exc:          # noqa: BLE001 — a skip, not a failure
+        log(f"contacts sync: skipped, the endpoint did not answer ({exc})")
+        return
+    if not reply.get("enabled"):
+        log("contacts sync: not switched on (Settings → iPhone contacts)")
+    else:
+        log("contacts sync: " + ("started" if reply.get("started")
+                                 else "already running"))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--chats", action="store_true",
@@ -186,6 +206,14 @@ def main():
 
         built, _ = run("build page", ["build_app.py"], 600)
         ok = built and ok
+
+        # Mailroom's contacts into Contacts.app, and so onto the phone.
+        # Asked of the running endpoint rather than done here: this job is
+        # a Background process, to which macOS will not show the Contacts
+        # permission prompt, so a pass from here could only hang. The
+        # endpoint is Interactive and is where the permission was given.
+        # Not switched on, or no endpoint, is a logged skip.
+        ask_contacts_sync()
 
         # After the rebuild, so a backup is of a finished state rather than
         # a half-fetched one. Skipped, not failed, when no passphrase is
