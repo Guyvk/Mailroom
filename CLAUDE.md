@@ -980,10 +980,9 @@ page by `build_app.load_opportunities()` the way reminders are.
   is the one thing that column cannot say. Dragging carries an id and a
   kind, nothing else, and the drop does exactly what the button would —
   a reminder dragged into a column opens the dialog with that stage
-  seeded. Clicking a card opens the contact docked on the right,
-  scrolled to that opportunity, where every field writes through on
-  change — it is the standard view, which has no Save button, the same
-  rule as the reminder date above it. Choosing *Closed* in the panel's
+  seeded. Clicking a card opens the opp docked on the right (below);
+  in its form every field writes through on change, so there is no
+  Save button, only Done. Choosing *Closed* in the panel's
   select holds the row as `_closing` until an outcome is picked; the
   two go to the store together.
 - **One dialog makes one, from wherever it starts** (`oppDialog`, asked
@@ -1045,6 +1044,22 @@ page by `build_app.load_opportunities()` the way reminders are.
   there is no button for it.
   The name link on a card still opens the contact. `OPP_FOCUS` names
   the opp; `closeContact` clears it.
+- **An opp opens to read, with Edit, like a contact** (asked for
+  2026-10-13: it opened straight into the form with no Edit button, so
+  it read as a different kind of panel and Guy took it for not
+  editable). `oppView()` is the card — With (a link to the contact),
+  Where it is, Next step, When, Notes, Files, the file drop, Open mail,
+  Archive — with **Edit** in the header (`#dEdit`, routed by
+  `enterEdit()` to `enterOppEdit()`). `oppEditor()` is the form, as
+  above; the footer's button reads **Done** (`#dSave`, routed by
+  `saveContact()` to `leaveOppEdit()`) because the fields have saved
+  already. `OPP_EDIT` is the flag; opening an opp, going back to the
+  contact and closing the panel all reset it to the card.
+- **A card whose contact the tab has not loaded yet still opens**
+  (2026-10-13, Nana's 7BP): a form project lands on the board through
+  `loadPipeline()` while its contact comes through `hydrate()`, and the
+  board could draw first. `openOpp` fetches the pending set once and
+  retries rather than doing nothing; `hydrate()` redraws the board.
 - **From the contact card**: **+ New** in the panel's Pipeline section
   opens the dialog with them filled in. Below it, **one line per
   opportunity** (`oppLine`: title, stage or outcome, the next date or
