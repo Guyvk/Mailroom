@@ -5376,9 +5376,19 @@ function oppDateDone(id){
    the contact card with the opp somewhere down it. Same drawer, a
    third mode beside view and edit. */
 let OPP_FOCUS=null;
-function openOpp(id){
+function openOpp(id, retried){
   const o=oppById(id);
-  if(!o||!byId[o.contact_id]) return;
+  if(!o) return;
+  /* A card whose contact this tab has not heard of yet — a form entry
+     that brought a project, collected while the tab sat open — fetches
+     the pending set once and tries again, rather than a click that does
+     nothing (2026-10-13, Nana's 7BP). */
+  if(!byId[o.contact_id]){
+    if(!retried) Promise.resolve(hydrate()).then(()=>openOpp(id,true));
+    else notify('Contact not found',
+      'This opportunity is with a contact the CRM no longer has.',{kind:'warn'});
+    return;
+  }
   guard(()=>{
     current=o.contact_id; draft={}; EXTRA_ADDR=0;
     Object.assign(draft, EDITS[current]||{});
@@ -7407,6 +7417,9 @@ function hydrate(){
       saveJson(MERGE_KEY,MERGES);
       saveJson(HANDLED_KEY,[...HANDLED]);
       render();
+      /* The board may have drawn before this landed (a form project
+         fetches both at once) and shown its card as "(contact gone)". */
+      if(view==='pipeline') renderPipeline();
       renderHealth();
       renderReminders();
     })
