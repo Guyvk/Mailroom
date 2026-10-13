@@ -9698,6 +9698,37 @@ function guard(proceed){
 }
 
 function guardedClose(){ guard(closeContact); }
+
+/* Clicking away saves and closes (asked for 2026-10-13), docked or not —
+   the scrim only ever covered the CRM tab. A click that opens something
+   else in the panel (another card, a name) is not "away": the state is
+   compared after the page's own handlers have run, and only a click that
+   left the same thing open closes it. Dialogs and toasts are not away
+   either, and nor is a text selection that started inside the panel.
+   The field being typed in is blurred first, so its change event — which
+   is what saves an opp field — fires before the panel goes. */
+let awayFrom=null;
+document.addEventListener('pointerdown', e=>{
+  const drawer=document.getElementById('drawer');
+  awayFrom=null;
+  if(!drawer.classList.contains('on')) return;
+  if(e.target.closest('#drawer, #modal, #mscrim, #toasts, #scrim')) return;
+  awayFrom={current, opp:OPP_FOCUS, mode:panelMode};
+}, true);
+document.addEventListener('click', ()=>{
+  const was=awayFrom; awayFrom=null;
+  if(!was) return;
+  setTimeout(()=>{
+    const drawer=document.getElementById('drawer');
+    if(!drawer.classList.contains('on')) return;
+    if(document.getElementById('modal').classList.contains('on')) return;
+    if(current!==was.current || OPP_FOCUS!==was.opp) return;
+    const f=document.activeElement;
+    if(f && drawer.contains(f)) f.blur();
+    guardedClose();
+  }, 0);
+});
+
 function guardedOpen(id){
   if(id===current){ return; }
   guard(()=>openContact(id));

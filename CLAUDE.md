@@ -1060,6 +1060,16 @@ page by `build_app.load_opportunities()` the way reminders are.
   `loadPipeline()` while its contact comes through `hydrate()`, and the
   board could draw first. `openOpp` fetches the pending set once and
   retries rather than doing nothing; `hydrate()` redraws the board.
+- **Clicking away saves and closes the panel**, contact or opp, docked
+  or not (asked for 2026-10-13; the scrim only covered the CRM tab, so
+  a docked panel stayed open whatever you clicked). A capture-phase
+  `pointerdown` notes what was open; after the click's own handlers
+  have run, the panel closes through `guardedClose()` only if the same
+  contact and opp are still showing — so a click that opens another
+  card or name switches the panel instead. Not away: the drawer,
+  dialogs, toasts, the scrim (it closes on its own), and a selection
+  that started inside the panel. The focused field is blurred first so
+  an opp field's `change` saves it.
 - **From the contact card**: **+ New** in the panel's Pipeline section
   opens the dialog with them filled in. Below it, **one line per
   opportunity** (`oppLine`: title, stage or outcome, the next date or
