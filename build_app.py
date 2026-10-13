@@ -5392,14 +5392,14 @@ function openOpp(id, retried){
   guard(()=>{
     current=o.contact_id; draft={}; EXTRA_ADDR=0;
     Object.assign(draft, EDITS[current]||{});
-    panelMode='opp'; OPP_FOCUS=id;
+    panelMode='opp'; OPP_FOCUS=id; OPP_EDIT=false;
     drawContact();
     openDrawer();
     renderCrm();
   });
 }
 function showContactCard(){
-  panelMode='view'; OPP_FOCUS=null;
+  panelMode='view'; OPP_FOCUS=null; OPP_EDIT=false;
   drawContact();
 }
 function drawOppPanel(){
@@ -5413,13 +5413,88 @@ function drawOppPanel(){
   const back=document.getElementById('dBack');
   back.textContent='\u2039 '+contactLabel(c);
   back.style.display='';
-  const h=`<div class="fsec">Opportunity</div>`+oppEditor(o,c);
+  /* Opens as a card to read, with Edit for the fields, the same as a
+     contact (asked for 2026-10-13: it opened straight into the form and
+     looked like a different kind of panel). An archived one has its own
+     read-only view and no Edit. */
+  const editing=OPP_EDIT && !o.archived_at;
+  const h=`<div class="fsec">Opportunity</div>`
+    +(editing||o.archived_at ? oppEditor(o,c) : oppView(o,c));
   document.getElementById('dBody').innerHTML=h;
-  document.getElementById('dEdit').style.display='none';
-  document.getElementById('dSave').style.display='none';
+  document.getElementById('dEdit').style.display=
+    editing||o.archived_at ? 'none' : '';
+  /* The fields save as they change, so the way out of the form is Done,
+     not Save: there is nothing left to save by the time it is pressed. */
+  const done=document.getElementById('dSave');
+  done.style.display=editing ? '' : 'none';
+  done.disabled=false;
+  done.textContent='Done';
   document.getElementById('dRevert').style.display='none';
   document.getElementById('dState').textContent=
-    'opportunity · '+(o.archived_at?'archived':stageLabel(o.stage).toLowerCase());
+    'opportunity · '+(o.archived_at?'archived':stageLabel(o.stage).toLowerCase())
+    +(editing?' · saves as you go':'');
+}
+let OPP_EDIT=false;
+function enterOppEdit(){
+  OPP_EDIT=true;
+  drawOppPanel();
+  const first=document.querySelector('#dBody .opp input');
+  if(first) first.focus();
+}
+function leaveOppEdit(){
+  OPP_EDIT=false;
+  drawOppPanel();
+}
+function oppView(o,c){
+  const id=esc(o.id);
+  const closed=o.stage==='closed';
+  const mid=oppMailId(o,c);
+  const rows=[];
+  const row=(label,value,cls)=>rows.push(
+    `<div class="vrow${cls?' '+cls:''}"><dt>${label}</dt><dd>${value}</dd></div>`);
+  row('With', `<a href="#" onclick="openOppContact('${esc(c.id)}');return false;"
+    title="The whole contact: address, notes, profile">${esc(contactLabel(c))}</a>`);
+  const org=oppOrg(o,c);
+  if(org) row('Organisation', esc(org));
+  const disc=oppDisc(o,c);
+  const tags=[`<span class="vtag">${esc(stageLabel(o.stage))}</span>`];
+  if(closed) tags.push(`<span class="vtag${o.outcome==='won'?' on':''}">${
+    esc(outcomeLabel(o.outcome))}</span>`);
+  if(disc) tags.push(`<span class="vtag">${esc(discLabel(disc))}</span>`);
+  row('Where it is', tags.join(''));
+  if(o.next_step) row('Next step', esc(o.next_step));
+  if(o.due) row('When', `${esc(fmtDay(o.due))} ${closed?'':whenTag(o.due)}`);
+  if(o.notes) row('Notes', linkifyNotes(o.notes), 'multi');
+  const files=o.attachments||[];
+  if(files.length) row('Files', files.map(a=>`<div><a
+    href="${PIPELINE_FILE_URL}?id=${encodeURIComponent(a.id)}" target="_blank"
+    rel="noopener" title="Open ${esc(a.name)}">${esc(a.name)}</a>
+    <span class="asz">${esc(fileSize(a.size))}</span></div>`).join(''), 'multi');
+  return `<div class="opp" id="opp-${id}">
+    <dl style="margin:0">${rows.join('')}</dl>
+    ${!o.next_step&&!o.notes?`<div class="vempty">No next step or notes yet.
+      Press Edit to fill them in.</div>`:''}
+    <div class="filedrop">
+      <b>Drop a file here</b>
+      A proposal, a quote, a deck — anywhere on this panel. PDF and the
+      usual office kinds, up to ${MAX_ATTACH_MB} MB.
+      <input type="file" id="attpick-${id}" multiple
+        onchange="[...this.files].forEach(f=>attachFile('${id}',{files:[f],value:''}));this.value=''">
+      <button class="btn" onclick="document.getElementById('attpick-${id}').click()"
+        >Choose a file…</button>
+    </div>
+    <div class="oact">
+      <span class="at">${closed
+        ? `Closed ${esc(String(o.closed_at||'').slice(0,10))} · ${esc(outcomeLabel(o.outcome))}`
+        : `Since ${esc(String(o.created_at||'').slice(0,10))}`}</span>
+      <span class="sp"></span>
+      <button class="btn" onclick="openInMail('${esc(mid)}')"${mid?'':' disabled'}
+        title="${mid?'Open the mail this is about':'No mail on record for this'}"
+        >Open mail</button>
+    </div>
+    <button class="oppdel" onclick="archiveOpp('${id}')"
+      title="Take it off the board. It stays on the contact card under Archived, with its notes and files.">Archive opportunity</button>
+  </div>`;
 }
 
 /* From a date on a person to a record of what the date is for. The
@@ -8452,6 +8527,7 @@ function normalisePhone(el){
 let panelMode='view';
 
 function enterEdit(){
+  if(panelMode==='opp'){ enterOppEdit(); return; }
   panelMode='edit';
   drawContact();
   const first=document.getElementById('f_display_name');
@@ -9481,6 +9557,7 @@ function linkifyNotes(text){
 }
 
 function saveContact(){
+  if(panelMode==='opp'){ leaveOppEdit(); return; }
   if(current===NEW_ID){ createContact(); return; }
   if(!Object.keys(draft).length) return;
   notesToLinks(draft, merged(byId[current]));
@@ -9537,7 +9614,7 @@ function revertContact(){
 }
 
 function closeContact(){
-  current=null; draft={}; panelMode='view'; OPP_FOCUS=null;
+  current=null; draft={}; panelMode='view'; OPP_FOCUS=null; OPP_EDIT=false;
   document.getElementById('drawer').classList.remove('on');
   document.getElementById('scrim').classList.remove('on');
   document.body.classList.remove('docked');
