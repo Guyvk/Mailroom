@@ -66,6 +66,9 @@ SCALARS = (
     ("job_title", "TEXT"),
     ("email", "TEXT"),
     ("company", "TEXT"),
+    # Where they are based — a city, a country, as typed (2026-10-02).
+    # Not where you met them: that is the intake form's pin in `links`.
+    ("location", "TEXT"),
     ("discipline", "TEXT"),
     ("kind", "TEXT"),
     ("stage", "TEXT"),
@@ -438,7 +441,7 @@ def put_contact(db, contact):
 # test_addresses.py holds it to the page's EDITABLE_FIELDS.
 EDITABLE = frozenset({"display_name", "job_title", "email",
                       "alternate_emails", "email_tags", "company",
-                      "discipline", "kind", "stage", "notes", "phone",
+                      "location", "discipline", "kind", "stage", "notes", "phone",
                       "links", "confirmed", "profile", "follow_up",
                       "candidates"})
 
@@ -899,6 +902,28 @@ def save_opportunity(db, fields, actor="page"):
              row["closed_at"]))
     row["attachments"] = load_attachments(db, oid)
     return row
+
+
+def move_opportunities(db, from_ids, into, actor="unknown"):
+    """Re-point every opportunity on `from_ids` at `into`. Returns how many.
+
+    For a merge at Apply: the absorbed records are removed, so their
+    opportunities would otherwise be with nobody. Archived rows move too —
+    an old project stays on the person it was with. Logged per row.
+    """
+    from_ids = [str(i) for i in from_ids or [] if i and str(i) != into]
+    if not from_ids or not into:
+        return 0
+    marks = ",".join("?" for _ in from_ids)
+    rows = db.execute(f"SELECT id, contact_id FROM opportunities "
+                      f"WHERE contact_id IN ({marks})", from_ids).fetchall()
+    with db:
+        for r in rows:
+            log(db, actor, "opportunity", r["id"],
+                {"contact_id": into, "was": r["contact_id"]})
+            db.execute("UPDATE opportunities SET contact_id = ?, "
+                       "updated_at = ? WHERE id = ?", (into, now(), r["id"]))
+    return len(rows)
 
 
 # --- attachments -----------------------------------------------------------

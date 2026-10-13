@@ -45,11 +45,22 @@ BATCH = 200
 # because the table is on someone else's server and this is the gate into
 # ours.
 LIMITS = {"name": 120, "email": 200, "phone": 40, "company": 120,
-          "job_title": 120, "note": 1000}
+          "job_title": 120, "note": 1000,
+          # Where they are based, typed (2026-10-02) — not the pin below.
+          "location": 120,
+          # A project talked about while the form was open (2026-10-02):
+          # the opp dialog's fields, behind a toggle at the bottom.
+          "project_title": 160, "project_organisation": 120,
+          "project_next_step": 200, "project_notes": 1000}
+# Picked, not typed: a discipline from the form's list, and a date.
+PROJECT_DISCIPLINE_MAX = 40
 # Where the form was filled in, from the iPhone's location (2026-09-25).
 LOCATION = ("latitude", "longitude", "accuracy_m")
 # Every column the form may write, in the order the grant names them.
-FIELDS = tuple(LIMITS) + ("follow_up",) + LOCATION
+FIELDS = (tuple(LIMITS) + ("follow_up", "project_discipline", "project_due")
+          + LOCATION)
+PROJECT = ("project_title", "project_organisation", "project_discipline",
+           "project_next_step", "project_due", "project_notes")
 NOTE_URL = re.compile(r"\b(?:https?://|www\.)[^\s<>\"'()]+[^\s<>\"'().,;:!?]", re.I)
 EMAIL_SHAPE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 # How far ahead a catch-up date may be; the table's trigger says the same.
@@ -241,7 +252,8 @@ def to_contact(row, place=None):
         "id": contact_id(row), "_added": True,
         "display_name": f["name"], "job_title": f["job_title"],
         "email": email, "alternate_emails": [], "email_tags": {},
-        "company": f["company"], "kind": "person", "discipline": "",
+        "company": f["company"], "location": f["location"],
+        "kind": "person", "discipline": "",
         "stage": "", "follow_up": clean_date(row.get("follow_up")),
         "notes": note,
         "phone": [f["phone"]] if f["phone"] else [], "links": links,
@@ -253,6 +265,44 @@ def to_contact(row, place=None):
         "source": {"import": "intake-form", "rows": [],
                    "at": str(row.get("created_at") or "") or None},
     }
+
+
+def to_opportunity(row, cid, disciplines=None):
+    """The project typed on the form, as fields for store.save_opportunity,
+    or None when nothing was typed there.
+
+    It goes in at Open, like one made in the dialog. A discipline is
+    matched to the Settings list's own spelling (the form's list is a
+    copy and may lag); one not on the list is kept only if it is a name
+    the list could hold. No title but something else filled in still
+    makes one — the words are worth more than the missing line — named
+    after the day.
+    """
+    f = {k: _clean(row.get(k), LIMITS[k]) for k in PROJECT if k in LIMITS}
+    notes = str(row.get("project_notes") or "").strip()[
+        :LIMITS["project_notes"]]
+    due = clean_date(row.get("project_due"))
+    disc = _clean(row.get("project_discipline"), PROJECT_DISCIPLINE_MAX)
+    if not (f["project_title"] or f["project_organisation"] or disc
+            or f["project_next_step"] or due or notes):
+        return None
+    if disc:
+        known = {str(d.get("name") or "").lower(): d.get("name")
+                 for d in (disciplines or []) if isinstance(d, dict)}
+        disc = known.get(disc.lower()) or (
+            disc if store._DISC_NAME.match(disc) else "")
+    when = str(row.get("created_at") or "")[:10] or dt.date.today().isoformat()
+    return {"contact_id": cid,
+            "title": f["project_title"] or f"Project talked about on {when}",
+            "organisation": f["project_organisation"] or None,
+            "discipline": disc or None,
+            "next_step": f["project_next_step"] or None,
+            "due": due or None, "notes": notes or None, "stage": "open"}
+
+
+def _has_project(db, cid, title):
+    return db.execute("SELECT 1 FROM opportunities WHERE contact_id = ? "
+                      "AND title = ?", (cid, title)).fetchone() is not None
 
 
 def _headers(secret):
@@ -375,6 +425,8 @@ def pull(db=None, http=requests):
         welcome_on = bool(rows) and welcome.load(db).get("enabled")
         others = (store.all_contacts(db) + store.load_pending(db)["added"]
                   if rows else [])
+        disciplines = store.load_disciplines(db) if rows else None
+        projects = []
         for row in rows:
             rid = row.get("id")
             if not rid:
@@ -390,6 +442,16 @@ def pull(db=None, http=requests):
                 done.append(rid)
                 continue
             entry = None
+            # The project first, so a pull that dies before the row is
+            # deleted finds it on the next one and makes it once: keyed on
+            # the contact and the title, not on whether the contact is new.
+            opp = to_opportunity(row, contact["id"], disciplines)
+            if opp and not _has_project(db, contact["id"], opp["title"]):
+                opp = store.save_opportunity(db, opp, actor="intake")
+                projects.append({"id": opp["id"], "title": opp["title"],
+                                 "contact": contact["display_name"]})
+            else:
+                opp = None
             have = _already_have(db, contact["id"])
             if have:
                 skipped.append((contact["id"], have))
@@ -403,6 +465,8 @@ def pull(db=None, http=requests):
                 added.append(contact["display_name"])
                 entry = {"id": contact["id"], "name": contact["display_name"],
                          "duplicates": contact["_duplicates"]}
+                if opp:
+                    entry["project"] = {"id": opp["id"], "title": opp["title"]}
                 entries.append(entry)
 
             status = row.get("welcome_status")
@@ -461,6 +525,7 @@ def pull(db=None, http=requests):
                 wdb.close()
     return {"added": added, "entries": entries, "skipped": skipped,
             "refused": refused, "more": len(rows) >= BATCH,
+            "projects": projects,
             "welcomed": welcomed, "unwelcomed": unwelcomed}
 
 

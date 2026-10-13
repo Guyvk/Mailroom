@@ -373,6 +373,65 @@ check(nu["links"] == ["https://soundcloud.com/bo", "https://www.bo.nl"]
       and "soundcloud" not in nu["notes"] and "my music" in nu["notes"],
       "a web address in the note moves to Links; the words stay")
 
+# --- where they are based, and a project from the form (2026-10-02) ---------
+E2 = "0f8e1d2c-0000-4000-8000-0000000000e2"
+F2 = "0f8e1d2c-0000-4000-8000-0000000000f2"
+lc = intake.to_contact(row(E2, name="Lia", email="lia@l.pt",
+                           location="  Lisbon,   Portugal "))
+check(lc["location"] == "Lisbon, Portugal", "a typed location lands on the contact, tidied")
+check(intake.to_opportunity(row(E2, name="Lia"), "x") is None,
+      "no project typed, no opportunity")
+lists = [{"name": "PR.co", "color": "#f97316"}, {"name": "Music", "color": "#22d3ee"}]
+op = intake.to_opportunity(row(E2, project_title="Album launch",
+                               project_discipline="pr.co",
+                               project_due="2099-01-01",
+                               project_next_step="Send the deck"), "cid", lists)
+check(op["title"] == "Album launch" and op["stage"] == "open"
+      and op["contact_id"] == "cid", "a project becomes an opportunity at Open")
+check(op["discipline"] == "PR.co", "the discipline takes the Settings spelling")
+check(op["due"] is None, "a date beyond three years is dropped, as the table does")
+nt = intake.to_opportunity(row(E2, project_notes="Maybe a tour"), "cid", lists)
+check(nt["title"].startswith("Project talked about on "),
+      "notes without a title still make one, named after the day")
+bad = intake.to_opportunity(row(E2, project_title="X",
+                                project_discipline="<script>"), "cid", lists)
+check(bad["discipline"] is None, "a discipline the list could not hold is dropped")
+
+intake.settings = lambda: ("https://example.supabase.co", "sb_secret_test")
+intake.pull = real_pull
+pdb = store.open_db()
+pfake = FakeSupabase([row(F2, name="Pim Project", email="pim@p.nl",
+                          location="Utrecht", project_title="Website",
+                          project_organisation="Pim BV",
+                          project_next_step="Call back")])
+pfake.fail_delete = True
+try:
+    intake.pull(pdb, http=pfake)
+except intake.IntakeError:
+    pass
+pfake.fail_delete = False
+res2 = intake.pull(pdb, http=pfake)
+opps = [o for o in store.load_opportunities(pdb) if o["title"] == "Website"]
+pim = intake.contact_id(row(F2, name="Pim Project"))
+check(len(opps) == 1, "a pull that failed half-way does not make the project twice")
+check(opps and opps[0]["contact_id"] == pim
+      and opps[0]["organisation"] == "Pim BV" and opps[0]["stage"] == "open",
+      "the opportunity is with the form entry, at Open")
+pimc = [a for a in store.load_pending(pdb)["added"] if a["id"] == pim]
+check(pimc and pimc[0]["location"] == "Utrecht", "the entry carries its location")
+
+# A merge at Apply moves the opportunity onto the contact that is kept.
+moved = store.move_opportunities(pdb, [pim], "kept-contact", actor="test")
+check(moved == 1 and [o["contact_id"] for o in store.load_opportunities(pdb)
+                      if o["title"] == "Website"] == ["kept-contact"],
+      "move_opportunities re-points a merged-away contact's opportunities")
+
+read_fn = re.search(r"function read\(\)\{[\s\S]*?\n\}", page).group(0)
+check("for(const k of PROJECT)" in read_fn and "projOn" not in read_fn,
+      "the project's fields are sent whatever the switch says (2026-10-03)")
+check(":not([type=checkbox])" in page,
+      "the switch does not count as typing for the update check")
+
 if failures:
     print(f"\n{len(failures)} failure(s)")
     sys.exit(1)

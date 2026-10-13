@@ -257,7 +257,7 @@ def initials(name, address):
 # decision — the matcher proposed an address and you said no — and the
 # only honest place to record that is the list it came from.
 EDITABLE_FIELDS = ("display_name", "job_title", "email", "alternate_emails",
-                   "email_tags", "company",
+                   "email_tags", "company", "location",
                    "discipline", "kind", "stage", "notes", "phone", "links",
                    "confirmed", "profile", "follow_up", "candidates")
 
@@ -7302,8 +7302,8 @@ function pageContact(c){
   return {
     id:c.id, display_name:c.display_name, job_title:c.job_title,
     email:c.email, alternate_emails:c.alternate_emails||[],
-    email_tags:c.email_tags||{}, company:c.company, kind:c.kind,
-    discipline:c.discipline, stage:c.stage, follow_up:c.follow_up||'',
+    email_tags:c.email_tags||{}, company:c.company, location:c.location||'',
+    kind:c.kind, discipline:c.discipline, stage:c.stage, follow_up:c.follow_up||'',
     notes:c.notes||'', phone:c.phone||[], links:c.links||[],
     confirmed:!!c.confirmed, match_confidence:c.match_confidence,
     match_evidence:c.match_evidence||[],
@@ -7518,7 +7518,7 @@ function unionInto(primary, others){
     [c.email].concat(c.alternate_emails||[]).forEach(a=>{
       if(a && !seen.has(lower(a))){ alt.push(a); seen.add(lower(a)); }
     });
-    ['display_name','company','discipline','stage'].forEach(k=>{
+    ['display_name','company','location','discipline','stage'].forEach(k=>{
       if(!out[k] && c[k]) out[k]=c[k];
     });
     if((!out.kind || out.kind==='unknown') && c.kind && c.kind!=='unknown')
@@ -7646,8 +7646,8 @@ function contactLabel(c){
 }
 function matchesQuery(c,q){
   if(!q) return true;
-  const hay=[c.display_name,c.company,c.email,c.notes,c.discipline,c.stage,
-             c.follow_up]
+  const hay=[c.display_name,c.company,c.location,c.email,c.notes,c.discipline,
+             c.stage,c.follow_up]
     .concat(c.alternate_emails||[])
     .concat((c.candidates||[]).map(x=>x.email))
     .filter(Boolean).join(' ').toLowerCase();
@@ -8172,7 +8172,11 @@ function pullIntake(){
     .then(({ok,j})=>{
       /* A failure here is quiet: the entries are safe in Supabase, and
          the next load or refresh collects them. The refresh log says so. */
-      if(!ok || !j || !(j.entries||[]).length) return;
+      if(!ok || !j) return;
+      /* A project typed on the form is already an opportunity in the
+         store (intake.to_opportunity); fetch the board so it shows. */
+      if(j.projects) loadPipeline();
+      if(!(j.entries||[]).length) return;
       return Promise.resolve(hydrate()).then(()=>{
         for(const e of j.entries) intakeToast(e);
         checkDuplicates();
@@ -8196,6 +8200,7 @@ function intakeToast(e){
   const body=(d
     ? 'Filled in the form on your phone. Possibly '+d.name+' already ('+d.why+') — have a look before you apply.'
     : 'Filled in the form on your phone. Waiting on Apply, like anyone added by hand.')
+    + (e.project ? ' Project on the board: '+e.project.title+'.' : '')
     + welcomeLine(w);
   notify(e.name+' added themselves', body,
     {kind:(d||w.status==='failed')?'warn':'ok', action:{label:'Open', fn:t=>{
@@ -8628,6 +8633,9 @@ function fillable(c, w, profile){
   if(p.company && !filled('company'))
     out.push({key:'company', label:'Company', value:p.company,
               from:'the chat profile'});
+  if(p.location && !filled('location'))
+    out.push({key:'location', label:'Location', value:p.location,
+              from:'the chat profile'});
   if(p.role && !filled('job_title'))
     out.push({key:'job_title', label:'Job title', value:p.role,
               from:'the chat profile'});
@@ -8647,7 +8655,7 @@ function offerFill(id, w, opts){
       c.profile
         ? `Everything this chat can say about the stored fields is already
            filled in — it never overwrites what is there.`
-        : `The name is already set, and company and role come from the chat
+        : `The name is already set, and company, role and location come from the chat
            profile. Press <b>Summarise chat</b> and they can be filled in
            too.`,
       [{label:'OK', safe:true}]);
@@ -8753,7 +8761,12 @@ function editFields(c,isNew,listField){
   h+='<div class="frow">';
   h+=field('job_title','Job title',c.job_title);
   h+=field('company','Company',c.company);
-  h+='</div><div class="frow">';
+  h+='</div>';
+  /* Where they are based, as typed (asked for 2026-10-02). Not where you
+     met: that is the form's pin, under Links. */
+  h+=field('location','Location',c.location,null,null,
+    'placeholder="City, country"');
+  h+='<div class="frow">';
   h+=sel('kind','Kind',['person','organisation','unknown'],c.kind);
   h+=`<div class="f${draft.discipline!==undefined?' changed':''}">
        <label for="f_discipline">Discipline</label>
@@ -9014,6 +9027,7 @@ function viewFields(c){
      visible only in edit mode). */
   if(c.job_title) h+=`<div class="vsub">${esc(c.job_title)}</div>`;
   if(c.company) row('Company', esc(c.company));
+  if(c.location) row('Location', esc(c.location));
 
   /* One row for all of them, primary first, each saying what it is for.
      Two rows labelled Email and Also said which was primary and nothing
@@ -9359,7 +9373,7 @@ function updateDrawerState(){
    ---------------------------------------------------------------------- */
 function blankContact(){
   return {id:NEW_ID, _added:true, display_name:'', job_title:'', email:'',
-    alternate_emails:[], email_tags:{}, company:'', kind:'person',
+    alternate_emails:[], email_tags:{}, company:'', location:'', kind:'person',
     discipline:'', stage:'',
     follow_up:'',
     notes:'', phone:[], links:[], confirmed:false, confirmed_at:null,

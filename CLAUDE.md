@@ -572,6 +572,34 @@ token (see **The welcome mail**).
   (2026-09-28: it is the list of who to follow up after an event): a
   merge keeps the entry's *…through the intake form on <date>* note, so
   `phoneAt()` reads that note on any contact, latest date winning.
+- **Where they are based is a field, `location`** (asked for
+  2026-10-02): free text on the contact ("City, country"), under the
+  title and company in the card, in `EDITABLE`/`EDITABLE_FIELDS`, filled
+  by a merge when the kept record has none, offered from a chat
+  profile's `location`. It is not *where we met* — that stays the form's
+  pin. The form asks *Where you're based*, column `location`. Not one of
+  the six fields synced to Contacts.app.
+- **A project can be set up on the form** (asked for 2026-10-02: "when
+  I am talking with someone and we talk about doing a project"). A
+  switch at the bottom, *We talked about a project*, opens the opp
+  dialog's fields — title, organisation, discipline, next step, when,
+  notes — as `project_*` columns. **The switch only folds them; whatever is
+  typed is sent either way** (2026-10-03: James King's project was
+  lost because the switch was off when Add was pressed, which silently
+  dropped it). Something typed with no title is refused on the phone,
+  and the switch opens again to show why. On collection `intake.to_opportunity` makes it an
+  opportunity at **Open**, with the entry's contact id, **before** the
+  row is deleted, and only once (keyed on contact and title, so a pull
+  that dies half-way does not make two). The discipline select on the
+  form is a **copy** of Settings → Disciplines (`DISCIPLINES` in the
+  form) — a change there wants copying; collection maps either
+  spelling onto the list. **A merge at Apply moves opportunities** from
+  the absorbed records onto the one kept (`store.move_opportunities`),
+  since an entry is often folded into a contact already there. The
+  arrival toast says *Project on the board*, and the page reloads the
+  board. Migration `intake_location_and_project`; probed with the
+  public key: the new columns insert, an overlong one or a project
+  date past three years is refused, read is still 401.
 - **Where we met on the contact card is a button** that opens Google
   Maps at the pin (`metPoint()`); the Apple Maps address stays in
   `links` as the stored form of the point.

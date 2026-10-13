@@ -9,7 +9,7 @@
 --
 -- The publishable key is in the form's page source, so assume anyone has it.
 -- What it can do is therefore exactly this, and nothing else:
---   * INSERT one row, into the ten columns below, within the length limits;
+--   * INSERT one row, into the typed columns below, within the length limits;
 --   * not SELECT, UPDATE or DELETE anything — not even its own row back.
 -- The secret key (on the Mac only, in .env) is what reads and deletes.
 
@@ -58,6 +58,25 @@ alter table public.intake drop column if exists voice;
 alter table public.intake drop column if exists audio;
 alter table public.intake drop column if exists audio_type;
 
+-- Added 2026-10-02: where they are based, typed — and a project talked
+-- about while the form was open, behind a toggle at the bottom. The
+-- project becomes an opportunity at Open when the Mac collects the row
+-- (intake.to_opportunity). Plain text, length-capped like the rest; the
+-- date's range is checked in the trigger, as follow_up's is.
+alter table public.intake add column if not exists location text
+  check (location is null or char_length(location) <= 120);
+alter table public.intake add column if not exists project_title text
+  check (project_title is null or char_length(project_title) <= 160);
+alter table public.intake add column if not exists project_organisation text
+  check (project_organisation is null or char_length(project_organisation) <= 120);
+alter table public.intake add column if not exists project_next_step text
+  check (project_next_step is null or char_length(project_next_step) <= 200);
+alter table public.intake add column if not exists project_notes text
+  check (project_notes is null or char_length(project_notes) <= 1000);
+alter table public.intake add column if not exists project_discipline text
+  check (project_discipline is null or char_length(project_discipline) <= 40);
+alter table public.intake add column if not exists project_due date;
+
 -- Row level security on, and one policy: the public may insert. With no
 -- select policy, nothing the public key sends can read a row.
 alter table public.intake enable row level security;
@@ -67,11 +86,13 @@ create policy "the form may add a row" on public.intake
   for insert to anon with check (true);
 
 -- Belt and braces under the policy: take every table privilege away from the
--- public roles, then give back INSERT on the ten typed columns only. So `id`
+-- public roles, then give back INSERT on the typed columns only. So `id`
 -- and `created_at` cannot be forged, and a new column added later is not
 -- writable by the form until someone grants it on purpose.
 revoke all on public.intake from anon, authenticated;
-grant insert (name, email, phone, company, job_title, note, follow_up,
+grant insert (name, email, phone, company, job_title, note, location,
+              project_title, project_organisation, project_next_step,
+              project_notes, follow_up, project_discipline, project_due,
               latitude, longitude, accuracy_m)
   on public.intake to anon;
 
@@ -85,6 +106,11 @@ begin
      and (new.follow_up < current_date - 1
           or new.follow_up > current_date + 1095) then
     raise exception 'the catch-up date must be from today to three years ahead';
+  end if;
+  if new.project_due is not null
+     and (new.project_due < current_date - 1
+          or new.project_due > current_date + 1095) then
+    raise exception 'the project date must be from today to three years ahead';
   end if;
   if (select count(*) from public.intake
         where created_at > now() - interval '10 minutes') >= 30 then

@@ -37,6 +37,9 @@ def main():
               + ", ".join(added))
     else:
         print("intake: nothing new")
+    for p in result.get("projects") or []:
+        print(f"intake: project on the board, at Open: {p['title']} "
+              f"({p['contact']})")
     for cid, where in result["skipped"]:
         print(f"intake: {cid} already {where}, cleared from the form table")
     if result["refused"]:

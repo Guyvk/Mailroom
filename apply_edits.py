@@ -72,7 +72,7 @@ EDITABLE = crm_store.EDITABLE
 FIELD_MAP = crm_store.FIELD_MAP
 
 # Scalars a merge may fill on the primary, but never overwrite.
-FILL_SCALARS = ("display_name", "company", "discipline", "stage")
+FILL_SCALARS = ("display_name", "company", "location", "discipline", "stage")
 
 
 def load(path):
@@ -444,6 +444,12 @@ def main():
                    "merges": len(merges), "removed": len(gone),
                    "source": source})
     crm_store.replace_all(db, contacts, actor="apply_edits")
+    # A merged-away record's opportunities go with it onto the one kept,
+    # or they would point at nobody — a project typed on the phone with a
+    # form entry that is then folded into an existing contact (2026-10-02).
+    for merge in merges:
+        crm_store.move_opportunities(db, merge.get("from") or [],
+                                     merge["into"], actor="apply_edits")
     crm_store.export_json(db)
 
     # Only once the store has taken them. Clearing first would lose the

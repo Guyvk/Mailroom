@@ -2011,6 +2011,7 @@ class Handler(BaseHTTPRequestHandler):
                          "entries": result["entries"],
                          "skipped": len(result["skipped"]),
                          "refused": len(result["refused"]),
+                         "projects": len(result.get("projects") or []),
                          "more": result["more"]}, origin)
 
     def _pending(self, origin):
