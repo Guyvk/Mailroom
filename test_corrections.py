@@ -624,6 +624,54 @@ try:
     check("testing a Gmail account answers without a network call", status, 200)
     ok("and says what the tokens look like", "token" in data.get("detail", ""),
        repr(data))
+
+    # Test connection tries what is typed, saved or not, and keeps it out
+    # of .env and out of this process's environment — the send path reads
+    # os.environ, and an untested password must never be what it finds.
+    seen = []
+
+    class FakeConn:
+        def logout(self):
+            pass
+
+    def fake_connect(creds):
+        seen.append(dict(creds))
+        return FakeConn()
+
+    real_connect = serve.imap_route.connect
+    serve.imap_route.connect = fake_connect
+    try:
+        before = envfile.read(env_path)
+        status, data = request("POST", "/settings/test-credentials", {
+            "account": "business",
+            "values": {"MAILROOM_IMAP_BUSINESS_PASSWORD": "typed-not-saved",
+                       "MAILROOM_IMAP_BUSINESS_HOST": "imap.typed.example"}})
+        check("a typed password can be tested", status, 200)
+        check("the login used what was typed",
+              (seen[-1]["password"], seen[-1]["host"]),
+              ("typed-not-saved", "imap.typed.example"))
+        check("it says the details are not saved", data.get("unsaved"),
+              ["MAILROOM_IMAP_BUSINESS_HOST",
+               "MAILROOM_IMAP_BUSINESS_PASSWORD"])
+        check(".env is untouched by a test", envfile.read(env_path), before)
+        ok("and the process environment never saw it",
+           os.environ.get("MAILROOM_IMAP_BUSINESS_PASSWORD") != "typed-not-saved"
+           and os.environ.get("MAILROOM_IMAP_BUSINESS_HOST")
+               != "imap.typed.example",
+           repr(os.environ.get("MAILROOM_IMAP_BUSINESS_HOST")))
+
+        status, data = request("POST", "/settings/test-credentials", {
+            "account": "business",
+            "values": {"MAILROOM_IMAP_BUSINESS_PASSWORD": ""}})
+        check("an empty password box tests the stored one",
+              seen[-1]["password"], before["MAILROOM_IMAP_BUSINESS_PASSWORD"])
+        check("and nothing is reported unsaved", data.get("unsaved"), [])
+
+        status, data = request("POST", "/settings/test-credentials", {
+            "account": "business", "values": {"PATH": "/tmp/evil"}})
+        check("a key that is not this account's is refused", status, 400)
+    finally:
+        serve.imap_route.connect = real_connect
 finally:
     httpd.shutdown()
     db.close()

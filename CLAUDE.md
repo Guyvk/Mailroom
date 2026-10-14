@@ -357,6 +357,13 @@ Also load-bearing:
   `.env` from disk, so the file is what "does it work" means. Assuming
   otherwise made Test connection report missing credentials for an account
   that had been fetching fine four times a day.
+- **Test connection tries what is typed, saved or not** (asked for
+  2026-10-14, after a new password had to be saved before it could be
+  tried). The page sends the boxes as Save would; `_test_credentials`
+  checks them against *this account's* keys, lays them over `.env` in a
+  mapping for that one login (`config.imap_credentials(acct, env)`) and
+  answers `unsaved`. They go into neither `.env` nor `os.environ` — the
+  send path reads the latter, so an untested password must never be there.
 - `mailroom/roster.py` adds an account to `accounts.yaml` for **+ Add a
   mailbox**. It accepts no credential field and refuses the write if one
   appears, keeping the two files apart. `key` becomes part of a filename and

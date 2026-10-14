@@ -11955,10 +11955,10 @@ function credFieldsFor(key){
   return account?(account.fields||[]):[];
 }
 
-function saveCredentials(key){
-  const fields=credFieldsFor(key);
+/* What is in the boxes for one account, as Save and Test both send it. */
+function typedCredentials(key){
   const values={};
-  fields.forEach(f=>{
+  credFieldsFor(key).forEach(f=>{
     const el=document.getElementById('cred_'+f.name);
     if(!el) return;
     const typed=el.value;
@@ -11968,6 +11968,11 @@ function saveCredentials(key){
     if(f.secret && typed==='') return;
     values[f.name]=typed;
   });
+  return values;
+}
+
+function saveCredentials(key){
+  const values=typedCredentials(key);
   const out=document.getElementById('cres_'+key);
   if(!Object.keys(values).length){
     if(out){ out.className='cresult'; out.textContent='Nothing to save.'; }
@@ -12001,15 +12006,21 @@ function testCredentials(key){
   if(out){ out.className='cresult'; out.textContent='Connecting…'; }
   fetch(TEST_CREDENTIALS_URL,{method:'POST',
       headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({account:key})})
+      /* What is typed, saved or not (2026-10-14): a new password can be
+         tried before it is kept. The server lays it over .env for this
+         one login and writes it nowhere. */
+      body:JSON.stringify({account:key, values:typedCredentials(key)})})
     .then(r=>r.json().catch(()=>({})).then(j=>{
       if(!r.ok) throw new Error(j.error||('HTTP '+r.status));
       return j;
     }))
     .then(j=>{
       if(!out) return;
+      const unsaved=(j.unsaved||[]).length;
       out.className='cresult '+(j.ok?'ok':'bad');
-      out.textContent=j.detail||(j.ok?'Connected.':'Refused.');
+      out.textContent=(j.detail||(j.ok?'Connected.':'Refused.'))
+        +(unsaved?(j.ok?' Tested as typed — not saved yet, press Save to keep it.'
+                       :' Tested as typed; nothing was saved.'):'');
     })
     .catch(err=>{
       if(out){ out.className='cresult bad';

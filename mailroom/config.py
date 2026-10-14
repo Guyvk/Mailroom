@@ -126,13 +126,20 @@ def env_prefix(key):
     return "MAILROOM_IMAP_" + key.upper().replace("-", "_")
 
 
-def imap_credentials(acct):
-    """Resolve IMAP connection settings, env winning over the roster file."""
+def imap_credentials(acct, env=None):
+    """Resolve IMAP connection settings, env winning over the roster file.
+
+    `env` defaults to os.environ. Test connection passes its own mapping —
+    .env with what was just typed laid over it — so it can try details
+    that have not been saved without putting them in the process
+    environment, where the next send would pick them up.
+    """
+    env = os.environ if env is None else env
     prefix = env_prefix(acct["key"])
-    host = os.environ.get(f"{prefix}_HOST") or acct.get("host")
-    port = os.environ.get(f"{prefix}_PORT") or acct.get("port") or 993
-    user = os.environ.get(f"{prefix}_USER")
-    password = os.environ.get(f"{prefix}_PASSWORD")
+    host = env.get(f"{prefix}_HOST") or acct.get("host")
+    port = env.get(f"{prefix}_PORT") or acct.get("port") or 993
+    user = env.get(f"{prefix}_USER")
+    password = env.get(f"{prefix}_PASSWORD")
 
     missing = []
     if not host:

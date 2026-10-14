@@ -263,10 +263,16 @@
     fewer than were asked for and a write token missing gmail.send fails
     later, at the moment someone presses send on a real reply.
 
-    POST /settings/test-credentials   {"account": "business"}
+    POST /settings/test-credentials   {"account": "business",
+                                       "values": {...}}      (optional)
 
-    200  {"ok": true|false, "detail": "..."}
+    200  {"ok": true|false, "detail": "...", "unsaved": [...]}
+    400  a value that is not one of this account's settings
     404  no such account in the roster
+
+    `values` is what is typed in the form and not saved yet. It is laid
+    over .env for this one login and written nowhere — not to .env, not
+    to this process's environment — so Test works before Save does.
 
     An IMAP login and an immediate logout — nothing is fetched, nothing is
     marked, no mailbox is opened. Wrong credentials are a 200 with
@@ -3090,18 +3096,45 @@ class Handler(BaseHTTPRequestHandler):
             if name in stored:
                 os.environ[name] = stored[name]
 
+        # What is typed and not saved yet (asked for 2026-10-14: Test only
+        # ever tried the saved details, so a new password had to be saved
+        # before it could be tried, and a wrong one was saved on the way).
+        # The same rules as Save — this account's own keys only, an empty
+        # secret box meaning "leave it" — but the values go into a mapping
+        # for this one login and nowhere else. os.environ is what the send
+        # path reads, so an untested password must never land there.
+        typed = body.get("values") or {}
+        if not isinstance(typed, dict):
+            self._send(400, {"error": "values must be an object"}, origin)
+            return
+        own = {field["name"] for field in credential_fields(account)}
+        unsaved = {}
+        for name, value in typed.items():
+            name = str(name)
+            if name not in own:
+                self._send(400, {"error": f"{name} is not a setting of "
+                                          f"{key}"}, origin)
+                return
+            if value is None or str(value) == "":
+                continue
+            if str(value) != stored.get(name):
+                unsaved[name] = str(value)
+        env = dict(os.environ, **unsaved)
+
         # A failed login is a 200 with ok:false, not an HTTP error: the
         # request succeeded and the answer is "these details are wrong",
         # which is information, not a fault in the route.
+        unsaved_names = sorted(unsaved)
         try:
-            creds = config.imap_credentials(account)
+            creds = config.imap_credentials(account, env)
         except config.ConfigError as exc:
             self._send(200, {"ok": False, "detail": str(exc)}, origin)
             return
         try:
             conn = imap_route.connect(creds)
         except imap_route.ImapError as exc:
-            self._send(200, {"ok": False, "detail": str(exc)}, origin)
+            self._send(200, {"ok": False, "detail": str(exc),
+                             "unsaved": unsaved_names}, origin)
             return
         try:
             conn.logout()
@@ -3109,7 +3142,8 @@ class Handler(BaseHTTPRequestHandler):
             pass
         self._send(200, {"ok": True,
                          "detail": "Logged in to " + creds["host"] + " as "
-                                   + creds["user"] + "."}, origin)
+                                   + creds["user"] + ".",
+                         "unsaved": unsaved_names}, origin)
 
     def _send_reply(self, body, origin):
         """Send one reply to one message. Nothing bulk, nothing scheduled."""
