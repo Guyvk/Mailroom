@@ -16,8 +16,9 @@ hunting for it in git.
 
 ### Mailbox writes: three are allowed, and no others
 
-(Sending covers replies and, since 2026-09-25, the intake welcome mail —
-see **The welcome mail** below. An opened message also shows its To and
+(Sending covers replies, since 2026-09-25 the intake welcome mail —
+see **The welcome mail** below — and since 2026-10-19 **Write** on an
+opportunity. An opened message also shows its To and
 Cc above the body, `recipientsLine()`, read-only.)
 
 **Marking a message read, sending a reply you wrote and pressed send on,
@@ -116,6 +117,34 @@ was quietly incomplete: see **Filing the sent copy** below.
   - Every Supabase table added for this has RLS on, no policy and every
     privilege revoked from anon/authenticated; the new `intake` columns
     are not in the form's grant. Probed 2026-09-25: 401 on all of it.
+- **Write, on an opportunity** (asked for 2026-10-19). The second
+  exception to "recipients come from the archived original", and Guy
+  chose it knowingly ("overrule the rule if needed"). The opp panel has
+  a full-width **Write to <name>** under the opp's details, above the
+  file drop, in the card and in the form alike (`writeSection`); it
+  folds open an account select, a subject and a body (`writeBlock` /
+  `writeSend` in `build_app.py`). It was on the reminder notifications
+  first, then a small button at the foot of the card, where it could not
+  be found. The panel redraws on every save, so what is typed is kept in
+  `WRITE_DRAFT`, in memory only. It goes through `POST /mail/write`
+  (`_write_new`),
+  then `queue_new` → `deliver_new` → `send_mail.build_message` +
+  `dispatch()`, so the delay, Undo send, Send now, the journal and
+  `noteAttempt` all work as they do for a reply. The rules that keep it
+  narrow:
+  - **The recipient is the contact's primary email as the store holds
+    it** (`serve.contact_address`), and nothing else. The page sends a
+    contact id, never an address to use; the `to` it sends is only the
+    address its confirmation showed, and a mismatch is a 409 with
+    nothing sent. No Cc, no Bcc, no box for typing an address. An
+    addition still waiting on Apply is not in the store and cannot be
+    written to.
+  - **The account is always picked by hand** (Guy's choice): the select
+    starts empty and Send refuses without one. It must be in the
+    roster and pass `preflight`.
+  - confirm:true, a subject and a body are required. One message, one
+    person; nothing bulk, nothing scheduled.
+  - `test_write_new.py`.
 - **`send_mail.dispatch()` is the one delivery path** — Gmail, or SMTP
   then filing into Sent — shared by `serve.deliver()` and the welcome, so
   the filing rules below live in one place.

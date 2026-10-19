@@ -466,6 +466,7 @@ TEST_CREDENTIALS_ROUTE = "/settings/test-credentials"
 SEND_ROUTE = "/mail/send"
 CANCEL_ROUTE = "/mail/cancel-send"
 SEND_NOW_ROUTE = "/mail/send-now"
+WRITE_ROUTE = "/mail/write"
 SEND_DELAY = 30          # seconds you have to change your mind
 OUTBOX_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "data", "outbox.json")
@@ -896,10 +897,26 @@ def hide_sent(queued_id, hidden=True):
 
 def queue_send(original, account, text, cc=None, html=False):
     """Hold the reply for SEND_DELAY seconds, then send it."""
-    queued_id = uuid.uuid4().hex[:12]
-    to = send_mail.reply_recipients(original)
     cc = list(cc or [])
-    subject = send_mail.reply_subject(original)
+    return _queue(account, send_mail.reply_recipients(original), cc,
+                  send_mail.reply_subject(original),
+                  lambda: deliver(original, account, text, cc, html))
+
+
+def queue_new(to_address, account, subject, text, html=False):
+    """Hold a new message for SEND_DELAY seconds, then send it.
+
+    Write on a notification (2026-10-19). The same window, journal, Undo
+    and Send now as a reply; only what is built differs.
+    """
+    return _queue(account, [to_address], [], subject,
+                  lambda: deliver_new(to_address, account, subject, text,
+                                      html))
+
+
+def _queue(account, to, cc, subject, send):
+    """The undo window and the journal, for whatever `send` delivers."""
+    queued_id = uuid.uuid4().hex[:12]
 
     def fire():
         with _PENDING_LOCK:
@@ -907,7 +924,7 @@ def queue_send(original, account, text, cc=None, html=False):
                 return              # cancelled between firing and the lock
         stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
         try:
-            result = deliver(original, account, text, cc, html)
+            result = send()
             # `filed` is the answer to "will I see this in my mail app?".
             # Kept beside the send rather than inferred later: it is only
             # knowable at this moment, and a reply that went out but was
@@ -1028,6 +1045,53 @@ def deliver(original, account, text, cc=None, html=False):
         "from": from_address,
         "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
+
+
+def deliver_new(to_address, account, subject, text, html=False):
+    """Build and send a message that is not a reply. Same shape as deliver."""
+    from_address = account["address"]
+    message = send_mail.build_message(
+        to_address, subject, text,
+        from_name=os.environ.get("MAILROOM_FROM_NAME") or "",
+        from_address=from_address, html=html)
+    sent_id, filed, filed_to, filing_error = send_mail.dispatch(
+        account, message, os.environ)
+    return {
+        "sent_id": sent_id,
+        "filed": filed,
+        "filed_to": filed_to,
+        "filing_error": filing_error,
+        "cc": [],
+        "to": [message["To"]],
+        "subject": message["Subject"],
+        "account": account["key"],
+        "from": from_address,
+        "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+
+
+def contact_address(contact_id):
+    """A contact's primary email, as the store holds it. SendError if none.
+
+    This is where Write's recipient comes from, and the only place: the
+    page names the contact, never the address. An addition still waiting
+    on Apply is not in the store and so cannot be written to yet.
+    """
+    try:
+        db = store.open_db()
+    except (OSError, sqlite3.Error) as exc:
+        raise send_mail.SendError(f"cannot open the store: {exc}")
+    try:
+        contact = store.get_contact(db, contact_id)
+    finally:
+        db.close()
+    if contact is None:
+        raise send_mail.SendError(
+            "that contact is not in the CRM yet — an addition waits on "
+            "Apply before mail can go to it")
+    if not (contact.get("email") or "").strip():
+        raise send_mail.SendError("that contact has no email address")
+    return send_mail.single_address(contact["email"])
 
 
 def mark_read_ids(message_ids):
@@ -1552,7 +1616,7 @@ class Handler(BaseHTTPRequestHandler):
                                CREDENTIALS_ROUTE, TEST_CREDENTIALS_ROUTE,
                                ACCOUNTS_ROUTE, AUTHORISE_ROUTE, APPLY_ROUTE,
                                DRAFT_ROUTE, OPENINGS_ROUTE,
-                               SENT_HIDE_ROUTE, SEND_NOW_ROUTE,
+                               SENT_HIDE_ROUTE, SEND_NOW_ROUTE, WRITE_ROUTE,
                                CALENDAR_ROUTE, CALENDAR_ADD_ROUTE,
                                CALENDAR_SKIP_ROUTE, REMIND_ROUTE,
                                PIPELINE_SAVE_ROUTE, PIPELINE_ORDER_ROUTE,
@@ -1586,6 +1650,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == SEND_NOW_ROUTE:
             self._send_now(body, origin)
+            return
+        if parsed.path == WRITE_ROUTE:
+            self._write_new(body, origin)
             return
         if parsed.path == CALENDAR_ROUTE:
             self._calendar(body, origin)
@@ -3192,6 +3259,62 @@ class Handler(BaseHTTPRequestHandler):
 
         queued = queue_send(original, account, text, cc,
                             body.get("html") is True)
+        self._send(200, dict(queued, ok=True), origin)
+
+    def _write_new(self, body, origin):
+        """Send one new message to one contact, from a notification.
+
+        Asked for 2026-10-19, the first send that is not a reply. The
+        recipient is the contact's primary email read from the store here;
+        the page sends the address it showed in its confirmation as `to`,
+        and a mismatch refuses the send rather than going somewhere the
+        dialog did not say. The account is the reader's pick, from the
+        roster. No Cc, no Bcc, nothing bulk.
+        """
+        contact_id = str(body.get("contact_id") or "").strip()
+        key = str(body.get("account") or "").strip()
+        subject = " ".join(str(body.get("subject") or "").split())
+        text = body.get("body")
+        if (not contact_id or not key or not subject
+                or not isinstance(text, str) or not text.strip()):
+            self._send(400, {"error": "contact_id, account, a subject and a "
+                                      "non-empty body are all required"},
+                       origin)
+            return
+        if body.get("confirm") is not True:
+            self._send(400, {"error": "refusing to send without confirm:true"},
+                       origin)
+            return
+
+        try:
+            to_address = contact_address(contact_id)
+        except send_mail.SendError as exc:
+            self._send(404, {"error": str(exc)}, origin)
+            return
+        shown = str(body.get("to") or "").strip()
+        if shown.lower() != to_address.lower():
+            self._send(409, {"error": f"the contact's address is now "
+                                      f"{to_address}, not {shown or 'blank'} "
+                                      f"— nothing was sent"}, origin)
+            return
+
+        config.load_dotenv()
+        account = {a["key"]: a for a in config.load_roster()}.get(key)
+        if not account:
+            self._send(400, {"error": f"no account {key!r} in accounts.yaml"},
+                       origin)
+            return
+        try:
+            preflight(account)
+        except send_mail.SendError as exc:
+            message = str(exc)
+            code = 424 if ("no write token" in message
+                           or "no SMTP server" in message) else 500
+            self._send(code, {"error": message}, origin)
+            return
+
+        queued = queue_new(to_address, account, subject, text,
+                           body.get("html") is True)
         self._send(200, dict(queued, ok=True), origin)
 
     def _send_now(self, body, origin):

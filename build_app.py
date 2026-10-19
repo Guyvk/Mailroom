@@ -2577,6 +2577,15 @@ body.boardwide.docked .board{padding-right:min(480px,92vw)}
 .opp input:focus,.opp textarea:focus,.opp select:focus{outline:none;
   border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-ring)}
 .opp textarea{min-height:96px;resize:vertical;line-height:1.5}
+/* Write, under the opp's details. */
+.opp .wsec{margin-top:14px}
+.opp .wbtn{width:100%}
+.twrite{margin-top:10px;display:flex;flex-direction:column;gap:8px}
+.twrite[hidden]{display:none}
+.twrite textarea{min-height:140px}
+.twrite .wact{display:flex;gap:8px;align-items:center}
+.twrite .twto{font-size:12px;color:var(--muted);overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
 .opp .ol{display:block;font:500 10.5px/1 var(--font-mono);letter-spacing:.08em;
   text-transform:uppercase;color:var(--muted);margin-top:24px;margin-bottom:8px}
 /* Only the very first label in the box sits on the top edge; a label
@@ -4810,6 +4819,193 @@ function openLastMail(id){
   openInMail(sent.id);
 }
 
+/* ---- Write, on an opportunity ------------------------------------------
+   Asked for 2026-10-19, and moved the same day from the notifications to
+   the opp panel, where it was wanted: Write beside Open mail folds open
+   an account, a subject and a body. The first send that is not a reply.
+   It goes to the contact's primary email and nowhere else: there is no
+   box for an address, the server reads the address from the store, and
+   it refuses the send if that is not the address this confirmation
+   showed. The account is always picked by hand, never guessed (Guy's
+   choice). After the press it is a reply in every other way — the thirty
+   seconds, Undo send, Send now, the journal, Settings → Sent, and
+   noteAttempt for a press that never arrives.
+
+   The panel redraws on every save, drop and reload, so what is typed
+   lives in WRITE_DRAFT (memory only, keyed by opp) and is put back on
+   each draw. It is gone with the tab, like a reply box's text. */
+const WRITE_URL='http://127.0.0.1:8765/mail/write';
+const WRITE_DRAFT={};
+
+function sendAccounts(){
+  return ((DATA.stats||{}).accounts_detail||[])
+    .filter(a=>a.key && !a.pending_setup);
+}
+
+/* Under the opp's details and above the file drop, in the card and in
+   the form alike: it was a small button at the foot of the card at
+   first, under the drop zone, and could not be found. */
+function writeSection(key,c){
+  const to=String(c.email||'').trim();
+  return `<div class="wsec">
+      <button class="btn wbtn" onclick="toggleWrite('${esc(key)}')"${
+        to?'':' disabled'}
+        title="${to?'Write them a message — to '+esc(to)
+                  :'No email address on this contact'}">${
+        to?'Write to '+esc(contactLabel(c)):'No email address to write to'}</button>
+      ${writeBlock(key,c.id)}
+    </div>`;
+}
+
+function writeBlock(key,cid){
+  const to=String(merged(byId[cid]||{}).email||'').trim();
+  if(!to) return '';
+  const k=esc(key), d=WRITE_DRAFT[key]||{};
+  return `<div class="twrite" id="tw-${k}"${d.open?'':' hidden'}>
+      <select id="tw-${k}-acct" onchange="writeKeep('${k}')"
+        title="The account it is sent from">
+        <option value="">Send from…</option>
+        ${sendAccounts().map(a=>`<option value="${esc(a.key)}"${
+          a.key===d.acct?' selected':''}>${esc(a.address||a.key)}</option>`)
+          .join('')}
+      </select>
+      <input id="tw-${k}-subj" placeholder="Subject" maxlength="200"
+        value="${esc(d.subj||'')}" oninput="writeKeep('${k}')">
+      <textarea id="tw-${k}-body" placeholder="Message"
+        oninput="writeKeep('${k}')">${esc(d.body||'')}</textarea>
+      <div class="wact">
+        <button class="btn primary" onclick="writeSend('${k}','${esc(cid)}')"
+          >Send…</button>
+        <span class="twto" title="${esc(to)}">to ${esc(to)}</span>
+      </div>
+    </div>`;
+}
+
+function writeKeep(key){
+  const val=n=>(document.getElementById('tw-'+key+'-'+n)||{}).value||'';
+  WRITE_DRAFT[key]={open:true, acct:val('acct'), subj:val('subj'),
+                    body:val('body')};
+}
+
+function toggleWrite(key){
+  const box=document.getElementById('tw-'+key);
+  if(!box) return;
+  box.hidden=!box.hidden;
+  WRITE_DRAFT[key]=Object.assign(WRITE_DRAFT[key]||{}, {open:!box.hidden});
+  if(!box.hidden){
+    const first=document.getElementById('tw-'+key+'-'
+      +(document.getElementById('tw-'+key+'-acct').value?'subj':'acct'));
+    if(first) first.focus();
+  }
+}
+
+/* Put the words back, after an Undo or a refusal: into the draft, and
+   into the form too if the panel is showing it. */
+function fillWrite(key,acct,subject,text){
+  WRITE_DRAFT[key]={open:true, acct:acct||'', subj:subject||'',
+                    body:text||''};
+  const box=document.getElementById('tw-'+key);
+  if(!box) return;
+  document.getElementById('tw-'+key+'-acct').value=acct||'';
+  document.getElementById('tw-'+key+'-subj').value=subject||'';
+  document.getElementById('tw-'+key+'-body').value=text||'';
+  box.hidden=false;
+}
+
+function writeSend(key,cid){
+  const box=document.getElementById('tw-'+key);
+  if(!box) return;
+  const to=String(merged(byId[cid]||{}).email||'').trim();
+  const acct=document.getElementById('tw-'+key+'-acct').value;
+  const subject=document.getElementById('tw-'+key+'-subj').value
+    .replace(/\s+/g,' ').trim();
+  const text=document.getElementById('tw-'+key+'-body').value.trim();
+  const missing=[!acct&&'an account to send from', !subject&&'a subject',
+                 !text&&'a message'].filter(Boolean);
+  if(missing.length){
+    askModal('Not ready to send', 'It still needs '+missing.join(', ')+'.',
+      [{label:'OK', safe:true}]);
+    return;
+  }
+  const a=sendAccounts().find(x=>x.key===acct)||{};
+  askModal('Send this message?',
+    `<dl class="kv" style="margin-bottom:12px">
+       <dt>to</dt><dd>${esc(to)}</dd>
+       <dt>from</dt><dd>${esc(a.address||acct)}</dd>
+       <dt>subject</dt><dd>${esc(subject)}</dd>
+     </dl>
+     <div style="white-space:pre-wrap;max-height:220px;overflow:auto;
+       border:1px solid var(--border);border-radius:var(--r-sm);
+       padding:10px 12px;font-size:13px">${esc(renderPlain(text))}</div>
+     ${hasLink(text) ? `<div class="hint" style="display:block;
+       margin-top:8px">${PREFS.htmlLinks
+        ? 'Sent twice over: as the text above, and as HTML where the words '
+          +'themselves are clickable. Whichever their mail app prefers.'
+        : 'Sent as the text above. Turn on <b>Clickable links</b> in '
+          +'Settings to make the words themselves link.'}</div>` : ''}
+     <div class="hint">It goes in thirty seconds. Until then the
+       notification on the left has an Undo; after that it is gone and
+       cannot be taken back.</div>`,
+    [{label:'Send it', cls:'primary',
+      fn:()=>doWrite(key,cid,to,acct,subject,text,!!PREFS.htmlLinks)},
+     {label:'Cancel', safe:true}]);
+}
+
+function doWrite(key,cid,to,acct,subject,text,html){
+  closeModal();
+  const attempt=noteAttempt({id:'contact:'+cid, email:to, account:acct,
+                             subject:subject}, text, []);
+  fetch(WRITE_URL,{
+    method:'POST', cache:'no-store',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({contact_id:cid, account:acct, to:to,
+                         subject:subject, body:text, html:!!html,
+                         confirm:true}),
+  }).then(r=>r.json().then(d=>{
+    if(!r.ok || !d.ok) throw new Error(d.error||'the mail server refused it');
+    return d;
+  })).then(d=>{
+    clearAttempt(attempt);
+    fillWrite(key,acct,'','');
+    delete WRITE_DRAFT[key];
+    const box=document.getElementById('tw-'+key);
+    if(box) box.hidden=true;
+    notify('Sending to '+((d.to||[])[0]||to),
+      `From ${d.from||''}\n${d.subject||''}`,
+      {kind:'ok', ms:(d.delay||30)*1000, countdown:true,
+       actions:[{label:'Undo send',
+                 fn:id=>undoWrite(id,d,key,acct,subject,text)},
+                {label:'Send now', fn:id=>sendNow(id,d)}]});
+  }).catch(exc=>{
+    const msg=String(exc.message||exc);
+    failAttempt(attempt, msg);
+    fillWrite(key,acct,subject,text);
+    notify('Not sent', msg + '\n\nYour message is still in the form.',
+      {kind:'bad', sticky:true,
+       actions:[{label:'Dismiss', fn:tid=>{clearAttempt(attempt);
+                                           dropToast(tid);}}]});
+  });
+}
+
+function undoWrite(toastId,queued,key,acct,subject,text){
+  fetch(CANCEL_URL,{
+    method:'POST', cache:'no-store',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({queued_id:queued.queued_id}),
+  }).then(r=>r.json().then(d=>{
+    if(!r.ok || !d.ok) throw new Error(d.error||'could not stop it');
+    return d;
+  })).then(()=>{
+    dropToast(toastId);
+    fillWrite(key,acct,subject,text);
+    notify('Not sent', 'Pulled back. Your message is in the form on the '
+      + 'opportunity again.', {kind:'ok'});
+  }).catch(exc=>{
+    dropToast(toastId);
+    notify('Too late', String(exc.message||exc), {kind:'bad'});
+  });
+}
+
 /* ---- pipeline ------------------------------------------------------------
    An opportunity is a stored fact you typed: who it is with, what it is,
    the one thing to do next and when. The board is five columns — the
@@ -5474,6 +5670,7 @@ function oppView(o,c){
     <dl style="margin:0">${rows.join('')}</dl>
     ${!o.next_step&&!o.notes?`<div class="vempty">No next step or notes yet.
       Press Edit to fill them in.</div>`:''}
+    ${writeSection('o-'+o.id, c)}
     <div class="filedrop">
       <b>Drop a file here</b>
       A proposal, a quote, a deck — anywhere on this panel. PDF and the
@@ -5936,6 +6133,7 @@ function oppEditor(o,c){
       <button class="ax" onclick="detachFile('${esc(a.id)}','${esc(a.name)}')"
         title="Take this file off the opportunity">&times;</button>
     </div>`).join('')}
+    ${writeSection('o-'+o.id, c)}
     <div class="filedrop">
       <b>Drop a file here</b>
       A proposal, a quote, a deck — anywhere on this panel. PDF and the

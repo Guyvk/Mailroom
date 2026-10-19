@@ -32,6 +32,12 @@ worse than no reply:
 3. Never invents a recipient. To/Cc come from the original message's
    Reply-To or From, never from anything a model or a heuristic produced.
 
+Two sends are not replies and get `build_message` instead: the intake
+welcome (to the address the person typed) and Write on a notification
+(2026-10-19: to the contact's primary email as the store holds it). Both
+are exactly one recipient chosen before this module is reached, never by
+a model and never typed on the page.
+
 The caller is responsible for the human having actually seen and approved
 the text. Nothing in here should ever be reached without that.
 """
@@ -288,20 +294,42 @@ def build_welcome(to_address, subject, body, from_name, from_address):
     through the same render_plain / render_html pair as a reply, so the
     links follow the same rules (allowlisted schemes, escape first).
     """
-    to_address = str(to_address or "").strip()
+    return build_message(to_address,
+                         " ".join(str(subject or "").split()) or "Hello",
+                         body, from_name, from_address, html=True)
+
+
+def single_address(address):
+    """One bare address, or SendError. No list, no name, no brackets."""
+    address = str(address or "").strip()
     if (not re.fullmatch(r"[^@\s,;<>\"]+@[^@\s,;<>\"]+\.[^@\s,;<>\"]+",
-                         to_address)):
-        raise SendError(f"not a single usable address: {to_address!r}")
+                         address)):
+        raise SendError(f"not a single usable address: {address!r}")
+    return address
+
+
+def build_message(to_address, subject, body, from_name, from_address,
+                  html=False):
+    """A new message to one person: not a reply, so no threading headers.
+
+    Shared by the welcome mail and Write on a notification (2026-10-19).
+    Who `to_address` is was decided before this is called — the address a
+    person typed into the form, or a contact's own primary email read from
+    the store — and this only insists that it is exactly one address. No
+    Cc, no Bcc. The body goes through render_plain / render_html like a
+    reply's, with the HTML part only when there is a link to make one.
+    """
+    to_address = single_address(to_address)
     message = EmailMessage()
     message["From"] = (formataddr((from_name, from_address)) if from_name
                        else from_address)
     message["To"] = to_address
-    message["Subject"] = " ".join(str(subject or "").split()) or "Hello"
+    message["Subject"] = " ".join(str(subject or "").split())
     message["Date"] = formatdate(localtime=True)
     domain = from_address.split("@")[-1] if "@" in from_address else None
     message["Message-ID"] = make_msgid(domain=domain)
     message.set_content(render_plain(body))
-    if LINK_RE.search(body):
+    if html and LINK_RE.search(body):
         message.add_alternative(render_html(body), subtype="html")
     return message
 
