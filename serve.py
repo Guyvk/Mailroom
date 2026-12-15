@@ -614,6 +614,16 @@ def fetched_at(path=None):
     return found.group(1) if found else None
 
 
+def checked_at():
+    """When a fetch last looked, which with nothing new writes no archive."""
+    try:
+        with open(os.path.join(ROOT, "data", "fetch_checked.json"),
+                  encoding="utf-8") as handle:
+            return json.load(handle).get("checked_at")
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 def archive_headers():
     """(by_id, messages, fetched_at) from data/messages.json, cached.
 
@@ -3407,7 +3417,8 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == FETCHED_ROUTE:
-            self._send(200, {"fetched_at": fetched_at()}, origin)
+            self._send(200, {"fetched_at": fetched_at(),
+                             "checked_at": checked_at()}, origin)
             return
 
         if parsed.path == LINK_ROUTE:

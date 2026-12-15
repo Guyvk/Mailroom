@@ -56,6 +56,10 @@ LOCK_STALE_SECONDS = 3 * 60 * 60      # a fetch that long has hung
 
 BACKUP_STAMP = os.path.join(ROOT, "data", ".refresh-backup.stamp")
 BACKUP_EVERY_SECONDS = 4 * 60 * 60
+ARCHIVE = os.path.join(ROOT, "data", "messages.json")
+# Carries the archive's mtime at the last backup that included it.
+ARCHIVE_STAMP = os.path.join(ROOT, "data", ".archive-backup.stamp")
+NOTHING_NEW = "NOTHING NEW"           # fetch_mail.NOTHING_NEW starts so
 
 
 def log(message):
@@ -159,6 +163,21 @@ def stamp_backup():
         log(f"backup: cannot write the stamp: {exc}")
 
 
+def archive_mtime():
+    try:
+        return str(os.stat(ARCHIVE).st_mtime_ns)
+    except OSError:
+        return ""
+
+
+def archive_backed_up():
+    try:
+        with open(ARCHIVE_STAMP, encoding="utf-8") as handle:
+            return handle.read() == archive_mtime()
+    except OSError:
+        return False
+
+
 def backup_passphrase_available():
     """True if a backup could run unattended, without prompting.
 
@@ -210,14 +229,15 @@ def main():
         return 0
 
     ok = True
-    fetched_anything = False
+    fetched, quiet = False, False
     try:
         log("=== refresh ===")
         if not args.skip_mail:
             # Never --auth here: see the module docstring.
-            fetched, _ = run("fetch mail", ["fetch_mail.py", "--no-auth"], 1800)
+            fetched, said = run("fetch mail",
+                                ["fetch_mail.py", "--no-auth"], 1800)
             ok = fetched and ok
-            fetched_anything = fetched
+            quiet = NOTHING_NEW in said
             if not fetched:
                 log("continuing to rebuild anyway; the page will show the "
                     "fetch date and whether it was complete")
@@ -237,8 +257,14 @@ def main():
         pulled, _ = run("intake form", ["pull_intake.py"], 120)
         ok = pulled and ok
 
-        built, _ = run("build page", ["build_app.py"], 600)
-        ok = built and ok
+        # A build parses the whole archive. With nothing new the page is
+        # already right, and serve.py rebuilds it on opening if anything
+        # else it is made from has changed since.
+        if quiet and os.path.exists(os.path.join(ROOT, "mailroom.html")):
+            log("build page: nothing new, left as it is")
+        else:
+            built, _ = run("build page", ["build_app.py"], 600)
+            ok = built and ok
 
         # Mailroom's contacts into Contacts.app, and so onto the phone.
         # Asked of the running endpoint rather than done here: this job is
@@ -258,8 +284,15 @@ def main():
         elif not args.no_backup:
             if backup_passphrase_available():
                 stamp_backup()
-                kinds = ["--all"] if fetched_anything else ["--crm", "--files"]
+                # The archive only after a good fetch, and only when it has
+                # changed since the last backup that had it.
+                whole = fetched and not archive_backed_up()
+                before = archive_mtime()
+                kinds = ["--all"] if whole else ["--crm", "--files"]
                 saved, _ = run("backup", ["backup.py"] + kinds, 900)
+                if saved and whole:
+                    with open(ARCHIVE_STAMP, "w", encoding="utf-8") as handle:
+                        handle.write(before)
                 ok = saved and ok
             else:
                 log("backup: skipped, no passphrase in the Keychain "

@@ -4494,7 +4494,7 @@ function render(){
 /* Age of the data, in hours. The scheduler runs every 15 minutes while
    the Mac is awake, so anything past ~14h means it slept or is failing. */
 function fetchAgeHours(){
-  const t=Date.parse(DATA.stats.fetched_at||'');
+  const t=Date.parse(DATA.stats.checked_at||DATA.stats.fetched_at||'');
   if(!t) return null;
   return (Date.now()-t)/3600000;
 }
@@ -6832,7 +6832,11 @@ function checkFetched(){
     .then(r=>r.ok?r.json():{})
     .then(d=>{
       const now=Date.parse(d.fetched_at||''), mine=Date.parse(DATA.stats.fetched_at||'');
-      if(!now || !(now>(mine||0))) return {newer:false, at:now||0};
+      /* A fetch that found nothing new leaves the archive, and its date,
+         alone; checked_at is when it looked. */
+      const looked=Math.max(now||0, Date.parse(d.checked_at||'')||0);
+      if(looked) DATA.stats.checked_at=new Date(looked).toISOString();
+      if(!now || !(now>(mine||0))) return {newer:false, at:looked};
       /* Reloaded for this one already and still behind: the page could not
          be rebuilt. Offer it rather than going round in a circle. */
       if(!holdReload() && reloadedFor!==d.fetched_at){
@@ -10903,7 +10907,7 @@ function settingsSections(){
       <p>Mail refreshes on a schedule. Chat exports are a manual step, so
          they are a button.</p>
       <dl class="kv">
-        <dt>Mail fetched</dt><dd>${esc(String(s.fetched_at||'')
+        <dt>Mail fetched</dt><dd>${esc(String(s.checked_at||s.fetched_at||'')
           .slice(0,16).replace('T',' '))}${age!==null
           ? ` · ${age<1?'under an hour':Math.round(age)+' h'} ago` : ''}</dd>
         <dt>Newest message</dt><dd>${esc(String(s.newest_message||'—')

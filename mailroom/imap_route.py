@@ -206,8 +206,12 @@ def _to_record(account, direction, uid, raw_bytes, seen):
     )
 
 
-def fetch(account, progress=print, **_):
-    """Fetch sent + recent inbox for one IMAP account. Returns (records, meta)."""
+def fetch(account, progress=print, known=None, **_):
+    """Fetch sent + recent inbox for one IMAP account. Returns (records, meta).
+
+    `known` is the fingerprint of the last good fetch. When the mailbox
+    still matches it, records is None: nothing changed, nothing was loaded.
+    """
     creds = imap_credentials(account)
     meta = {"resolved_address": creds["user"], "warnings": [], "failures": []}
     conn = _connect(creds)
@@ -228,18 +232,31 @@ def fetch(account, progress=print, **_):
             ("sent", sent_mailbox, ["ALL"], account["sent_limit"]),
         ]
 
+        listed = {}
         for direction, mailbox, criteria, limit in plan:
             total = _select_readonly(conn, mailbox)
             uids = _search(conn, criteria)
             if limit and len(uids) > limit:
                 uids = uids[-limit:]        # newest N
+            unseen = (set(_search(conn, ["UNSEEN"])) if direction == "inbox"
+                      else set())
+            listed[direction] = (total, uids, unseen)
+        meta["fingerprint"] = cache.fingerprint(
+            account, [u.decode() for u in listed["sent"][1]],
+            [u.decode() for u in listed["inbox"][1]],
+            [u.decode() for u in listed["inbox"][2]])
+        if known and known == meta["fingerprint"]:
+            progress(f"  {account['key']}: nothing new")
+            return None, meta
+
+        for direction, mailbox, criteria, limit in plan:
+            total, uids, unseen = listed[direction]
+            _select_readonly(conn, mailbox)
             # \Seen changes; the body does not. The cache is here so a
             # body is fetched once, but it was keeping the flag too, so a
             # message read since first sight stayed unread in the archive
-            # for ever. SEARCH UNSEEN on the mailbox already selected costs
-            # one round trip and makes the flag true again.
-            unseen = (set(_search(conn, ["UNSEEN"])) if direction == "inbox"
-                      else set())
+            # for ever. SEARCH UNSEEN (above) costs one round trip and
+            # makes the flag true again.
             cached = cache.load(account["key"], direction)
             fresh = [u for u in uids if u.decode() not in cached]
             progress(f"  {account['key']}/{direction}: {len(uids)} uids in "
@@ -268,7 +285,9 @@ def fetch(account, progress=print, **_):
                     if key in cached:
                         cached[key]["unread"] = uid in unseen
 
-            cache.save(account["key"], direction, cached)
+            # Only for a new body; the flags are restamped on every fetch.
+            if fresh:
+                cache.save(account["key"], direction, cached)
             records.extend(cached[u.decode()] for u in uids
                            if u.decode() in cached)
 

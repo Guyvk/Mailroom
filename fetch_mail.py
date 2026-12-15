@@ -17,6 +17,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import traceback
 from datetime import datetime, timezone
 
@@ -30,6 +31,48 @@ def account_file(key):
 
 
 MERGED_FILE = os.path.join(config.DATA_DIR, "messages.json")
+
+# What the merged file was made from, so a run that finds the same can stop
+# before loading anything. CHECKED_FILE is when a run last looked.
+STATE_FILE = os.path.join(config.DATA_DIR, "fetch_state.json")
+CHECKED_FILE = os.path.join(config.DATA_DIR, "fetch_checked.json")
+# However quiet the mailboxes are, the archive is written afresh this often,
+# so its own date and its warnings never fall far behind.
+FULL_EVERY_SECONDS = 6 * 60 * 60
+NOTHING_NEW = "NOTHING NEW: the archive already matches every mailbox."
+
+
+def merged_stamp():
+    try:
+        info = os.stat(MERGED_FILE)
+    except OSError:
+        return None
+    return [info.st_mtime_ns, info.st_size]
+
+
+def load_state():
+    """The last run's state, or {} when it cannot be relied on."""
+    try:
+        with open(STATE_FILE, encoding="utf-8") as f:
+            state = json.load(f)
+        stamp = merged_stamp()
+        age = time.time() - stamp[0] / 1e9 if stamp else None
+        if (stamp and state["merged"] == stamp
+                and 0 <= age < FULL_EVERY_SECONDS):
+            return state
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return {}
+
+
+def outcome(results):
+    """Which accounts worked. The archive says so, so a change rewrites it."""
+    return [[r["key"], r["ok"], bool(r.get("pending_setup"))] for r in results]
+
+
+def mark_checked():
+    write_json_atomic(CHECKED_FILE, {
+        "checked_at": datetime.now(timezone.utc).isoformat()})
 
 
 def date_range(records):
@@ -53,19 +96,25 @@ def has_fetched_before(key):
         return False
 
 
-def run_account(acct, interactive):
-    """Fetch one account. Never raises — failures are returned as a result."""
+def run_account(acct, interactive, known=None):
+    """Fetch one account. Never raises — failures are returned as a result.
+
+    `unchanged` is True when the mailbox still matches `known`; its records
+    are then not loaded, and reload_unchanged() gets them if they are needed.
+    """
     result = {
         "key": acct["key"], "label": acct.get("label", acct["key"]),
         "address": acct["address"], "route": acct["route"],
         "ok": False, "records": [], "meta": {}, "error": None,
-        "pending_setup": False,
+        "pending_setup": False, "unchanged": False,
     }
     print(f"\n[{acct['key']}] {acct.get('label')} <{acct['address']}> "
           f"via {acct['route']}")
     try:
-        records, meta = ROUTES[acct["route"]](acct, interactive=interactive)
-        result.update(ok=True, records=records, meta=meta)
+        records, meta = ROUTES[acct["route"]](acct, interactive=interactive,
+                                              known=known)
+        result.update(ok=True, records=records or [], meta=meta,
+                      unchanged=records is None)
     except Exception as e:
         result["error"] = f"{type(e).__name__}: {e}"
         result["pending_setup"] = (isinstance(e, config.NotAuthorised)
@@ -102,7 +151,10 @@ def write_json_atomic(path, payload):
         delete=False, encoding="utf-8")
     try:
         with handle:
-            json.dump(payload, handle, indent=2, ensure_ascii=False)
+            # ASCII on purpose: one emoji in a file makes Python hold the
+            # whole text at four bytes a character while parsing it, which
+            # was over 600 MB for the archive, in every process reading it.
+            json.dump(payload, handle, indent=2)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(handle.name, path)
@@ -126,7 +178,8 @@ def write_account_file(result):
         "fetched_at": datetime.now(timezone.utc).isoformat(),
         "ok": result["ok"],
         "error": result["error"],
-        "meta": {k: v for k, v in result["meta"].items() if k != "query"},
+        "meta": {k: v for k, v in result["meta"].items()
+                 if k not in ("query", "fingerprint")},
         "count": len(result["records"]),
         "messages": result["records"],
     }
@@ -157,6 +210,19 @@ def load_previous(acct):
         "meta": payload.get("meta", {}), "error": None,
         "from_previous_run": payload.get("fetched_at"),
     }
+
+
+def reload_unchanged(acct, result, interactive):
+    """Fill in an unchanged account because another one did change."""
+    if not result["unchanged"]:
+        return result
+    previous = load_previous(acct)
+    if previous is None:            # its file is gone: fetch it properly
+        return run_account(acct, interactive)
+    result.update(records=previous["records"],
+                  meta=dict(previous["meta"],
+                            fingerprint=result["meta"]["fingerprint"]))
+    return result
 
 
 def merge_accounts(all_accounts, results, progress=print):
@@ -367,10 +433,27 @@ def main():
             print(line)
         return
 
-    results = [run_account(a, interactive=not args.no_auth) for a in accounts]
+    interactive = not args.no_auth
+    state = {} if (args.only or args.clear_cache) else load_state()
+    known = state.get("accounts", {})
+    results = [run_account(a, interactive, known.get(a["key"]))
+               for a in accounts]
+    exit_code = (0 if all(r["ok"] or r["pending_setup"] for r in results)
+                 else 1)
 
+    if (state and state.get("outcome") == outcome(results)
+            and all(r["unchanged"] or not r["ok"] for r in results)):
+        mark_checked()
+        for r in results:
+            if not r["ok"] and not r["pending_setup"]:
+                print(f"  [{r['key']}] did not fetch: {r['error']}")
+        print(NOTHING_NEW)
+        sys.exit(exit_code)
+
+    results = [reload_unchanged(a, r, interactive)
+               for a, r in zip(accounts, results)]
     for r in results:
-        if r["ok"] or r["records"]:
+        if (r["ok"] or r["records"]) and not r["unchanged"]:
             write_account_file(r)
 
     # The merged dataset always covers the whole roster. Accounts skipped by
@@ -406,6 +489,22 @@ def main():
         "count": len(merged),
         "messages": merged,
     })
+    # After the archive, never before: a run that dies in between must not
+    # leave a state claiming mail that was never merged. An account with a
+    # message it could not fetch keeps no fingerprint, so it is tried again;
+    # one that failed keeps its old one, because its old mail was merged.
+    if not args.only:
+        fingerprints = {}
+        for r in results:
+            if not r["ok"]:
+                if known.get(r["key"]):
+                    fingerprints[r["key"]] = known[r["key"]]
+            elif not r["meta"].get("failures"):
+                fingerprints[r["key"]] = r["meta"].get("fingerprint")
+        write_json_atomic(STATE_FILE, {
+            "merged": merged_stamp(), "outcome": outcome(results),
+            "accounts": fingerprints})
+    mark_checked()
 
     # Everything in the merged file that did not come from this run's own
     # successful fetches — skipped accounts and failed ones alike. They
@@ -417,7 +516,7 @@ def main():
     # Unfinished setup is not a failing run: the scheduler would report
     # FAILED four times a day for a mailbox that is merely waiting on a
     # browser window, and an alert that is always on is not an alert.
-    sys.exit(0 if all(r["ok"] or r["pending_setup"] for r in results) else 1)
+    sys.exit(exit_code)
 
 
 if __name__ == "__main__":

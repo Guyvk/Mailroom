@@ -148,8 +148,12 @@ def _walk_gmail_payload(payload):
     return "\n".join(plain).strip(), "\n".join(html).strip()
 
 
-def fetch(account, interactive=True, progress=print):
-    """Fetch sent + recent inbox for one Gmail account. Returns (records, meta)."""
+def fetch(account, interactive=True, progress=print, known=None):
+    """Fetch sent + recent inbox for one Gmail account. Returns (records, meta).
+
+    `known` is the fingerprint of the last good fetch. When the mailbox
+    still matches it, records is None: nothing changed, nothing was loaded.
+    """
     service = _service(account, interactive=interactive)
     profile = service.users().getProfile(userId="me").execute()
     address = profile.get("emailAddress", "").lower()
@@ -167,10 +171,18 @@ def fetch(account, interactive=True, progress=print):
         "inbox": (f"in:inbox after:{cutoff.strftime('%Y/%m/%d')}", None),
     }
 
+    listed = {direction: _list_ids(service, query, limit=limit)
+              for direction, (query, limit) in queries.items()}
+    unread_now = set(_list_ids(service, f"{queries['inbox'][0]} is:unread"))
+    meta["fingerprint"] = cache.fingerprint(
+        account, listed["sent"], listed["inbox"], unread_now)
+    if (known and known == meta["fingerprint"] and not meta["warnings"]):
+        progress(f"  {account['key']}: nothing new")
+        return None, meta
+
     records, failures = [], []
-    for direction, (query, limit) in queries.items():
+    for direction, ids in listed.items():
         cached = cache.load(account["key"], direction)
-        ids = _list_ids(service, query, limit=limit)
         fresh = [i for i in ids if i not in cached]
 
         # A flag is not part of the message the way the body is. The cache
@@ -179,9 +191,7 @@ def fetch(account, interactive=True, progress=print):
         # was true the first time it was seen. Mail read since, in any
         # client or by Handled, stayed unread here for ever: the digest
         # went on showing it unread and the archive disagreed with the
-        # mailbox. One extra list call asks what is unread *now*.
-        unread_now = (set(_list_ids(service, f"{query} is:unread"))
-                      if direction == "inbox" else set())
+        # mailbox. One extra list call (above) asks what is unread *now*.
         progress(f"  {account['key']}/{direction}: {len(ids)} ids "
                  f"({len(ids) - len(fresh)} cached, {len(fresh)} to fetch)")
 
@@ -200,7 +210,10 @@ def fetch(account, interactive=True, progress=print):
                 if mid in cached:
                     cached[mid]["unread"] = mid in unread_now
 
-        cache.save(account["key"], direction, cached)
+        # Only for a new body. The flags are restamped on every fetch, so
+        # rewriting 150 MB to store them buys nothing.
+        if fresh:
+            cache.save(account["key"], direction, cached)
         records.extend(cached[i] for i in ids if i in cached)
 
     meta["failures"] = failures

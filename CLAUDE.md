@@ -1315,6 +1315,18 @@ endpoint. **Backups do not follow the fetch**: `refresh.backup_due()` allows
 one every four hours, because `backup.py` keeps 14 copies and one per fetch
 would leave three and a half hours of history. `test_refresh.py`.
 
+**A quiet run is a cheap run** (2026-12-15). A full one takes over 1.5 GB
+and rewrites every cache, the archive and the page, and three in four find
+no mail. Each route lists ids and unread flags first; when
+`cache.fingerprint()` matches `data/fetch_state.json` for every account, the
+run stops there, stamps `data/fetch_checked.json` and skips the build. The
+state is written after `messages.json` and carries its mtime and size, so an
+archive that changed behind it means a full run, as does one over six hours
+old. **Anything new that a record depends on and the server can change
+belongs in the fingerprint**, or it will not be noticed. Data files are
+written as ASCII JSON: one emoji otherwise costs four bytes a character for
+the whole file, in every process that reads it. `test_quiet_fetch.py`.
+
 **A tab that comes back catches up** (`cameBack()`, asked for 2026-12-15).
 On load, on `visibilitychange` and on window focus it asks `GET
 /mail/fetched`; newer mail reloads the page in place, and mail more than

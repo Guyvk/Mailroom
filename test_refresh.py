@@ -15,13 +15,17 @@ import refresh
 import serve
 
 
-def runs(stamp_age, *flags):
-    """The steps one refresh takes, with the last backup stamp_age old."""
+def runs(stamp_age, *flags, said="", archived=False, kinds=False):
+    """The steps one refresh takes, with the last backup stamp_age old.
+
+    Every path refresh.py writes is a scratch one: a stamp left in data/
+    would tell the next real backup the archive was already safe.
+    """
     steps = []
 
     def run(label, args, timeout):
         steps.append((label, args))
-        return True, ""
+        return True, said if label == "fetch mail" else ""
 
     with tempfile.TemporaryDirectory() as tmp:
         stamp = os.path.join(tmp, "stamp")
@@ -29,14 +33,25 @@ def runs(stamp_age, *flags):
             open(stamp, "w").close()
             then = time.time() - stamp_age
             os.utime(stamp, (then, then))
+        archive = os.path.join(tmp, "messages.json")
+        open(archive, "w").close()
+        if archived:
+            with open(os.path.join(tmp, "archived"), "w") as handle:
+                handle.write(str(os.stat(archive).st_mtime_ns))
+        open(os.path.join(tmp, "mailroom.html"), "w").close()
         with mock.patch.multiple(
-                refresh, run=run, BACKUP_STAMP=stamp,
+                refresh, run=run, BACKUP_STAMP=stamp, ROOT=tmp,
+                ARCHIVE=archive,
+                ARCHIVE_STAMP=os.path.join(tmp, "archived"),
                 LOG_FILE=os.path.join(tmp, "log"),
                 LOCK_FILE=os.path.join(tmp, "lock"),
                 ask_contacts_sync=lambda: None,
                 backup_passphrase_available=lambda: True), \
                 mock.patch.object(sys, "argv", ["refresh.py", *flags]):
             assert refresh.main() == 0
+            if kinds:
+                assert refresh.archive_backed_up()
+                return [a for label, a in steps if label == "backup"][0][1:]
             return [label for label, _ in steps], refresh.backup_due()
 
 
@@ -49,6 +64,17 @@ def test_backup_pace():
     assert "backup" in runs(-3600)[0], "a stamp from the future is due"
     assert runs(None, "--no-backup") == (
         ["fetch mail", "intake form", "build page"], True)
+
+
+def test_quiet_run():
+    assert fetch_mail.NOTHING_NEW.startswith(refresh.NOTHING_NEW)
+    assert runs(60, said=fetch_mail.NOTHING_NEW)[0] == [
+        "fetch mail", "intake form"], "nothing new: no build, no backup"
+    # A quiet run can be the one a backup falls on, and the archive may have
+    # changed since the last one.
+    quiet = {"said": fetch_mail.NOTHING_NEW, "kinds": True}
+    assert runs(None, **quiet) == ["--all"]
+    assert runs(None, archived=True, **quiet) == ["--crm", "--files"]
 
 
 def test_schedule():
@@ -72,6 +98,7 @@ def test_fetched_at():
 
 if __name__ == "__main__":
     test_backup_pace()
+    test_quiet_run()
     test_schedule()
     test_fetched_at()
     print("ok")
