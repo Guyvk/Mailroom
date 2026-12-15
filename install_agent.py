@@ -15,10 +15,10 @@ The job runs refresh.py, which fetches mail with --no-auth and rebuilds
 the page. Nothing here touches system settings — the plist lives in your
 own ~/Library/LaunchAgents and --uninstall removes it completely.
 
-Scheduled, not continuous. Four fixed times a day rather than a short
-interval: a mail fetch is not free, the digest is something you read a
-few times a day, and a job that runs every five minutes mostly produces
-log noise.
+Every quarter of an hour (asked for 2026-12-15, after a reply that came
+in at 10:25 was still missing at 11:40). It was four fixed times a day.
+Bodies are cached, so a fetch is mostly a listing; backups keep their own
+slower pace in refresh.py. --hours goes back to fixed times.
 """
 
 import argparse
@@ -38,7 +38,7 @@ ERR_LOG = os.path.join(ROOT, "data", "launchd.err.log")
 SERVE_OUT = os.path.join(ROOT, "data", "serve.out.log")
 SERVE_ERR = os.path.join(ROOT, "data", "serve.err.log")
 
-DEFAULT_HOURS = [8, 12, 16, 20]
+EVERY_MINUTES = [0, 15, 30, 45]
 
 
 def plist_path(label):
@@ -80,17 +80,34 @@ def build_serve_plist():
         "StandardOutPath": SERVE_OUT,
         "StandardErrorPath": SERVE_ERR,
         "EnvironmentVariables": ENVIRONMENT,
-        "ProcessType": "Background",
+        # Not Background: macOS would not show the Calendar and Contacts
+        # permission prompts, and those calls would hang.
+        "ProcessType": "Interactive",
         "Nice": 5,
     }
 
 
-def build_plist(hours):
+def schedule(hours=None):
+    """Calendar slots, not StartInterval: a slot missed asleep runs on wake."""
+    if hours:
+        return [{"Hour": h, "Minute": 0} for h in hours]
+    return [{"Minute": m} for m in EVERY_MINUTES]
+
+
+def describe(slots):
+    if slots and all("Hour" not in s for s in slots):
+        return "every hour at " + ", ".join(
+            f":{s.get('Minute', 0):02d}" for s in slots)
+    return ", ".join(f"{s.get('Hour', 0):02d}:{s.get('Minute', 0):02d}"
+                     for s in slots)
+
+
+def build_plist(hours=None):
     return {
         "Label": LABEL,
         "ProgramArguments": [PYTHON, SCRIPT],
         "WorkingDirectory": ROOT,
-        "StartCalendarInterval": [{"Hour": h, "Minute": 0} for h in hours],
+        "StartCalendarInterval": schedule(hours),
         # Catch up after sleep rather than skipping the slot.
         "RunAtLoad": False,
         "StandardOutPath": OUT_LOG,
@@ -124,8 +141,7 @@ def status():
     if os.path.exists(PLIST):
         with open(PLIST, "rb") as handle:
             data = plistlib.load(handle)
-        times = ", ".join(f"{s.get('Hour', 0):02d}:{s.get('Minute', 0):02d}"
-                          for s in data.get("StartCalendarInterval", []))
+        times = describe(data.get("StartCalendarInterval", []))
         print(f"  runs at      {times or 'not scheduled'}")
 
     print("\nlocal endpoint (serve.py)")
@@ -166,7 +182,8 @@ def install_serve():
     return result.returncode == 0
 
 
-def install(hours):
+def install_refresh(hours=None):
+    """The mail job alone; the endpoint is left running as it is."""
     os.makedirs(os.path.dirname(PLIST), exist_ok=True)
     os.makedirs(os.path.join(ROOT, "data"), exist_ok=True)
     if not os.path.exists(PYTHON):
@@ -187,9 +204,13 @@ def install(hours):
         sys.exit(f"launchctl refused the job:\n{result.stderr.strip()}")
 
     print(f"installed {LABEL}")
-    print(f"  runs at      {', '.join(f'{h:02d}:00' for h in hours)}")
+    print(f"  runs at      {describe(schedule(hours))}")
     print(f"  command      {PYTHON} {SCRIPT}")
     print(f"  logs         data/refresh.log")
+
+
+def install(hours=None):
+    install_refresh(hours)
 
     if install_serve():
         import time
@@ -225,17 +246,18 @@ def main():
     group.add_argument("--install", action="store_true")
     group.add_argument("--uninstall", action="store_true")
     group.add_argument("--status", action="store_true")
-    parser.add_argument("--hours", type=int, nargs="+", default=DEFAULT_HOURS,
-                        help="hours of the day to run, 0-23")
+    parser.add_argument("--hours", type=int, nargs="+", default=None,
+                        help="run only at these hours, 0-23 "
+                             "(default: every 15 minutes)")
     args = parser.parse_args()
 
     if args.status:
         status()
     elif args.install:
-        bad = [h for h in args.hours if not 0 <= h <= 23]
+        bad = [h for h in args.hours or [] if not 0 <= h <= 23]
         if bad:
             sys.exit(f"not an hour of the day: {bad}")
-        install(sorted(set(args.hours)))
+        install(sorted(set(args.hours or [])))
     else:
         uninstall()
 

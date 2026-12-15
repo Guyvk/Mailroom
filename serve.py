@@ -504,6 +504,9 @@ SENT_HIDE_ROUTE = "/mail/sent/hide"
 # only record that mail left this machine.
 SENT_WINDOW_DAYS = 7
 REFRESH_ROUTE = "/mail/refresh"
+# When the archive was last fetched. The page asks when its tab comes back,
+# to know whether what it is showing has been superseded.
+FETCHED_ROUTE = "/mail/fetched"
 MESSAGES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                              "data", "messages.json")
 LINKS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -593,6 +596,22 @@ def _archive_stamp():
     except OSError:
         return None
     return (info.st_mtime_ns, info.st_size)
+
+
+def fetched_at(path=None):
+    """When data/messages.json was fetched, from its first bytes, or None.
+
+    Not through archive_headers(): this is asked every time a tab comes
+    back, and parsing 170 MB to read one date at the top is not worth it.
+    """
+    try:
+        with open(path or MESSAGES_FILE, encoding="utf-8",
+                  errors="replace") as handle:
+            found = re.match(r'\{\s*"fetched_at":\s*"([^"]+)"',
+                             handle.read(200))
+    except OSError:
+        return None
+    return found.group(1) if found else None
 
 
 def archive_headers():
@@ -3387,6 +3406,10 @@ class Handler(BaseHTTPRequestHandler):
             self._refresh(origin)
             return
 
+        if parsed.path == FETCHED_ROUTE:
+            self._send(200, {"fetched_at": fetched_at()}, origin)
+            return
+
         if parsed.path == LINK_ROUTE:
             self._send(405, {"error": "POST a JSON body to this route"}, origin)
             return
@@ -3520,7 +3543,7 @@ class Handler(BaseHTTPRequestHandler):
     def _refresh(self, origin):
         """Fetch new mail now, then rebuild the page.
 
-        The scheduler already does this four times a day; this is for when
+        The scheduler already does this every 15 minutes; this is for when
         you are sitting in front of it and do not want to wait for the next
         slot. Same script, same read-only fetch — refresh.py holds the lock
         so this cannot collide with a scheduled run.

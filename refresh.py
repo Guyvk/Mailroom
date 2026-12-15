@@ -15,8 +15,8 @@ an unattended run differs from one you are watching:
   run fails loudly in the log instead, and you re-auth by hand once.
 
 - A lock file stops two runs overlapping. A fetch can take minutes; a
-  four-hourly schedule plus a slow network is enough to have two going at
-  once, both writing data/.
+  fifteen-minute schedule plus a slow network, or Fetch new mail pressed
+  mid-run, is enough to have two going at once, both writing data/.
 
 - A failed fetch does not stop the rebuild. Accounts fetch independently
   and data/messages.json carries `complete: false` when any of them
@@ -25,6 +25,11 @@ an unattended run differs from one you are watching:
   that anything went wrong.
 
 - The log is trimmed, so an hourly job cannot fill the disk over a year.
+
+- The backup has its own pace, at most one every BACKUP_EVERY_SECONDS,
+  however often the mail is fetched. backup.py keeps the last 14 of each
+  kind, so one per fetch would leave three and a half hours of history
+  where there used to be days.
 
 - The backup runs last, on a finished state. The 122 MB archive is only
   re-sealed when a fetch actually brought something in; a run that just
@@ -48,6 +53,9 @@ LOCK_FILE = os.path.join(ROOT, "data", "refresh.lock")
 
 LOG_MAX_BYTES = 512 * 1024
 LOCK_STALE_SECONDS = 3 * 60 * 60      # a fetch that long has hung
+
+BACKUP_STAMP = os.path.join(ROOT, "data", ".refresh-backup.stamp")
+BACKUP_EVERY_SECONDS = 4 * 60 * 60
 
 
 def log(message):
@@ -124,6 +132,31 @@ def run(label, args, timeout):
         return False, result.stdout or ""
     log(f"{label}: ok ({took}s)")
     return True, result.stdout or ""
+
+
+def backup_due():
+    """True when the last attempt is BACKUP_EVERY_SECONDS old, or unknown.
+
+    A stamp from the future (the clock was moved) counts as due: an extra
+    backup is cheap and a silent stop is not.
+    """
+    try:
+        age = time.time() - os.path.getmtime(BACKUP_STAMP)
+    except OSError:
+        return True
+    # A minute's slack, or a run starting seconds early waits for the next.
+    return age < 0 or age >= BACKUP_EVERY_SECONDS - 60
+
+
+def stamp_backup():
+    """Stamps the attempt, not the success: a backup that times out after
+    fifteen minutes must not be retried on every fetch."""
+    try:
+        with open(BACKUP_STAMP, "w", encoding="utf-8"):
+            pass
+        os.utime(BACKUP_STAMP)
+    except OSError as exc:
+        log(f"backup: cannot write the stamp: {exc}")
 
 
 def backup_passphrase_available():
@@ -218,10 +251,13 @@ def main():
         # After the rebuild, so a backup is of a finished state rather than
         # a half-fetched one. Skipped, not failed, when no passphrase is
         # set: a machine that has not been given one has not opted into
-        # backups, and a scheduler mailing a failure four times a day for
+        # backups, and a scheduler mailing a failure on every run for
         # that would train you to ignore it.
-        if not args.no_backup:
+        if not args.no_backup and not backup_due():
+            log("backup: not due yet")
+        elif not args.no_backup:
             if backup_passphrase_available():
+                stamp_backup()
                 kinds = ["--all"] if fetched_anything else ["--crm", "--files"]
                 saved, _ = run("backup", ["backup.py"] + kinds, 900)
                 ok = saved and ok

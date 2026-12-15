@@ -1306,6 +1306,24 @@ array and nothing else.
   wants looking at. Sent and Credentials fill theirs in after their
   fetch, through `setSettingBadge`.
 
+## The schedule
+
+Mail is fetched every 15 minutes, at :00, :15, :30 and :45, by launchd
+(asked for 2026-12-15; four times a day before that).
+`install_agent.install_refresh()` installs that job without restarting the
+endpoint. **Backups do not follow the fetch**: `refresh.backup_due()` allows
+one every four hours, because `backup.py` keeps 14 copies and one per fetch
+would leave three and a half hours of history. `test_refresh.py`.
+
+**A tab that comes back catches up** (`cameBack()`, asked for 2026-12-15).
+On load, on `visibilitychange` and on window focus it asks `GET
+/mail/fetched`; newer mail reloads the page in place, and mail more than
+five minutes old is fetched first. `holdReload()` is what keeps that safe: a
+draft, an open message or panel, a filter, an Undo on screen, or any click
+since coming back turns the reload into a *New mail is in* notification.
+**Anything new that lives only in the page belongs in `holdReload()`.** A
+page left alone still polls nothing.
+
 ## Backups
 
 `backup.py` writes three encrypted files into the Dropbox folder — the CRM
@@ -1330,7 +1348,7 @@ because you edited a note.
   with `authorise_write.py`; that is the only correct way to move them.
 - The passphrase lives in the macOS Keychain (`mailroom-backup`), not `.env` —
   a key stored next to what it protects is not protecting it. Without one,
-  `refresh.py` logs a skip rather than failing four times a day.
+  `refresh.py` logs a skip rather than failing.
 
 ## Redaction, and the two paths off this machine
 

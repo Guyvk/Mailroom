@@ -4491,8 +4491,8 @@ function render(){
      This file contains real correspondence &mdash; it is gitignored and mode 600.`;
 }
 
-/* Age of the data, in hours. The scheduler runs four times a day, so
-   anything past ~14h means a run was missed or is failing. */
+/* Age of the data, in hours. The scheduler runs every 15 minutes while
+   the Mac is awake, so anything past ~14h means it slept or is failing. */
 function fetchAgeHours(){
   const t=Date.parse(DATA.stats.fetched_at||'');
   if(!t) return null;
@@ -6748,8 +6748,8 @@ function retryUnmarked(){
     .catch(()=>{});
 }
 
-/* The scheduler fetches four times a day. This is for the times you are
-   looking at the page and know something has arrived. */
+/* The scheduler fetches every 15 minutes. This is for the times you are
+   looking at the page and know something has just arrived. */
 function fetchNow(){
   const btn=document.getElementById('fetchBtn');
   if(btn){ btn.disabled=true; btn.textContent='Fetching…'; }
@@ -6768,6 +6768,110 @@ function fetchNow(){
     .finally(()=>{ if(btn){ btn.disabled=false;
       btn.textContent='Fetch new mail'; } });
 }
+
+/* ---- a tab that has been open for a while -----------------------------
+   Asked for 2026-12-15: opening the app should show what is there now, not
+   what was there when the tab was last loaded. So coming back to the tab
+   (and opening it) asks when the mail was last fetched. Newer than this
+   page: it reloads, on the same tab and at the same place. Older than
+   FRESH_MS: it fetches first. Nothing runs while the tab just sits there.
+
+   A reload throws away whatever lives only in this page, so it is done
+   unasked only when holdReload() finds nothing to lose and nothing has
+   been touched since coming back. Otherwise one notification offers it. */
+const FETCHED_URL='http://127.0.0.1:8765/mail/fetched';
+const PLACE_KEY='mailroom.place.v1';
+const FRESH_MS=5*60*1000, BACK_EVERY_MS=15*1000;
+let backAt=0, backBusy=false, touched=false, newMailToast=null;
+['pointerdown','keydown','wheel'].forEach(ev=>
+  document.addEventListener(ev,()=>{ touched=true; },{capture:true,passive:true}));
+
+function holdReload(){
+  const on=id=>document.getElementById(id).classList.contains('on');
+  if(touched || syncing || on('modal') || on('drawer')) return true;
+  if(document.querySelector('.msg.expanded')) return true;
+  if(Object.values(WRITE_DRAFT).some(d=>d && (d.subj||d.body))) return true;
+  const btn=document.getElementById('fetchBtn');
+  if(btn && btn.disabled) return true;
+  /* Anything typed or filtered, in the header or the view on screen. */
+  for(const f of document.querySelectorAll(
+      'textarea, #hslot input, #hslot select, #view-'+view+' select')){
+    if(f.tagName==='SELECT' ? f.selectedIndex>0 : f.value.trim()) return true;
+  }
+  /* An Undo goes with the page, and so does the report of a failed send. */
+  return [...document.querySelectorAll('#toasts .tbtn')]
+    .some(b=>/^(Undo|Send now|Dismiss)/.test(b.textContent.trim()));
+}
+
+function reloadInPlace(at){
+  try{
+    sessionStorage.setItem(PLACE_KEY,JSON.stringify(
+      {view, y:window.scrollY, off:[...off], at:at||'', when:Date.now()}));
+  }catch(e){}
+  location.reload();
+}
+
+let reloadedFor='';
+function restorePlace(){
+  let p=null;
+  try{
+    p=JSON.parse(sessionStorage.getItem(PLACE_KEY)||'null');
+    sessionStorage.removeItem(PLACE_KEY);
+  }catch(e){}
+  if(!p || Date.now()-p.when>60000) return;
+  reloadedFor=p.at;
+  (p.off||[]).forEach(id=>off.add(id));
+  render();
+  if(p.view!==view && VIEWS.some(([v])=>v===p.view)) show(p.view);
+  window.scrollTo(0,p.y||0);
+}
+
+/* True when the archive is newer than this page. Says so, or reloads. */
+function checkFetched(){
+  return fetch(FETCHED_URL,{cache:'no-store'})
+    .then(r=>r.ok?r.json():{})
+    .then(d=>{
+      const now=Date.parse(d.fetched_at||''), mine=Date.parse(DATA.stats.fetched_at||'');
+      if(!now || !(now>(mine||0))) return {newer:false, at:now||0};
+      /* Reloaded for this one already and still behind: the page could not
+         be rebuilt. Offer it rather than going round in a circle. */
+      if(!holdReload() && reloadedFor!==d.fetched_at){
+        reloadInPlace(d.fetched_at);
+      }else if(!newMailToast || !document.getElementById(newMailToast)){
+        newMailToast=notify('New mail is in',
+          'This page is from before it. Reloading keeps your place.',
+          {kind:'ok', sticky:true,
+           action:{label:'Reload', fn:()=>reloadInPlace(d.fetched_at)}});
+      }
+      return {newer:true, at:now};
+    });
+}
+
+function cameBack(){
+  if(backBusy || document.visibilityState!=='visible'
+     || Date.now()-backAt<BACK_EVERY_MS) return Promise.resolve();
+  backBusy=true; backAt=Date.now();
+  return checkFetched().then(s=>{
+    if(s.newer || Date.now()-s.at<FRESH_MS) return;
+    /* Answers at once when the scheduler is already fetching, so look
+       again for a couple of minutes rather than once. */
+    const again=n=>checkFetched().then(t=>{
+      if(t.newer || n<=0 || document.visibilityState!=='visible') return;
+      return new Promise(ok=>setTimeout(ok,15000)).then(()=>again(n-1));
+    });
+    return fetch('http://127.0.0.1:8765/mail/refresh',{cache:'no-store'})
+      .then(()=>again(8));
+  })
+  /* Quiet: the page still works, and the health line says when mail is old. */
+  .catch(()=>{}).then(()=>{ backBusy=false; });
+}
+/* Both: a window behind another one is "visible" and only gets focus. */
+document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState==='hidden') touched=false;
+  else cameBack();
+});
+window.addEventListener('blur',()=>{ touched=false; });
+window.addEventListener('focus',()=>cameBack());
 
 function handleAllShown(){
   const shown=DATA.rows.filter(r=>!off.has(bucketOf(r)) && !HANDLED.has(r.id));
@@ -10816,7 +10920,7 @@ function settingsSections(){
         <button class="btn primary" onclick="importChats()"
           id="impBtn">Import chats from the folder</button>
       </div>
-      <p style="margin-top:12px">Mail runs at 08:00, 12:00, 16:00 and 20:00
+      <p style="margin-top:12px">Mail runs every 15 minutes while the Mac is awake,
         via <code class="path">launchd</code>, fetching with
         <code class="path">--no-auth</code> so it never opens a browser.
         The local endpoint runs alongside it, restarted automatically if it
@@ -12258,6 +12362,7 @@ syncHeaderOffset();
 document.body.style.setProperty('--row-pad',
   PREFS.density==='compact'?'8px':'15px');
 render();
+restorePlace();
 /* Last, and after the first paint: the page is usable from the build
    immediately, and stored work folds in when the store answers. */
 /* resumePanel runs after hydrate either way: a contact should reopen even
@@ -12266,7 +12371,7 @@ render();
 Promise.resolve(hydrate()).catch(()=>{}).then(resumePanel)
   .then(retryUnmarked).then(loadCalendarState).then(loadReminders)
   .then(loadPipeline).then(loadDisciplines).then(checkStrandedSends)
-  .then(checkDuplicates).then(pullIntake);
+  .then(checkDuplicates).then(pullIntake).then(cameBack);
 hydrateCorrections();
 </script>
 __DEV_RELOAD__
